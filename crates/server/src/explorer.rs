@@ -12413,9 +12413,9 @@ mod tests {
         assert!(!book.waters_known(7));
     }
 
-    /// A beach cell, out from the middle: dry here, the water `salt` (the
-    /// sea) or not (a lake) within the drink reach.
-    fn shore(haven: &Haven, salt: bool) -> (f32, f32) {
+    /// A beach cell, out from the middle: dry here, the water within the drink
+    /// reach the `sea`'s or a lake's.
+    fn shore(haven: &Haven, sea: bool) -> (f32, f32) {
         let centre = terrain::ISLAND_SIZE * 0.5;
         for (dx, dz) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
             for step in 0..1020 {
@@ -12424,7 +12424,7 @@ mod tests {
                     centre + dz * step as f32 * 2.0,
                 );
                 if terrain::ground(SEED, haven, x, z) > 0.2
-                    && water_in_reach(SEED, x, z) == Some(salt)
+                    && water_in_reach(SEED, x, z) == Some(sea)
                 {
                     return (x, z);
                 }
