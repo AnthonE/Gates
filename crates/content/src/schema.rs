@@ -869,6 +869,9 @@ pub enum DeployArchetype {
     Bag,
     Hearth,
     Box,
+    /// The large storage box: the box with its own size and the widest store
+    /// (`sim-core/deploy.rs` `box_slots`).
+    BoxLarge,
     Fire,
     Furnace,
     Workbench,

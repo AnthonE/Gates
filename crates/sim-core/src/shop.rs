@@ -19,9 +19,9 @@
 
 use crate::build::Pieces;
 use crate::craft::{inv_count, inv_take};
-use crate::deploy::{DeployContent, Deploys, NO_SHOP_COIN};
+use crate::deploy::{box_slots, DeployContent, Deploys, ARCH_VENDING, NO_SHOP_COIN};
 use crate::gather::{GatherContent, ItemStack};
-use crate::limits::{BOX_SLOTS, MAX_SHOPS, SHOP_ROWS};
+use crate::limits::{MAX_SHOPS, SHOP_ROWS};
 use crate::world::{EventQueue, Player, EV_SHOP, EV_SHOP_REFUSED};
 
 /// The most lots one purchase may ask for.
@@ -418,8 +418,9 @@ pub fn apply(
             }
             let goods = o.lot as u32 * times as u32;
             let bill = o.price as u32 * times as u32;
-            let mut mach = deploys.boxes()[i].items;
-            if count_in(&mach, o.item) < goods {
+            let mut items = deploys.boxes()[i].items;
+            let mach = &mut items[..box_slots(ARCH_VENDING)];
+            if count_in(mach, o.item) < goods {
                 refuse(events, REFUSE_SH_STOCK);
                 return;
             }
@@ -429,12 +430,12 @@ pub fn apply(
             }
             let mut inv = p.inv;
             inv_take(&mut inv, coin, bill);
-            if !move_units(&mut mach, &mut inv, o.item, goods, gc.stack_max_of(o.item)) {
+            if !move_units(mach, &mut inv, o.item, goods, gc.stack_max_of(o.item)) {
                 refuse(events, REFUSE_SH_FULL);
                 return;
             }
             let into = add_to(
-                &mut mach,
+                mach,
                 coin,
                 bill,
                 gc.stack_max_of(coin),
@@ -446,7 +447,7 @@ pub fn apply(
                 return;
             }
             p.inv = inv;
-            for (s, st) in mach.iter().enumerate().take(BOX_SLOTS) {
+            for (s, st) in mach.iter().enumerate() {
                 deploys.set_box_slot(i, s, *st);
             }
         }

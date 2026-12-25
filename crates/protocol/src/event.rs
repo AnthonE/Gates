@@ -5801,11 +5801,11 @@ pub fn encode_event_lodged_sync(
 ///    container, and the client would have to invent a rule for them.
 /// 3. A slot index past **that kind's** container. This is tighter than
 ///    the move action's bound, which checks every slot against `INV_SLOTS`
-///    even for a twelve-slot box, and the asymmetry is deliberate: on the
+///    even for a seven-slot wear, and the asymmetry is deliberate: on the
 ///    action lane a tight check would make an over-wide slot a *frame*
 ///    error, and a frame error ends the session — the disconnect the whole
 ///    verb exists to avoid — so the sim answers it with a refusal event
-///    instead. Here the server is the author. A box slot 17 leaving this
+///    instead. Here the server is the author. A wear slot 17 leaving this
 ///    encoder is not a forged client, it is us, and the honest response is
 ///    `Range` into `encode_range_errors` rather than a slot the client
 ///    stores somewhere no reader will ever look at again.
@@ -9054,8 +9054,9 @@ mod tests {
         }
     }
     use sim_core::combat::{WEAR_BODY, WEAR_HEAD};
+    use sim_core::inventory::CONT_WEAR;
     use sim_core::inventory::{CONT_BAG, CONT_BOX};
-    use sim_core::limits::BOX_SLOTS;
+    use sim_core::limits::{BOX_SLOTS, WEAR_SLOTS};
 
     #[test]
     fn gather_and_slot_change_round_trip() {
@@ -11014,9 +11015,7 @@ mod tests {
             },
         ];
 
-        // A box diff. Slot 11 is the last a `BOX_SLOTS` container has, so
-        // the tight per-kind bound is exercised at its edge rather than in
-        // its middle.
+        // A box diff.
         let len = encode_event_cont_sync(CONT_BOX, 0x0011_2233, false, &rows, &mut buf).unwrap();
         match decode_event(&buf[..len]).unwrap() {
             EventMsg::ContSync {
@@ -11099,9 +11098,10 @@ mod tests {
         // A slot inside `INV_SLOTS` but past **this kind's** container.
         // This is the tightness the action lane deliberately does not have
         // (see `encode_event_cont_sync`), so it needs its own assertion —
-        // the same slot is legal one line down under a bag.
-        let past_box = [InvSlot {
-            slot: BOX_SLOTS as u8,
+        // the same slot is legal one line down under a box. How wide the box
+        // in question is, only the sim knows (`deploy::box_slots`).
+        let past_wear = [InvSlot {
+            slot: WEAR_SLOTS as u8,
             stack: ItemStack {
                 item: 1,
                 count: 1,
@@ -11111,10 +11111,10 @@ mod tests {
             },
         }];
         assert_eq!(
-            encode_event_cont_sync(CONT_BOX, 1, true, &past_box, &mut buf),
+            encode_event_cont_sync(CONT_WEAR, 1, true, &past_wear, &mut buf),
             Err(WireError::Range)
         );
-        assert!(encode_event_cont_sync(CONT_BAG, 1, true, &past_box, &mut buf).is_ok());
+        assert!(encode_event_cont_sync(CONT_BOX, 1, true, &past_wear, &mut buf).is_ok());
 
         // And the decoder refuses the same shapes off the wire, because a
         // client that trusted the encoder's checks would be trusting a

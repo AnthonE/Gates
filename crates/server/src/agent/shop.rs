@@ -19,7 +19,7 @@ use crate::agent::build::item_named;
 use client_core::core::ClientCore;
 use protocol::ShopAct;
 use sim_core::gather::ItemStack;
-use sim_core::limits::{BOX_SLOTS, SHOP_ROWS};
+use sim_core::limits::SHOP_ROWS;
 
 /// The machine, by catalog name.
 pub const SHOP_ITEM: &str = "Vending Machine";
@@ -142,7 +142,7 @@ pub fn next_offer(core: &ClientCore, key: u32, slots: &[ItemStack]) -> Next {
         let (Some(row), Some((lot, price))) = (row_of(core, item), price(core, item)) else {
             continue;
         };
-        let have: u32 = slots[..BOX_SLOTS.min(slots.len())]
+        let have: u32 = slots
             .iter()
             .filter(|s| s.count > 0 && s.item == item)
             .map(|s| u32::from(s.count))
@@ -240,8 +240,8 @@ mod tests {
         core.on_stream(&buf[..n]).unwrap();
     }
 
-    fn stock(item: u16, count: u16) -> [ItemStack; BOX_SLOTS] {
-        let mut slots = [ItemStack::default(); BOX_SLOTS];
+    fn stock(item: u16, count: u16) -> [ItemStack; sim_core::limits::STATION_SLOTS] {
+        let mut slots = [ItemStack::default(); sim_core::limits::STATION_SLOTS];
         slots[0] = ItemStack {
             item,
             count,

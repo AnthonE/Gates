@@ -24,7 +24,7 @@ use protocol::EntityState;
 use sim_core::backpack::LOOT_REACH_M;
 use sim_core::build::{anchor, build_cell_of, BUILD_REACH_M, LOC_PLANE};
 use sim_core::deploy::{
-    cell_center, is_edge_loc, BagAnchor, ARCH_BAG, ARCH_BOX, BAG_CAP, BODY_LOCS, FEED_CHUNK,
+    cell_center, is_chest, is_edge_loc, BagAnchor, ARCH_BAG, BAG_CAP, BODY_LOCS, FEED_CHUNK,
     REFUSE_D_BAG_CAP, REFUSE_D_CLAIM, REFUSE_D_COST, UPKEEP_PERIOD_TICKS,
 };
 use sim_core::footprint::Pose;
@@ -617,7 +617,7 @@ pub fn box_row(core: &ClientCore) -> Option<(u16, u16)> {
     let defs = &core.deploy_defs;
     (0..core.deploy_defs_have.min(defs.def_count)).find_map(|row| {
         let def = defs.defs[row as usize];
-        (def.arch == ARCH_BOX && def.hp > 0 && def.item != 0 && count_of(core, def.item) > 0)
+        (is_chest(def.arch) && def.hp > 0 && def.item != 0 && count_of(core, def.item) > 0)
             .then_some((row, def.item))
     })
 }

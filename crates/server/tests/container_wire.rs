@@ -50,7 +50,7 @@ use sim_core::deploy::{box_key, DeployContent, DeployDef, ARCH_BOX, PLACE_FOUNDA
 use sim_core::gather::{cell_key, GatherContent, ItemStack, SWING_INTERVAL_TICKS};
 use sim_core::input::BTN_PRIMARY;
 use sim_core::inventory::{CONT_BAG, CONT_BODY, CONT_BOX, CONT_SELF, CONT_WEAR, CONT_WORLD};
-use sim_core::limits::{BOX_SLOTS, INV_SLOTS, MAX_ITEM_DEFS, WEAR_SLOTS};
+use sim_core::limits::{INV_SLOTS, MAX_ITEM_DEFS, WEAR_SLOTS};
 use sim_core::loot::{LootContent, LootEntryDef, LootTableDef, LOOT_CRATE};
 use sim_core::movement::Body;
 use sim_core::terrain::{self, Haven, Occupant, ScatterTable, CELL_SIZE, HAVEN_CRATES};
@@ -98,7 +98,7 @@ const FILLER: u16 = 7;
 const OTHER: u16 = 11;
 const THIRD: u16 = 19;
 /// Slots inside a bag, spread rather than bunched so an off-by-one in the
-/// slot field is visible. Both are also inside `BOX_SLOTS`, so the same
+/// slot field is visible. Both are also inside a small box, so the same
 /// constants serve the box test.
 const SLOT_A: usize = 2;
 const SLOT_B: usize = 9;
@@ -1350,10 +1350,10 @@ fn a_box_opens_by_its_packed_address() {
         (CONT_BOX, key),
         "the handle must round-trip exactly — it is what a move will carry"
     );
-    // The tail past `BOX_SLOTS` is empty on both sides and stays that way:
-    // a box is twelve slots, and a view that padded it to thirty would let
-    // a panel draw slots the sim refuses to move into.
-    assert!(clients[0].1.cont[BOX_SLOTS..].iter().all(|s| s.count == 0));
+    // The tail past this box's own width is empty on both sides and stays
+    // that way.
+    let width = sim_core::deploy::box_slots(ARCH_BOX);
+    assert!(clients[0].1.cont[width..].iter().all(|s| s.count == 0));
 }
 
 // --- the corpse: a subscription does not outlive the subscriber -----------

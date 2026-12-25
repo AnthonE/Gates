@@ -254,7 +254,10 @@ use crate::worldcont::WorldContRec;
 /// older file reads.
 /// **36 — electricity** (`power.rs`): the wires and the batteries' charges,
 /// two counted sections after the turrets' lists; no older file reads.
-pub const WORLD_SAVE_FORMAT: u16 = 36;
+/// **37 — boxes that hold a base** (`limits::BOX_SLOTS` 12 → 30): every
+/// container record carries thirty stacks and cook counters (+252), and every
+/// body's `PlayerSave` three more craft jobs (+18); no older file reads.
+pub const WORLD_SAVE_FORMAT: u16 = 37;
 /// The one older format [`decode_into`] still reads. None since 27 moved
 /// every body's record: the current format stands in, so the check reads
 /// one format.
@@ -381,9 +384,10 @@ const HEARTH_BYTES: usize = 10 + HEARTH_STOCK_ROWS * 4 + 1 + HEARTH_CREW_CAP * 4
 /// A container record plus its oven state, which lives in a parallel
 /// array for `bag_ready`'s reason and is written inline here for
 /// `DEPLOY_BYTES`'s: a file has no parallel arrays worth having. Every
-/// container carries the state — a storage box's says `ARCH_BOX` and is
-/// six zeroed bytes plus twelve zeroed counters, which is the price of
-/// the two stores staying one store (`deploy::holds_items`).
+/// container carries the state — a storage box's says which box it is and is
+/// zeroed counters after that, which is the price of the two stores staying
+/// one store (`deploy::holds_items`). Every record is `BOX_SLOTS` wide, and
+/// one holding anything past its own `deploy::box_slots` is refused.
 /// Four more at format 19: the body slot and the pose. Four more at 29: the
 /// planter's water.
 const BOX_BYTES: usize = 13 + BOX_SLOTS * STACK_BYTES + 6 + BOX_SLOTS * 2 + 4;
@@ -1647,6 +1651,11 @@ pub fn decode_into(w: &mut World, blob: &[u8]) -> Result<(), WorldSaveError> {
         if !crate::deploy::holds_items(arch) {
             return Err(WorldSaveError::BadContentRow);
         }
+        // A stack in a slot the box does not have: nobody could take it out.
+        let width = crate::deploy::box_slots(arch);
+        if items[width..].iter().any(|s| s.count > 0) || cook[width..].iter().any(|&c| c > 0) {
+            return Err(WorldSaveError::BadContentRow);
+        }
         // Only a planter or a catcher has a tank; anything else's is the
         // hash's blind spot.
         if water != 0 && !OvenState::arch_has_tank(arch) {
@@ -2385,7 +2394,7 @@ mod tests {
             + 32_768 * 37                   // pieces + plate + placement tick + id, building and footprint (29)
             + 4_096 * 38                    // deploys (+ the pose at 19, the skin at 32) + bag_ready + placed
             + 512 * 67                      // hearths (26 with the slot + the crew: 1 + 10*4)
-            + 2_048 * 191                   // containers: 13 + 12 twelve-byte stacks (33) + the oven's 30 + the planter's water (30)
+            + 2_048 * 443                   // containers: 13 + 30 twelve-byte stacks (37) + the oven's 66 + the planter's water (30)
             + 2_048 * 106                   // code locks (format 17: ten auth ids)
             + 1_024 * 388                   // bags: 28 + 30 twelve-byte stacks (33)
             + 256 * 381                     // world containers: 21 + 30 twelve-byte stacks (33) (256 at roadside junk)
@@ -2542,8 +2551,10 @@ mod tests {
         // 6_421_508 with no format change, the 512-player cap: 412 more
         // bodies × 681, 768 more bags × 388, 4,944 more charges × 25 —
         // counts, so old saves load.
+        // 6_937_604 at format 37: every container thirty stacks and cook
+        // counters, 252 bytes on 2,048.
         assert_eq!(
-            WORLD_SAVE_MAX_BYTES, 6_421_508,
+            WORLD_SAVE_MAX_BYTES, 6_937_604,
             "the world save ceiling moved"
         );
     }

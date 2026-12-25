@@ -197,6 +197,53 @@ def workbench3(k):
         k.box((0.018, 0.008, 0.14 - i * 0.02), (-0.7 + i * 0.07, 0.35, 0.96), "steel", bevel=0.002)
 
 
+@recipe("box_large", "models/deploy/box_large.glb", size=(1.9, 0.9, 0.9))
+def box_large(k):
+    # A long plank chest: skids, board walls between corner posts, a flat lid
+    # overhanging the front, two iron straps and a hasp.
+    for y in (-0.31, 0.31):
+        k.box((1.80, 0.09, 0.08), (0, y, 0.04), "darkwood", bevel=0.006)
+    k.box((1.80, 0.76, 0.64), (0, 0, 0.40), "planks", bevel=0.004)
+    # A board along the foot and the head of each wall.
+    for z in (0.145, 0.665):
+        for y in (-0.39, 0.39):
+            k.box((1.70, 0.03, 0.11), (0, y, z), "wood", bevel=0.006)
+        for x in (-0.905, 0.905):
+            k.box((0.03, 0.72, 0.11), (x, 0, z), "wood", bevel=0.006)
+    # Corner posts shod in iron.
+    for x in (-0.875, 0.875):
+        for y in (-0.36, 0.36):
+            k.box((0.10, 0.10, 0.66), (x, y, 0.41), "wood", bevel=0.010, segs=2)
+            k.box((0.112, 0.112, 0.09), (x, y, 0.125), "iron", bevel=0.004)
+            k.box((0.112, 0.112, 0.06), (x, y, 0.70), "iron", bevel=0.004)
+    # The lid: boards across it between two rails, one a hair proud of the next.
+    k.box((1.86, 0.80, 0.05), (0, 0, 0.765), "darkwood", bevel=0.004)
+    for i in range(11):
+        k.box((0.168, 0.82, 0.075), (-0.86 + i * 0.172, 0, 0.835 + (0.005 if i % 2 else 0.0)),
+              "wood", bevel=0.008, segs=2)
+    for y in (-0.42, 0.42):
+        k.box((1.90, 0.03, 0.13), (0, y, 0.80), "wood", bevel=0.006)
+    # Straps: over the lid, down the front and back, riveted.
+    for x in (-0.58, 0.58):
+        k.box((0.075, 0.88, 0.012), (x, 0, 0.884), "iron", bevel=0.003)
+        for y in (-1, 1):
+            k.box((0.075, 0.012, 0.14), (x, y * 0.438, 0.812), "iron", bevel=0.003)
+            k.box((0.075, 0.012, 0.62), (x, y * 0.410, 0.405), "iron", bevel=0.003)
+            for z in (0.15, 0.40, 0.64):
+                k.ball(0.013, (x, y * 0.416, z), "steel", n=8)
+        for y in (-0.34, -0.11, 0.11, 0.34):
+            k.ball(0.013, (x, y, 0.889), "steel", n=8)
+    # Hinge knuckles behind, the hasp's plate in front.
+    for x in (-0.58, 0.58):
+        k.cyl(0.016, 0.12, (x, 0.432, 0.735), "iron", axis="X", n=10)
+    k.box((0.16, 0.010, 0.21), (0, -0.439, 0.745), "iron", bevel=0.003)
+    k.box((0.12, 0.012, 0.16), (0, -0.408, 0.58), "iron", bevel=0.003)
+    # Rope handles on the ends.
+    for x in (-1, 1):
+        k.tube([(x * 0.905, -0.13, 0.52), (x * 0.930, -0.10, 0.45), (x * 0.934, 0.0, 0.42),
+                (x * 0.930, 0.10, 0.45), (x * 0.905, 0.13, 0.52)], 0.014, "rope", n=8)
+
+
 # ── electricity (`sim_core::power`) ─────────────────────────────────────────
 # Rows 24–30 of DEPLOY, greyboxes until these. Scrap-built like the rest of
 # the base: tube frames, painted sheet, brass terminals, rubber cable.

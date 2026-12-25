@@ -40,7 +40,7 @@ hp = 150
 
 [[deployable]]
 id = "item.box_large"
-archetype = "box"
+archetype = "box_large"
 placement = "foundation"
 matter = "wood"
 hp = 300

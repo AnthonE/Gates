@@ -45,7 +45,7 @@ use sim_core::build::{
 };
 use sim_core::combat;
 use sim_core::craft::CraftContent;
-use sim_core::deploy::DeployContent;
+use sim_core::deploy::{box_slots, DeployContent, ARCH_BOX, ARCH_BOX_LARGE};
 use sim_core::gather::ItemStack;
 use sim_core::inventory::{CONT_BAG, CONT_BOX, CONT_SELF, CONT_WEAR, CONT_WORLD};
 use sim_core::limits::{BOX_SLOTS, INV_SLOTS, WEAR_SLOTS};
@@ -394,20 +394,28 @@ fn refusals_in_order() {
     .is_some());
 
     // 3 · a slot past its OWN container's width. The encoder would carry
-    //     box slot 20 — `slots_in` is why the panel does not send it.
+    //     slot 18 of a small box — `cont` is as long as the box that is open
+    //     (`ClientCore::open_slots`), and that is why the panel does not
+    //     send it.
     assert_eq!(slots::slots_in(CONT_BOX), BOX_SLOTS);
-    assert!(slots::move_args(
-        HANDLE,
-        CONT_BOX,
-        0,
-        CONT_BOX,
-        BOX_SLOTS,
-        Grab::All,
-        &inv,
-        &cont,
-        &bare()
-    )
-    .is_none());
+    let into = |to, width: usize| {
+        slots::move_args(
+            HANDLE,
+            CONT_BOX,
+            0,
+            CONT_BOX,
+            to,
+            Grab::All,
+            &inv,
+            &cont[..width],
+            &bare(),
+        )
+    };
+    let small = box_slots(ARCH_BOX);
+    assert!(into(small - 1, small).is_some());
+    assert!(into(small, small).is_none());
+    assert!(into(small, box_slots(ARCH_BOX_LARGE)).is_some());
+    assert!(into(BOX_SLOTS, BOX_SLOTS).is_none());
     // The same slot number in your own inventory is fine: the bound is
     // per-kind, not one flat INV_SLOTS for everything.
     assert!(slots::move_args(
@@ -415,7 +423,7 @@ fn refusals_in_order() {
         CONT_SELF,
         0,
         CONT_SELF,
-        BOX_SLOTS,
+        small,
         Grab::All,
         &inv,
         &cont,
@@ -552,6 +560,50 @@ fn a_half_drag_sends_half() {
     )
     .unwrap();
     assert_eq!(m.count, 1);
+}
+
+/// A right-click into a box aims at its own free slots and stops when they
+/// are gone: the twelve cells a small box does not have are not free slots.
+#[test]
+fn a_quick_move_fills_a_box_to_its_own_width() {
+    for arch in [ARCH_BOX, ARCH_BOX_LARGE] {
+        let width = box_slots(arch);
+        let (mut inv, mut cont, mut worn) = (
+            [ItemStack::default(); INV_SLOTS],
+            [ItemStack::default(); INV_SLOTS],
+            bare(),
+        );
+        cont[..width - 1].fill(ItemStack {
+            item: 9,
+            count: 1,
+            ..ItemStack::EMPTY
+        });
+        let mut aim = |cont: &mut [ItemStack]| {
+            inv[8] = ItemStack {
+                item: 4,
+                count: 1,
+                ..ItemStack::EMPTY
+            };
+            let mut out = Vec::new();
+            slots::quick_move_stack(
+                CONT_BOX,
+                HANDLE,
+                CONT_SELF,
+                8,
+                &protocol::event::ItemCatalog::EMPTY,
+                &mut inv,
+                &mut cont[..width],
+                &mut worn,
+                &mut out,
+            );
+            out.iter().map(|m| m.to_slot as usize).collect::<Vec<_>>()
+        };
+        assert_eq!(aim(&mut cont), [width - 1], "arch {arch}: the last slot");
+        assert!(
+            aim(&mut cont).is_empty(),
+            "arch {arch}: and then it is full"
+        );
+    }
 }
 
 #[test]
@@ -2963,7 +3015,7 @@ fn a_one_character_budget_keeps_the_glyph_and_drops_the_marker() {
 
 use client::ui::interact as pick_mod;
 use client::ui::keypad::{lock_target, LockTarget};
-use sim_core::deploy::{DeployDef, DeployRec, ARCH_BOX, ARCH_DOOR, ARCH_LOCK};
+use sim_core::deploy::{DeployDef, DeployRec, ARCH_DOOR, ARCH_LOCK};
 
 /// A pick as `resolve` would fill it for a deploy record: address, sync'd
 /// archetype, and the wire's lock mirror bit.

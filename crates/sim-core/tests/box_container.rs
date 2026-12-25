@@ -9,10 +9,10 @@
 //! of `plan_move` moves**. So this file is mostly about the two things a
 //! third kind can get wrong that the first two could not:
 //!
-//! 1. **A box is smaller than an inventory.** `BOX_SLOTS` is 12 and
-//!    `INV_SLOTS` is 30, and the wire bounds every slot at the widest
-//!    container because a frame decoder may not need a content table. So
-//!    slots 12..30 of a box arrive as a legal *shape* naming an illegal
+//! 1. **A box is as wide as its archetype says** (`deploy::box_slots`): 18,
+//!    30 or 12, while the wire bounds every slot at the widest container
+//!    because a frame decoder may not need a content table. So slots 18..30
+//!    of a small box arrive as a legal *shape* naming an illegal
 //!    *address*, and the sim owns that refusal. Get it wrong and items
 //!    land in the tail of the record where every reader stops short —
 //!    invisible, unmovable, and in the state hash.
@@ -30,7 +30,10 @@
 
 use sim_core::backpack::BackpackContent;
 use sim_core::build::{foundation_terrain_ok, BuildContent, BUILD_CELL_M, LOC_PLANE};
-use sim_core::deploy::{box_key, DeployContent, DeployDef, ARCH_BOX, PLACE_FOUNDATION};
+use sim_core::deploy::{
+    box_key, box_slots, holds_items, is_chest, DeployContent, DeployDef, ARCH_BOX, ARCH_BOX_LARGE,
+    ARCH_MAX, PLACE_FOUNDATION,
+};
 use sim_core::gather::{GatherContent, ItemStack};
 use sim_core::inventory::{
     CONT_BAG, CONT_BOX, CONT_SELF, CONT_WEAR, REFUSE_M_NO_CONTAINER, REFUSE_M_REACH, REFUSE_M_SLOT,
@@ -77,10 +80,10 @@ const BOX_ITEM: u16 = 6;
 /// `BuildContent::probe_fixture` row 0 is the foundation, at five item 0.
 const FOUNDATION_ROW: u16 = 0;
 
-fn box_fixture() -> DeployContent {
+fn box_fixture(arch: u8) -> DeployContent {
     let mut d = DeployContent::probe_fixture();
     d.defs[4] = DeployDef {
-        arch: ARCH_BOX,
+        arch,
         placement: PLACE_FOUNDATION,
         hp: 100,
         item: BOX_ITEM,
@@ -124,10 +127,15 @@ fn buildable_cell(seed: u64) -> (u16, u16) {
 /// names it and recomputing it in each test is how a test starts agreeing
 /// with a bug.
 fn box_world() -> (World, u32, u16, u16) {
+    box_world_of(ARCH_BOX)
+}
+
+/// [`box_world`] with a container of another archetype standing there.
+fn box_world_of(arch: u8) -> (World, u32, u16, u16) {
     let mut w = World::new(SEED);
     w.gather = GatherContent::probe_fixture();
     w.build = BuildContent::probe_fixture();
-    w.deploy = box_fixture();
+    w.deploy = box_fixture(arch);
     // The spill stands a real bag up, so the bag ladder has to be armed or
     // `stand_up` refuses and the spill vanishes silently. Long lifetime:
     // these tests assert on a bag several ticks after it drops.
@@ -255,8 +263,8 @@ fn a_placed_box_takes_a_record_and_an_address() {
         Some(0),
         "the packed address must resolve to the record"
     );
-    // Every one of the twelve slots reads empty, and the thirteenth is not
-    // a slot at all — a total reader, like `Backpacks::slot`.
+    // Every slot reads empty, and the one past the widest box is not a slot
+    // at all — a total reader, like `Backpacks::slot`.
     for s in 0..BOX_SLOTS {
         assert_eq!(w.deploys.box_slot(0, s), ItemStack::default());
     }
@@ -350,60 +358,212 @@ fn items_move_into_and_out_of_a_box() {
     assert_eq!(total, 40, "no move may create or destroy a unit");
 }
 
-/// **The slot-width gate.** A box has twelve slots and the wire bounds a
-/// slot at thirty, so 12..30 is a legal frame naming an address that does
-/// not exist. Every one of them must refuse, and — the half that actually
-/// bites — must leave the record untouched, because a write that landed
-/// past `BOX_SLOTS` would be invisible to every reader and still hashed.
-#[test]
-fn a_box_slot_past_its_size_is_refused_and_writes_nothing() {
-    let (mut w, key, _, _) = box_world();
-    w.players[0].inv[4] = ItemStack {
+/// `n` of item 1.
+fn wood(n: u16) -> ItemStack {
+    ItemStack {
         item: 1,
-        count: 40,
+        count: n,
         cond: 0,
         skin: 0,
         ..ItemStack::EMPTY
-    };
-
-    for s in BOX_SLOTS..INV_SLOTS {
-        let before = contents(&w);
-        let (code, why, _) = do_move(&mut w, key, CONT_SELF, 4, CONT_BOX, s as u8, 1);
-        assert_eq!(code, EV_MOVE_REFUSED, "box slot {s} must not be nameable");
-        assert_eq!(why, REFUSE_M_SLOT, "slot {s} is an address error");
-        assert_eq!(
-            contents(&w),
-            before,
-            "a refused move at slot {s} moved something"
-        );
-        // The source is intact, so nothing was taken and dropped either.
-        assert_eq!(
-            w.players[0].inv[4],
-            ItemStack {
-                item: 1,
-                count: 40,
-                cond: 0,
-                skin: 0,
-                ..ItemStack::EMPTY
-            }
-        );
-        // And the same slot as a *source* is equally not an address.
-        let (code, why, _) = do_move(&mut w, key, CONT_BOX, s as u8, CONT_SELF, 5, 1);
-        assert_eq!(code, EV_MOVE_REFUSED);
-        assert_eq!(why, REFUSE_M_SLOT);
     }
-    // The last real slot is still real — a bound that refused everything
-    // would pass every assert above and be useless.
-    let (code, _, _) = do_move(
-        &mut w,
-        key,
-        CONT_SELF,
-        4,
-        CONT_BOX,
-        (BOX_SLOTS - 1) as u8,
-        1,
-    );
-    assert_eq!(code, EV_MOVED, "slot {} is inside the box", BOX_SLOTS - 1);
+}
+
+/// How wide each container is, in numbers: what the panel draws, the agents
+/// plan into and the save is refused past.
+#[test]
+fn every_container_is_as_wide_as_its_archetype() {
+    assert_eq!(box_slots(ARCH_BOX), 18);
+    assert_eq!(box_slots(ARCH_BOX_LARGE), 30);
+    for arch in (0..=ARCH_MAX).filter(|&a| holds_items(a) && !is_chest(a)) {
+        assert_eq!(box_slots(arch), 12, "arch {arch}");
+    }
+}
+
+/// **The slot-width gate.** The wire bounds a slot at thirty, so 18..30 of a
+/// small box and 12..30 of a furnace are legal frames naming addresses that
+/// do not exist. Every one of them must refuse, in both directions and as a
+/// move inside the box, and must leave everything untouched: a stack that
+/// landed there would be invisible to every reader and still hashed.
+#[test]
+fn a_box_slot_past_its_size_is_refused_and_writes_nothing() {
+    for arch in (0..=ARCH_MAX).filter(|&a| holds_items(a)) {
+        let (mut w, key, _, _) = box_world_of(arch);
+        w.players[0].inv[4] = wood(40);
+        let width = box_slots(arch);
+        w.deploys.set_box_slot(0, 0, wood(3));
+        for s in width as u8..INV_SLOTS as u8 {
+            let before = contents(&w);
+            for (fk, fs, tk, ts) in [
+                (CONT_SELF, 4, CONT_BOX, s),
+                (CONT_BOX, s, CONT_SELF, 5),
+                // Onto a full hand slot, where a swap would send that stack in.
+                (CONT_BOX, s, CONT_SELF, 4),
+                (CONT_BOX, 0, CONT_BOX, s),
+                (CONT_BOX, s, CONT_BOX, 0),
+            ] {
+                let (code, why, _) = do_move(&mut w, key, fk, fs, tk, ts, 1);
+                assert_eq!(
+                    (code, why),
+                    (EV_MOVE_REFUSED, REFUSE_M_SLOT),
+                    "arch {arch}: {fk}:{fs} -> {tk}:{ts} must not be nameable"
+                );
+                assert_eq!(contents(&w), before, "a refused move moved something");
+            }
+        }
+        // Out of reach of the verb and out of reach of the store.
+        for s in width..=BOX_SLOTS {
+            w.deploys.set_box_slot(0, s, wood(9));
+            assert_eq!(w.deploys.box_slot(0, s), ItemStack::default());
+        }
+        assert_eq!(
+            w.deploys.boxes()[0]
+                .items
+                .iter()
+                .map(|s| s.count)
+                .sum::<u16>(),
+            3
+        );
+    }
+}
+
+/// Every slot a storage box has takes a stack and gives it back, and the last
+/// one swaps with a full hand both ways round. Nothing is made or lost.
+#[test]
+fn every_slot_of_a_box_works_both_ways_and_as_a_swap() {
+    for arch in [ARCH_BOX, ARCH_BOX_LARGE] {
+        let (mut w, key, _, _) = box_world_of(arch);
+        let width = box_slots(arch) as u8;
+        for s in 0..width {
+            w.players[0].inv[4] = wood(7);
+            let (code, _, _) = do_move(&mut w, key, CONT_SELF, 4, CONT_BOX, s, 7);
+            assert_eq!(code, EV_MOVED, "arch {arch} slot {s} takes a stack");
+            assert_eq!(w.deploys.box_slot(0, s as usize), wood(7));
+            assert_eq!(w.players[0].inv[4], ItemStack::default());
+        }
+        // The last slot against another item, dragged from either end.
+        let last = width - 1;
+        let other = ItemStack { item: 2, ..wood(5) };
+        w.players[0].inv[4] = other;
+        let (code, _, _) = do_move(&mut w, key, CONT_SELF, 4, CONT_BOX, last, 5);
+        assert_eq!(code, EV_MOVED, "a swap into the last slot");
+        assert_eq!(w.deploys.box_slot(0, last as usize), other);
+        assert_eq!(w.players[0].inv[4], wood(7));
+        let (code, _, _) = do_move(&mut w, key, CONT_BOX, last, CONT_SELF, 4, 5);
+        assert_eq!(code, EV_MOVED, "and back out");
+        assert_eq!(w.deploys.box_slot(0, last as usize), wood(7));
+        assert_eq!(w.players[0].inv[4], other);
+
+        w.players[0].inv[4] = ItemStack::default();
+        for s in 0..width {
+            let (code, _, _) = do_move(&mut w, key, CONT_BOX, s, CONT_SELF, 4, 7);
+            assert_eq!(code, EV_MOVED, "arch {arch} slot {s} gives it back");
+            assert_eq!(w.players[0].inv[4], wood(7));
+            w.players[0].inv[4] = ItemStack::default();
+        }
+        assert!(w.deploys.boxes()[0].is_empty());
+    }
+}
+
+/// A broken box spills every slot it had, the large one's thirtieth included,
+/// into one bag, and a full box is not picked up.
+#[test]
+fn a_full_box_spills_every_slot_and_is_not_lifted() {
+    for arch in [ARCH_BOX, ARCH_BOX_LARGE] {
+        let (mut w, _, cx, cz) = box_world_of(arch);
+        let width = box_slots(arch);
+        // The last slot alone still counts as something inside.
+        w.deploys.set_box_slot(0, width - 1, wood(width as u16));
+        w.tick(&[Command::Demolish {
+            id: PLAYER,
+            deploy: true,
+            cx,
+            cz,
+            level: 0,
+            loc: LOC_PLANE,
+        }]);
+        assert!(
+            w.events.entries().iter().any(|e| {
+                e.code == sim_core::world::EV_DEPLOY_REFUSED
+                    && e.b == sim_core::deploy::REFUSE_D_NOT_EMPTY
+            }),
+            "a box with something in it was lifted"
+        );
+        assert_eq!(w.deploys.len(), 1);
+        for s in 0..width {
+            w.deploys.set_box_slot(0, s, wood(s as u16 + 1));
+        }
+        sim_core::deploy::damage_deploy(
+            &w.deploy,
+            &mut w.pieces,
+            &mut w.deploys,
+            0,
+            9999,
+            &mut w.events,
+        );
+        w.tick(&[]);
+        assert_eq!(w.backpacks.len(), 1);
+        let bag = w.backpacks.entries()[0];
+        for s in 0..INV_SLOTS {
+            let want = if s < width {
+                wood(s as u16 + 1)
+            } else {
+                ItemStack::default()
+            };
+            assert_eq!(bag.items[s], want, "arch {arch} slot {s}");
+        }
+    }
+}
+
+/// A box comes back from the world save with every slot, a file with a stack
+/// in a slot its box does not have is refused, and so is a file from before
+/// boxes were this wide — read as this one, its bytes would mean other things.
+#[test]
+fn a_saved_box_keeps_every_slot_and_one_past_its_size_is_refused() {
+    use sim_core::worldsave::{WorldSaveError, WORLD_SAVE_MAX_BYTES};
+    for arch in [ARCH_BOX, ARCH_BOX_LARGE] {
+        let (mut w, _, cx, cz) = box_world_of(arch);
+        let width = box_slots(arch);
+        for s in 0..width {
+            w.deploys.set_box_slot(0, s, wood(s as u16 + 1));
+        }
+        let mut blob = vec![0u8; WORLD_SAVE_MAX_BYTES];
+        let n = w.save_world(&mut blob).expect("encodes");
+        blob.truncate(n);
+        let load = |blob: &[u8]| {
+            let (mut to, _, _, _) = box_world_of(arch);
+            to.load(blob).map(|()| to)
+        };
+        let back = load(&blob).expect("its own save loads");
+        assert_eq!(back.deploys.boxes()[0].items, w.deploys.boxes()[0].items);
+
+        assert!(matches!(
+            load(&{
+                let mut old = blob.clone();
+                old[0..2].copy_from_slice(&36u16.to_le_bytes());
+                old
+            }),
+            Err(WorldSaveError::Format(36))
+        ));
+
+        if width < BOX_SLOTS {
+            // The record: address, pose, owner, then the stacks.
+            let mut head = Vec::new();
+            head.extend(cx.to_le_bytes());
+            head.extend(cz.to_le_bytes());
+            head.extend([0, LOC_PLANE, 0, 0, 0]);
+            head.extend(PLAYER.to_le_bytes());
+            let at = blob
+                .windows(head.len())
+                .rposition(|b| b == head)
+                .expect("the box record is in the file")
+                + head.len();
+            let from = at;
+            let to = at + width * ItemStack::BYTES;
+            blob.copy_within(from..from + ItemStack::BYTES, to);
+            assert!(matches!(load(&blob), Err(WorldSaveError::BadContentRow)));
+        }
+    }
 }
 
 /// An address with no box standing at it, and a box that is real but out

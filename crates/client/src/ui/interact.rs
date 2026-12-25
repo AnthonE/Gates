@@ -1510,7 +1510,9 @@ pub fn resolve(
         let verb = match arch {
             ARCH_DOOR | ARCH_GARAGE_DOOR | sim_core::deploy::ARCH_WINDOW_SHUTTER => Verb::Door,
             // A turret is loaded like a box: E opens its rounds.
-            ARCH_BOX | sim_core::deploy::ARCH_TURRET => Verb::Box,
+            ARCH_BOX | sim_core::deploy::ARCH_BOX_LARGE | sim_core::deploy::ARCH_TURRET => {
+                Verb::Box
+            }
             ARCH_HEARTH => Verb::Hearth,
             ARCH_FIRE | ARCH_FURNACE => Verb::Fire,
             ARCH_RECYCLER => Verb::Recycler,

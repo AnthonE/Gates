@@ -215,7 +215,7 @@ const SUBJECTS: &[Subject] = &[
         [0.0, 0.0, 0.0],
     ),
     // The small box shares this model; the finisher draws it smaller.
-    s("large_box", "models/deploy/box.glb", [0.0, 0.0, 0.0]),
+    s("large_box", "models/deploy/box_large.glb", [0.0, 0.0, 0.0]),
     s("sleeping_bag", "models/deploy/bag.glb", [-20.0, 0.0, 0.0]),
     s("workbench", "models/deploy/workbench.glb", [0.0, 0.0, 0.0]),
     // The hearth is the tool cupboard, and the render is the cupboard.

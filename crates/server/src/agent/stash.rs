@@ -29,7 +29,9 @@ use sim_core::bots::OpAddr;
 use sim_core::deploy::box_key;
 use sim_core::gather::ItemStack;
 use sim_core::inventory::CONT_BOX;
-use sim_core::limits::{BOX_SLOTS, HEARTH_STOCK_ROWS, HOTBAR_SLOTS, INV_SLOTS, TICK_HZ};
+use sim_core::limits::{
+    BOX_SLOTS, BOX_SMALL_SLOTS, HEARTH_STOCK_ROWS, HOTBAR_SLOTS, INV_SLOTS, TICK_HZ,
+};
 use sim_core::movement::POS_XZ_Q;
 use sim_core::terrain::Haven;
 
@@ -38,8 +40,8 @@ const VERDICT_TICKS: u32 = 3 * TICK_HZ;
 /// After a move is answered, the box's panel catches up this soon: the
 /// next move is planned from what it shows then.
 const SETTLE_TICKS: u32 = 3;
-/// Moves one visit makes at most: a box and a pack are 36 slots, and a
-/// visit that has not finished by then is not converging.
+/// Moves one visit makes at most: a pack is thirty slots, and a visit that
+/// has not finished by then is not converging.
 pub const MAX_MOVES: u8 = 32;
 /// Presses that went unanswered, or that `E` would not take, before the
 /// visit gives up on that part.
@@ -61,6 +63,8 @@ pub const STORED_ROWS: usize = 12;
 #[derive(Clone, Copy, Debug)]
 pub struct Ledger {
     slots: [ItemStack; BOX_SLOTS],
+    /// How many of them the box has. The small box's until it is opened.
+    width: u8,
     known: bool,
 }
 
@@ -79,6 +83,7 @@ impl Ledger {
             skin: 0,
             ..ItemStack::EMPTY
         }; BOX_SLOTS],
+        width: BOX_SMALL_SLOTS as u8,
         known: false,
     };
 
@@ -93,7 +98,10 @@ impl Ledger {
         if !box_open(core, key) {
             return false;
         }
-        self.slots.copy_from_slice(&core.cont[..BOX_SLOTS]);
+        let open = core.open_slots();
+        self.slots = Self::EMPTY.slots;
+        self.slots[..open.len()].copy_from_slice(open);
+        self.width = open.len() as u8;
         self.known = true;
         true
     }
@@ -104,12 +112,12 @@ impl Ledger {
     }
 
     pub fn slots(&self) -> &[ItemStack] {
-        &self.slots
+        &self.slots[..usize::from(self.width)]
     }
 
     /// Units of an item in the box, as last seen.
     pub fn units(&self, item: u16) -> u32 {
-        self.slots
+        self.slots()
             .iter()
             .filter(|s| s.count > 0 && s.item == item)
             .map(|s| u32::from(s.count))
@@ -119,7 +127,7 @@ impl Ledger {
     /// What the box holds, item by item, into `out`; the rows filled.
     pub fn totals(&self, out: &mut [(u16, u32)]) -> usize {
         let mut n = 0;
-        for s in self.slots.iter().filter(|s| s.count > 0) {
+        for s in self.slots().iter().filter(|s| s.count > 0) {
             if let Some(row) = out[..n].iter_mut().find(|r| r.0 == s.item) {
                 row.1 = row.1.saturating_add(u32::from(s.count));
             } else if n < out.len() {
@@ -852,7 +860,7 @@ impl StashJob {
                 }
             },
             &bill[..n],
-            &core.cont[..BOX_SLOTS],
+            core.open_slots(),
         )
     }
 
@@ -1029,18 +1037,61 @@ mod tests {
     #[test]
     fn a_full_box_takes_nothing_and_the_visit_still_ends() {
         let mut core = core();
-        let mut boxed = [stack(STONE, 1000); BOX_SLOTS];
+        let mut boxed = [stack(STONE, 1000); BOX_SMALL_SLOTS];
         core.inv[HOTBAR_SLOTS] = stack(ORE, 5);
         for s in core.inv[..HOTBAR_SLOTS].iter_mut() {
             *s = stack(WOOD, 1);
         }
         assert_eq!(visit(&mut core, &[], &mut boxed), 0);
         let mut ledger = Ledger::EMPTY;
-        ledger.slots = boxed;
-        assert_eq!(ledger.units(STONE), 12_000);
+        ledger.slots[..BOX_SMALL_SLOTS].copy_from_slice(&boxed);
+        assert_eq!(ledger.units(STONE), 18_000);
         let mut out = [(0, 0); STORED_ROWS];
         assert_eq!(ledger.totals(&mut out), 1);
-        assert_eq!(out[0], (STONE, 12_000));
+        assert_eq!(out[0], (STONE, 18_000));
+    }
+
+    /// The panel shows thirty cells whatever is open: a visit plans only into
+    /// the ones the box standing there has, and a small box full to its last
+    /// slot is full.
+    #[test]
+    fn a_deposit_is_planned_only_into_slots_the_box_has() {
+        use sim_core::deploy::{box_slots, DeployDef, DeployRec, ARCH_BOX, ARCH_BOX_LARGE};
+        for arch in [ARCH_BOX, ARCH_BOX_LARGE] {
+            let mut core = core();
+            core.deploy_defs.defs[0] = DeployDef {
+                arch,
+                hp: 10,
+                ..DeployDef::INERT
+            };
+            (core.deploy_defs.def_count, core.deploy_defs_have) = (1, 1);
+            let rec = DeployRec {
+                cx: 3,
+                cz: 4,
+                hp: 10,
+                ..DeployRec::default()
+            };
+            let mut buf = [0u8; protocol::MAX_EVENT_MSG_BYTES];
+            let n = protocol::event::encode_event_deploy_placed(&rec, &mut buf).unwrap();
+            core.on_stream(&buf[..n]).unwrap();
+            let key = box_key(3, 4, 0, 0);
+            (core.cont_kind, core.cont_handle) = (CONT_BOX, key);
+            let width = box_slots(arch);
+            core.cont[..width - 1].fill(stack(STONE, 1000));
+            core.inv[HOTBAR_SLOTS] = stack(ORE, 5);
+            let mut ledger = Ledger::EMPTY;
+            assert!(ledger.on_cont(&core, key));
+            let put = plan(&core, |_| 0, &[], core.open_slots());
+            assert!(
+                matches!(put, Some(Transfer::Put { to, .. }) if usize::from(to) == width - 1),
+                "arch {arch}: {put:?}"
+            );
+            assert_eq!(plan(&core, |_| 0, &[], ledger.slots()), put);
+            core.cont[width - 1] = stack(STONE, 1000);
+            assert!(ledger.on_cont(&core, key));
+            assert_eq!(plan(&core, |_| 0, &[], core.open_slots()), None);
+            assert_eq!(plan(&core, |_| 0, &[], ledger.slots()), None);
+        }
     }
 
     /// The crew vital's push rides the feed's own reply (`EventMsg::Stock`),

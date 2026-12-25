@@ -619,7 +619,13 @@ pub const HELD_MODELS: [HeldModelDef; 133] = [
     // stations' models grew 1.15-1.3x on 2026-10-20 and their scales here
     // shrank by the same factor, so the token in the hand did not.
     HeldModelDef::deploy("small_box", "models/deploy/box.glb", 0.610, 0.83, 0.16),
-    HeldModelDef::deploy("large_box", "models/deploy/box.glb", 0.610, 0.81, 0.22),
+    HeldModelDef::deploy(
+        "large_box",
+        "models/deploy/box_large.glb",
+        0.900,
+        0.81,
+        0.15,
+    ),
     HeldModelDef::deploy("sleeping_bag", "models/deploy/bag.glb", 0.308, 0.80, 0.12),
     HeldModelDef::deploy(
         "workbench",

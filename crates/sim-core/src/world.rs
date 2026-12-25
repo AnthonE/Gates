@@ -4037,6 +4037,17 @@ impl World {
                         .push(EV_DEPLOY_REFUSED, pid, deploy::REFUSE_D_OWNER, 0);
                     return;
                 }
+                // The box's own width: `slots_in` bounds the widest, and a
+                // stack in a slot this one does not have would be lost. Both
+                // sides, since a move inside the box names two of its slots.
+                let width = self.deploys.box_width(i);
+                if (from_kind == inventory::CONT_BOX && from_slot as usize >= width)
+                    || (to_kind == inventory::CONT_BOX && to_slot as usize >= width)
+                {
+                    self.events
+                        .push(EV_MOVE_REFUSED, pid, inventory::REFUSE_M_SLOT, addr);
+                    return;
+                }
                 // A vending machine's stock and takings, and a turret's
                 // rounds, move only for the hands the machine answers to
                 // (`turret::spares`): anyone may look at a shop and buy, but

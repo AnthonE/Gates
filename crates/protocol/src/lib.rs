@@ -4848,7 +4848,7 @@ pub fn decode_action(buf: &[u8]) -> Result<ActionMsg, WireError> {
             // forgeable too. The same-slot ask is *not* refused here — it
             // is a legal shape and an illegal move, so the sim owns it and
             // answers with a reason the player can be shown. A box slot
-            // past `BOX_SLOTS` takes the same route for the same reason:
+            // past that box's own width takes the same route:
             // the shape is legal, the address is not, and the sim says so.
             if from_kind > sim_core::inventory::CONT_MAX
                 || to_kind > sim_core::inventory::CONT_MAX

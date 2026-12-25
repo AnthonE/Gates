@@ -527,6 +527,7 @@ impl Content {
                     DeployArchetype::Bag => ARCH_BAG,
                     DeployArchetype::Hearth => ARCH_HEARTH,
                     DeployArchetype::Box => ARCH_BOX,
+                    DeployArchetype::BoxLarge => sim_core::deploy::ARCH_BOX_LARGE,
                     DeployArchetype::Fire => ARCH_FIRE,
                     DeployArchetype::Furnace => ARCH_FURNACE,
                     DeployArchetype::Workbench => ARCH_WORKBENCH,

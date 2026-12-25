@@ -3885,7 +3885,7 @@ fn a_teammate_fills_the_team_chest(locked: bool, supply: bool, corpse: bool) {
         assert_eq!(report.gained, 500);
     }
     // All of it out of the pack, unless the box filled first.
-    let full = (0..sim_core::limits::BOX_SLOTS).all(|s| w.deploys.box_slot(i, s).count > 0);
+    let full = (0..w.deploys.box_width(i)).all(|s| w.deploys.box_slot(i, s).count > 0);
     assert!(
         units_of(h.me(), wood_item) == 0 || full,
         "wood left in the pack and room in the box: boxed {boxed}, {report:?}, {}",

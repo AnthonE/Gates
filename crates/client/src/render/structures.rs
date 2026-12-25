@@ -2510,7 +2510,7 @@ pub const DEPLOY_ASSET: [Option<&str>; DEPLOY.len()] = [
     Some("models/deploy/splitter.glb"),  // 28 splitter
     Some("models/deploy/combiner.glb"),  // 29 root combiner
     Some("models/deploy/light.glb"),     // 30 ceiling light
-    None,                                // 31 large box
+    Some("models/deploy/box_large.glb"), // 31 large box: `ci/prop_kit.py` too
     None,                                // 32 double doors: `double_door_mesh`
 ];
 
@@ -4310,6 +4310,8 @@ pub fn lock_mounts(arch: u8, metal_door: bool) -> ([(Vec3, Vec3); 2], usize) {
         }
         // The chest's front under its lid; the cupboard's front, high.
         ARCH_BOX => ([(Vec3::new(0.0, 0.36, 0.35), Vec3::Z), none], 1),
+        // On the hasp's plate, below the lid.
+        sim_core::deploy::ARCH_BOX_LARGE => ([(Vec3::new(0.0, 0.47, 0.414), Vec3::Z), none], 1),
         ARCH_HEARTH => ([(Vec3::new(0.0, 1.26, 0.459), Vec3::Z), none], 1),
         _ => ([none; 2], 0),
     }
@@ -4587,7 +4589,7 @@ pub fn fire_lumens() -> f32 {
 /// Which archetypes a player can open. Stated here because it is a property
 /// of the archetype table, not of the key that opens one.
 pub fn is_container(arch: u8) -> bool {
-    matches!(arch, ARCH_BOX | ARCH_BAG)
+    sim_core::deploy::is_chest(arch) || arch == ARCH_BAG
 }
 
 /// Which archetypes convert what is inside them — the ovens, the recycler,

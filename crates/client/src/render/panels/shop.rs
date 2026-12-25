@@ -59,7 +59,7 @@ pub fn stock_items(core: &ClientCore, key: u32) -> Vec<u16> {
     if core.cont_kind != sim_core::inventory::CONT_BOX || core.cont_handle != key {
         return out;
     }
-    for s in core.cont.iter().take(sim_core::limits::BOX_SLOTS) {
+    for s in core.open_slots() {
         if s.count > 0 && !out.contains(&s.item) {
             out.push(s.item);
         }
