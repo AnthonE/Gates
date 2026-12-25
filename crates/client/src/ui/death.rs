@@ -535,18 +535,70 @@ pub fn compass_mark(facing_deg: f32, from: (f32, f32), to: (f32, f32)) -> Compas
     }
 }
 
-/// How far each of the compass's marks moves right to stand clear of the ones
-/// before it, for marks at `(left, width)` px along the row; a width of zero is
-/// a mark that is not up. The leftmost keeps its true bearing.
-pub fn stand_clear<const N: usize>(marks: [(f32, f32); N], gap: f32) -> [f32; N] {
+/// The room between two marks on the row, px, and the furthest one in view is
+/// moved off its bearing to have it: past that they overlap, because a mark
+/// that lies about where its thing is, is worse than two run together.
+const MARK_GAP_PX: f32 = 8.0;
+const MARK_NUDGE_PX: f32 = 60.0;
+
+/// How far each of the compass's marks moves along the row so that none is
+/// drawn over another. A mark is `(left, width)`, px off the row's middle, and
+/// a width of zero is one that is not up.
+///
+/// Marks in view share out the least movement that parts them. One held at an
+/// end of the row (`left` at or past `ends`: it is behind you) never moves
+/// those: it stands outward of them, as far as `edge` px off the middle.
+pub fn stand_clear<const N: usize>(
+    marks: [(f32, f32); N],
+    ends: (f32, f32),
+    edge: f32,
+) -> [f32; N] {
+    let up = |i: usize| marks[i].1 > 0.0;
+    let behind = |i: usize| marks[i].0 <= ends.0 || marks[i].0 >= ends.1;
     let mut order = core::array::from_fn::<usize, N, _>(|i| i);
     order.sort_by(|&a, &b| marks[a].0.total_cmp(&marks[b].0));
-    let (mut shift, mut free) = ([0.0; N], f32::MIN);
-    for i in order {
+
+    // Runs of touching marks, each `(marks, sum of where they want the run to
+    // start)`: a run starts at the mean, and two that meet become one.
+    let (mut runs, mut n) = ([(0usize, 0.0f32); N], 0);
+    let mut before = 0.0;
+    for i in order.into_iter().filter(|&i| up(i) && !behind(i)) {
+        runs[n] = (1, marks[i].0 - before);
+        n += 1;
+        before += marks[i].1 + MARK_GAP_PX;
+        while n > 1 {
+            let (a, b) = (runs[n - 2], runs[n - 1]);
+            if a.1 / a.0 as f32 <= b.1 / b.0 as f32 {
+                break;
+            }
+            runs[n - 2] = (a.0 + b.0, a.1 + b.1);
+            n -= 1;
+        }
+    }
+    let mut shift = [0.0; N];
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+    let mut seen = order.into_iter().filter(|&i| up(i) && !behind(i));
+    before = 0.0;
+    for (len, sum) in &runs[..n] {
+        for i in seen.by_ref().take(*len) {
+            let (left, width) = marks[i];
+            let to = sum / *len as f32 + before;
+            shift[i] = (to - left).clamp(-MARK_NUDGE_PX, MARK_NUDGE_PX);
+            before += width + MARK_GAP_PX;
+            lo = lo.min(left + shift[i]);
+            hi = hi.max(left + shift[i] + width);
+        }
+    }
+    for i in (0..N).filter(|&i| up(i) && behind(i)) {
         let (left, width) = marks[i];
-        if width > 0.0 {
-            shift[i] = (free - left).max(0.0);
-            free = left + shift[i] + width + gap;
+        if left <= ends.0 {
+            let to = (lo - MARK_GAP_PX - width).max(-edge).min(left);
+            shift[i] = to - left;
+            lo = lo.min(to);
+        } else {
+            let to = (hi + MARK_GAP_PX).min(edge - width).max(left);
+            shift[i] = to - left;
+            hi = hi.max(to + width);
         }
     }
     shift
@@ -565,15 +617,44 @@ pub fn short_distance(m: f32) -> String {
 mod tests {
     use super::*;
 
+    const ENDS: (f32, f32) = (-238.0, 222.0);
+
     /// Two things on one bearing were one unreadable word.
     #[test]
     fn marks_on_one_bearing_stand_side_by_side() {
-        let far = (-300.0, 60.0);
-        let marks = [(10.0, 70.0), far, (0.0, 50.0), (4.0, 0.0), (12.0, 40.0)];
-        let s = stand_clear(marks, 6.0);
-        assert_eq!((s[1], s[2], s[3]), (0.0, 0.0, 0.0));
-        assert_eq!(marks[0].0 + s[0], 56.0, "clear of the one at 0");
-        assert_eq!(marks[4].0 + s[4], 132.0, "and the third of the second");
+        let marks = [(4.0, 50.0), (-150.0, 60.0), (0.0, 50.0), (2.0, 0.0)];
+        let s = stand_clear(marks, ENDS, 380.0);
+        assert_eq!((s[1], s[3]), (0.0, 0.0), "one alone, one not up");
+        assert_eq!((s[2], s[0]), (-27.0, 27.0), "each gives way by half");
+        // More than there is room for overlap, near their bearing.
+        for s in stand_clear([(0.0, 60.0); 7], ENDS, 380.0) {
+            assert!(s.abs() <= MARK_NUDGE_PX, "{s}");
+        }
+    }
+
+    /// The marks behind you, held at the row's ends, pushed what was ahead 20
+    /// degrees off its bearing.
+    #[test]
+    fn a_mark_behind_you_never_moves_one_in_view() {
+        for left in [-230.0, -110.0, -8.0, 100.0, 210.0] {
+            for (end, pile) in [(ENDS.0, 5), (ENDS.1, 5), (ENDS.0, 2), (ENDS.1, 2)] {
+                let mut marks = [(end, 0.0); 6];
+                marks[..pile].fill((end, 52.0));
+                marks[5] = (left, 52.0);
+                let s = stand_clear(marks, ENDS, 400.0);
+                assert_eq!(s[5], 0.0, "{pile} at {end}, one at {left}");
+                let at = |i: usize| marks[i].0 + s[i];
+                for s in &s[..pile] {
+                    assert!(s * end >= 0.0, "outward");
+                    assert!(end + s >= -400.0 && end + s + 52.0 <= 400.0);
+                }
+                if pile == 2 {
+                    for (a, b) in [(0, 1), (0, 5), (1, 5)] {
+                        assert!((at(a) - at(b)).abs() >= 60.0, "{left}: {a} on {b}");
+                    }
+                }
+            }
+        }
     }
 
     fn catalog_with(idx: usize, name: &str) -> ItemCatalog {

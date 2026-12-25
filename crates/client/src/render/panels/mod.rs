@@ -528,7 +528,8 @@ pub fn pop_in(
 /// place, and under any panel or wheel the crosshair, the prompt and the
 /// hand's line: the mouse is the panel's, and none of the three is true of it.
 /// The Esc menu and the settings take the top and the hand's marks too, and
-/// whoever the crown took has no hands, no belt and no need of a warning.
+/// whoever the crown took has no belt and no need of a warning. (Nor hands:
+/// `mods::draw` puts those away, the one writer of the rig's visibility.)
 #[allow(clippy::type_complexity)]
 pub fn hud_under_pages(
     ui: Res<Ui>,
@@ -547,7 +548,7 @@ pub fn hud_under_pages(
     mut body: Query<
         &mut Visibility,
         (
-            Or<(With<super::hud::HudVitals>, With<super::viewmodel::HeldRig>)>,
+            With<super::hud::HudVitals>,
             Without<super::hud::HudHand>,
             Without<super::hud::HotbarRow>,
             Without<super::hud::HudTop>,
@@ -720,7 +721,7 @@ pub fn page_tabs(root: &mut ChildSpawnerCommands, ui: &Ui) {
     let open = ui.panel.page();
     root.spawn(Node {
         flex_direction: FlexDirection::Row,
-        column_gap: Val::Px(10.0),
+        column_gap: Val::Px(STRIP_GAP),
         ..default()
     })
     .with_children(|row| {
@@ -768,6 +769,12 @@ pub fn page_tabs(root: &mut ChildSpawnerCommands, ui: &Ui) {
 /// three of them well inside the narrowest window.
 pub const STRIP_BUTTON_W: f32 = 176.0;
 pub const STRIP_BUTTON_H: f32 = 34.0;
+const STRIP_GAP: f32 = 10.0;
+/// The strip end to end, px: one button per page but the open one.
+pub const STRIP_W: f32 = {
+    let n = crate::ui::nav::SEATS.len() as f32;
+    n * STRIP_BUTTON_W + (n - 1.0) * STRIP_GAP
+};
 
 /// Where the strip across the top of both pages sits, px from the top of the
 /// window. **Pinned**, so the button to the other page is where the last
@@ -889,7 +896,7 @@ pub struct PanelRoot;
 /// Over the HUD, said outright: two roots with no z are stacked in whatever
 /// order their archetypes were made, and the HUD's banner came out over a
 /// stall's heading.
-const PANEL_Z: i32 = 10;
+pub const PANEL_Z: i32 = 10;
 const _: () = assert!(PANEL_Z < super::ui::SCREEN_Z);
 
 /// The stack under the cursor while a drag is in flight. Its own root, not

@@ -74,6 +74,22 @@ pub struct Crown {
 }
 
 impl Crown {
+    /// One that has this player on their way up.
+    #[cfg(test)]
+    pub fn riding() -> Self {
+        Self {
+            show: Some(Show {
+                phase: crate::ui::arc::Finale::Went,
+                t: 5.0,
+                fill: 1.0,
+                ends: true,
+                hour: 1,
+            }),
+            me: true,
+            ..default()
+        }
+    }
+
     /// How far off the pad it holds this player's eye, metres. A body it
     /// took stands where it stood until the island ends; the view goes with
     /// the rings.

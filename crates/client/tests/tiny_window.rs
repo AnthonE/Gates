@@ -323,3 +323,67 @@ fn the_esc_menu_stands_inside_a_720_window() {
     }
     assert!(words >= 14, "{words} lines: the rows are not all there");
 }
+
+/// An unlock pops up beside the strip and clear of the craft page, in the
+/// narrowest window drawn at full size and in a 1280 one: it ran under the
+/// recipe's pane, on the page the crafting ones are earned at.
+#[test]
+fn an_unlock_covers_neither_the_strip_nor_the_craft_page() {
+    let mut a = app();
+    let (_, craft) = screens()
+        .into_iter()
+        .find(|(n, _)| n == "panel Craft")
+        .expect("the craft panel is a screen");
+    craft(&mut a);
+    let text = |s: &str| protocol::ChatText::sanitize(s.as_bytes());
+    // The longest name of the set, over the longest line.
+    let unlock = protocol::Achieved {
+        set: false,
+        name: text("Acquire 50 Low Grade Fuel").unwrap(),
+        desc: text("Give to one of the island's works"),
+        icon: None,
+        done: 39,
+        total: 40,
+    };
+    let world = a.world_mut();
+    world
+        .run_system_once(move |mut c: Commands| achievement::spawn_popup(&mut c, &unlock, None))
+        .expect("the popup spawns");
+    world
+        .query_filtered::<&mut Node, With<achievement::PopRoot>>()
+        .single_mut(world)
+        .expect("one popup")
+        .right = Val::Px(achievement::INSET_PX);
+    let rect =
+        |n: &ComputedNode, at: &UiGlobalTransform| Rect::from_center_size(at.translation, n.size());
+    for width in [web::UI_FULL_WIDTH_PX as u32, 1280] {
+        assert_eq!(lay_out(&mut a, (width, 720, 1.0)), None);
+        let world = a.world_mut();
+        let (n, at) = world
+            .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<achievement::PopRoot>>()
+            .single(world)
+            .expect("one popup");
+        let pop = rect(n, at);
+        assert!(pop.width() > 200.0 && pop.height() > 60.0, "{pop:?}");
+        assert!(pop.min.y >= 0.0 && pop.max.x <= width as f32, "{pop:?}");
+        let (mut tabs, mut painted) = (0, 0);
+        for (n, at, bg, tab) in world
+            .query_filtered::<(
+                &ComputedNode,
+                &UiGlobalTransform,
+                &BackgroundColor,
+                Has<panels::TabGo>,
+            ), (Without<panels::PanelRoot>, Without<achievement::PopRoot>)>()
+            .iter(world)
+        {
+            if bg.0.alpha() == 0.0 || n.size().min_element() <= 0.0 {
+                continue;
+            }
+            painted += 1;
+            tabs += tab as u32;
+            let r = rect(n, at);
+            assert!(r.intersect(pop).is_empty(), "{pop:?} is over {r:?}");
+        }
+        assert!(tabs == 4 && painted > 10, "{tabs} tabs, {painted} painted");
+    }
+}

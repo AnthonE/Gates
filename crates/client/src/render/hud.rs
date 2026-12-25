@@ -1846,6 +1846,9 @@ const COMPASS_MARK_PX: f32 = 16.0;
 /// Where the compass and its marker row end, px off the top: what a banner
 /// under the compass stands below.
 pub const COMPASS_BOTTOM_PX: f32 = COMPASS_MARK_TOP + COMPASS_MARK_PX;
+/// How far off the middle marks held at an end of the row may pile up, px:
+/// clear of the lines top left and the achievement top right.
+const COMPASS_PILE_PX: f32 = 380.0;
 /// The skull's red, the death screen's pin.
 use super::death::SKULL as DEATH_MARK_INK;
 
@@ -4670,22 +4673,31 @@ pub fn beacon_pins(
 }
 
 /// Marks whose bearings are close stand side by side on the row instead of
-/// over each other. A transform, so that each mark's own system goes on
-/// writing where it truly lies.
+/// over each other, and those behind you out past its ends. A transform, so
+/// that each mark's own system goes on writing where it truly lies.
 #[allow(clippy::type_complexity)]
 pub fn spread_marks(
     mut marks: Query<
-        (&Node, &ComputedNode, &Visibility, &mut UiTransform),
+        (
+            &Node,
+            &ComputedNode,
+            &ComputedUiRenderTargetInfo,
+            &Visibility,
+            &mut UiTransform,
+        ),
         Or<(With<PinMark>, With<BeaconPin>, With<DeathMark>)>,
     >,
 ) {
     let mut at = [(0.0, 0.0); COMPASS_PINS + sim_core::limits::MAX_BEACONS + 1];
-    for ((node, laid, vis, _), at) in marks.iter().zip(&mut at) {
+    let mut edge = COMPASS_PILE_PX;
+    for ((node, laid, screen, vis, _), at) in marks.iter().zip(&mut at) {
+        edge = edge.min(screen.logical_size().x * 0.5);
         if let (Val::Px(left), true) = (node.left, *vis != Visibility::Hidden) {
             *at = (left, laid.size().x * laid.inverse_scale_factor());
         }
     }
-    let shift = crate::ui::death::stand_clear(at, 8.0);
+    let end = |across: f32| across * COMPASS_HALF_SPAN_PX - COMPASS_MARK_PX * 0.5;
+    let shift = crate::ui::death::stand_clear(at, (end(-1.0), end(1.0)), edge);
     for ((.., mut turn), px) in marks.iter_mut().zip(shift) {
         turn.set_if_neq(UiTransform::from_translation(Val2::px(px, 0.0)));
     }
