@@ -353,6 +353,7 @@ fn build(
     let canvas = canvas.to_string();
     let seed = session.welcome.seed;
     let mut app = App::new();
+    app.set_error_handler(client::render::on_error);
     // Before `AssetPlugin`, which keeps a default source already
     // registered: Bevy's own wasm reader panics on a download that breaks
     // mid-body, this one retries it (`render/asset_fetch.rs`).

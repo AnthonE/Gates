@@ -654,6 +654,26 @@ pub struct GatesRenderPlugin {
     pub capture: Option<std::path::PathBuf>,
 }
 
+/// What a failed command, system or run condition does to the game. Bevy's
+/// default is to panic, so one insert on an entity despawned that same frame
+/// ended a player's session. In a release it is logged, once a name, and the
+/// game carries on without it; a debug build still stops, so it gets fixed.
+pub fn on_error(err: BevyError, ctx: bevy::ecs::error::ErrorContext) {
+    use std::collections::BTreeSet;
+    use std::sync::{Mutex, PoisonError};
+    if cfg!(debug_assertions) {
+        return bevy::ecs::error::panic(err, ctx);
+    }
+    // Bounded by the systems and command types in the binary.
+    static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let what = format!("{} {}", ctx.kind(), ctx.name());
+    let mut said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
+    if !said.contains(&what) {
+        error!("gates: {what} failed: {err}");
+        said.insert(what);
+    }
+}
+
 impl Plugin for GatesRenderPlugin {
     fn build(&self, app: &mut App) {
         // Copied out so the `run_if` closures below capture a `bool` rather

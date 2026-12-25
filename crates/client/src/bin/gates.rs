@@ -201,6 +201,7 @@ fn main() -> AppExit {
     });
 
     let mut app = App::new();
+    app.set_error_handler(client::render::on_error);
     // **The asset root is the executable's directory, not the working one.**
     // Bevy resolved `textures/rock_albedo.jpg` to `target/debug/assets/...`
     // and logged `Path not found` — while the renderer carried on drawing a
