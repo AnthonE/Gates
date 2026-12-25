@@ -4584,7 +4584,27 @@ fn a_founder_walled_in_by_a_rock_breaks_out() {
     h.puppet_act(crew(sim_core::deploy::ACCESS_OP_CREW_LEAVE));
     (h.puppet_id, h.puppet_slot) = (ID, 0);
     h.puppet_act(crew(sim_core::deploy::ACCESS_OP_CREW_JOIN));
+    // Its own bag in the airlock, as a base past its doors has it.
+    let content = common::content();
+    let bag = common::stack(&content, "item.sleeping_bag");
+    let (ax, az) = sim_core::bots::AIRLOCK_STAND_M;
+    let airlock = place(x0 + ax, z0 + az);
+    h.stage(move |p| {
+        p.body = airlock;
+        p.inv[HOTBAR_SLOTS - 1] = bag;
+    });
+    h.puppet_act(ActionMsg::Deploy {
+        row: content.deploy_index("item.sleeping_bag").unwrap(),
+        cx: bx + 1,
+        cz: bz + 1,
+        level: 0,
+        loc: sim_core::build::LOC_PLANE,
+        pose: server::agent::build::kit_pose(server::mind::BAG_ITEM),
+    });
     (h.puppet_id, h.puppet_slot) = (PUPPET, 1);
+    let owns_bag = |b: &Survivor| b.home().own_bags().any(|at| at == (bx + 1, bz + 1, 0));
+    assert!(h.until(5 * TICK_HZ, owns_bag), "no bag of its own there");
+    h.stage(move |p| p.body = me);
     let away = place(at.0 + 60.0, at.1);
     h.stage_puppet(move |p| p.body = away);
 
@@ -4605,6 +4625,14 @@ fn a_founder_walled_in_by_a_rock_breaks_out() {
             .is_some_and(|r| r.goal == walk && r.outcome == Outcome::Done)
     });
     assert!(left, "out, and going nowhere: {}", h.explain());
+    assert!(owns_bag(&h.bot), "the bag it left there");
+    assert!(h.bot.builder().plan().is_none(), "that base taken up again");
+    // And it founds another, elsewhere.
+    mode.store(0, std::sync::atomic::Ordering::Relaxed);
+    let founded = h.until(10 * 60 * TICK_HZ, |b| b.builder().plan().is_some());
+    assert!(founded, "never chose another plot: {}", h.explain());
+    let plan = h.bot.builder().plan().unwrap();
+    assert_ne!((plan.cx, plan.cz), (bx, bz), "the same plot again");
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
 

@@ -2296,9 +2296,10 @@ impl Builder {
     /// A new session: no plot until [`Self::find_home`] finds the one from
     /// before (or the body has none, and chooses one).
     pub fn reset(&mut self) {
-        let (stats, code, keyed) = (self.stats, self.code, self.keyed);
+        let (stats, code, keyed, bad) = (self.stats, self.code, self.keyed, self.bad);
         *self = Self::new();
         self.stats = stats;
+        self.bad = bad;
         self.code = code;
         self.keyed = keyed;
     }
@@ -2308,8 +2309,10 @@ impl Builder {
     /// cupboard's spot. Its bags are the one thing the island tells a body
     /// it owns. Without this a new session (every shift, every restart)
     /// walked away from its base, which it took for somebody else's, and
-    /// founded another that never got its roof.
+    /// founded another that never got its roof. Not a plot it gave up: its
+    /// bag still lies in a base it broke out of.
     pub fn find_home(
+        &self,
         core: &ClientCore,
         mut bags: impl Iterator<Item = (u16, u16, u8)>,
     ) -> Option<BasePlan> {
@@ -2321,7 +2324,9 @@ impl Builder {
             let cx = bx.checked_sub(u16::try_from(bag.1).ok()?)?;
             let cz = bz.checked_sub(u16::try_from(bag.2).ok()?)?;
             let plan = BasePlan::new(0, cx, cz);
-            (level == bag.3 && deploy_at(core, addr(&plan, &hearth)).is_some()).then_some(plan)
+            let given_up = self.bad.contains(&Some((cx, cz)));
+            (level == bag.3 && !given_up && deploy_at(core, addr(&plan, &hearth)).is_some())
+                .then_some(plan)
         })
     }
 
@@ -3665,7 +3670,7 @@ impl Builder {
         wood: Option<[f32; 2]>,
         stone: Option<[f32; 2]>,
     ) -> Option<BasePlan> {
-        if let Some(plan) = Self::find_home(core, home.own_bags()) {
+        if let Some(plan) = self.find_home(core, home.own_bags()) {
             self.adopt(core, plan);
             return Some(plan);
         }
@@ -4745,11 +4750,11 @@ mod tests {
             }
         }
         let out_in_the_open = (140, 140, 0);
-        assert!(Builder::find_home(&core, [out_in_the_open].into_iter()).is_none());
-        let in_the_airlock = (101, 101, 0);
-        let found = Builder::find_home(&core, [out_in_the_open, in_the_airlock].into_iter());
-        assert_eq!(found.map(|p| (p.cx, p.cz)), Some((100, 100)));
         let mut b = Builder::new();
+        assert!(b.find_home(&core, [out_in_the_open].into_iter()).is_none());
+        let in_the_airlock = (101, 101, 0);
+        let found = b.find_home(&core, [out_in_the_open, in_the_airlock].into_iter());
+        assert_eq!(found.map(|p| (p.cx, p.cz)), Some((100, 100)));
         b.adopt(&core, found.unwrap());
         b.survey_now(&core, &Ledger::EMPTY);
         assert!(b.survey().hearth, "its cupboard, its own again");
@@ -4758,6 +4763,11 @@ mod tests {
         // the roof.
         assert_eq!(b.survey().milestone, Milestone::Doors);
         assert_eq!(b.stats.adopted, 1);
+        // Given up, it is not its home again, in this session or the next.
+        b.abandon();
+        assert!(b.find_home(&core, [in_the_airlock].into_iter()).is_none());
+        b.reset();
+        assert!(b.find_home(&core, [in_the_airlock].into_iter()).is_none());
     }
 
     /// Each need carries the parts of its own count, taken in the same

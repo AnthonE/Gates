@@ -3649,21 +3649,30 @@ fn founding(s: &Summary) -> Option<(Goal, &'static str)> {
     if !soc.set {
         return None;
     }
+    let founder = soc.role == Role::Founder;
+    if founder && soc.crew_reachable && s.offers(Goal::Invite) {
+        return Some((Goal::Invite, "society: a crewmate is here, inviting them"));
+    }
+    let apart = if founder {
+        soc.crew_missing > 0
+    } else {
+        !soc.founded
+    };
+    if !apart || !s.offers(Goal::Meet) {
+        return None;
+    }
     let least = pct(s.food, s.food_max).min(pct(s.water, s.water_max));
     if least < STARVING_PCT && soc.crew_near.count == 0 {
-        return forage(s);
-    }
-    if soc.role == Role::Founder {
-        if soc.crew_reachable && s.offers(Goal::Invite) {
-            return Some((Goal::Invite, "society: a crewmate is here, inviting them"));
+        if let Some(food) = forage(s) {
+            return Some(food);
         }
-        if soc.crew_missing > 0 && s.offers(Goal::Meet) {
-            return Some((Goal::Meet, "society: waiting for the crew at THE GATE"));
-        }
-    } else if !soc.founded && s.offers(Goal::Meet) {
-        return Some((Goal::Meet, "society: to my founder at THE GATE"));
     }
-    None
+    let why = if founder {
+        "society: waiting for the crew at THE GATE"
+    } else {
+        "society: to my founder at THE GATE"
+    };
+    Some((Goal::Meet, why))
 }
 
 /// Starving, nothing edible in the pack and no bush in view (the playbook
@@ -5733,6 +5742,12 @@ mod tests {
         // of it.
         s.offer(Goal::Deliver);
         assert_eq!(pick(&mut scripted, &s), Goal::Patrol, "nothing to stow");
+        // Starving with its crew formed, it goes home to the food there, and
+        // its mind keeps its turns.
+        (s.food, s.team.home_has_needs) = (2, true);
+        assert_eq!(pick(&mut scripted, &s), Goal::Deliver);
+        assert!(!crew_forming(&s));
+        (s.food, s.team.home_has_needs) = (100, false);
         s.items[0] = (Name::new(b"Stone").unwrap(), RUNNER_SELL_AT);
         s.items_len = 1;
         assert_eq!(pick(&mut scripted, &s), Goal::Deliver);

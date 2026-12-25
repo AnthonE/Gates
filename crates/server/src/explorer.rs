@@ -8497,9 +8497,8 @@ impl Survivor {
                         .then(|| Builder::find_home_around(core, body))
                         .flatten()
                 };
-                if let Some(plan) =
-                    Builder::find_home(core, self.home.own_bags()).or_else(woke_home)
-                {
+                let own = self.builder.find_home(core, self.home.own_bags());
+                if let Some(plan) = own.or_else(woke_home) {
                     self.builder.adopt(core, plan);
                 }
             }
