@@ -581,8 +581,8 @@ orbit_m = 7
 sleep_pct = 0
 hear_m = { gun = 100, bow = 15, strike = 25, blast = 200 }
 # **The load**: what it puts on the Gate's quota, or leaves in its carcass.
-# A column of three every three hours across the Gate's ~200 open hours,
-# every one of them seen in, is about a third of the Gate's metal and fuel
+# A column of three every two hours across the Gate's 42 open hours, every
+# one of the 21 seen in, is about a third of the Gate's metal and fuel
 # (`arc.toml` `work.gate`): the rest is still carried by hand.
 drops = [
   { item = "item.metal_frags", count = 60 },

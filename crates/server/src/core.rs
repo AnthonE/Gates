@@ -487,6 +487,9 @@ pub struct ShardCore {
     standings_tell: [u64; MAX_PLAYERS],
     /// Lines owed to everyone by the next chat pump.
     standings_say: Vec<String>,
+    /// How much of the wipe's last sky is out: 1 the storm, 2 the night too
+    /// ([`Self::close_sky`]).
+    last_sky: u8,
     /// The act at the last look, 0 before the first: an act turning over
     /// is told to everyone.
     standings_act: u8,
@@ -530,6 +533,11 @@ const MINUTE_WALK_M: f32 = 5.0;
 /// Every standings board, one bit each (`protocol::STANDING_BOARDS`).
 const STANDINGS_ALL: u8 = (1 << protocol::STANDING_BOARDS) - 1;
 const _: () = assert!(crate::standings::TOP == protocol::STANDING_TOP);
+// A name content accepts is one the arc's rows can carry.
+const _: () = assert!(content::bake::WORK_NAME_BYTES == protocol::WORK_NAME_BYTES);
+const _: () = assert!(content::bake::UNLOCK_NAME_BYTES == protocol::UNLOCK_NAME_BYTES);
+/// The first of the night, per mille of the day (`limits::DAY_PORTION`).
+const NIGHTFALL_PM: u16 = (sim_core::limits::DAY_PORTION * 1000.0) as u16;
 const _: () = assert!(crate::standings::BOARD_LAST + 1 == protocol::STANDING_BOARDS);
 
 /// One spectator seat's sim-side state.
@@ -1153,6 +1161,7 @@ impl ShardCore {
             teams: crate::team::Teams::default(),
             standings_tell: [0; MAX_PLAYERS],
             standings_say: Vec::new(),
+            last_sky: 0,
             standings_act: 0,
             standings_freeze_said: false,
             standings_owed: [0; MAX_PLAYERS],
@@ -1197,6 +1206,32 @@ impl ShardCore {
                 self.wipe_say = crate::wipe::chat(&line);
                 self.wipe_fired = Some(blueprints);
             }
+        }
+        self.close_sky(now);
+    }
+
+    /// The last minutes of a scheduled wipe: the sky closes over the island,
+    /// then the light goes. The schedule's own wipe only, since `/wipe
+    /// cancel` could not hand the sky back. A full command buffer is tried
+    /// again next second, and a shard restarted inside the window says it
+    /// again over the same sky.
+    fn close_sky(&mut self, now: u64) {
+        use crate::wipe::{LAST_NIGHT_S, LAST_STORM_S};
+        use sim_core::weather::{KEEP_TIME, KEEP_WEATHER, STORM};
+        let Some(p) = self.wipe.next().filter(|p| !p.by_admin) else {
+            return;
+        };
+        let left = p.at.saturating_sub(now);
+        if left <= LAST_STORM_S && self.last_sky == 0 && self.queue_env(STORM, KEEP_TIME) {
+            self.last_sky = 1;
+            self.standings_say
+                .push("the sky is closing over the island".into());
+        }
+        if left <= LAST_NIGHT_S && self.last_sky == 1 && self.queue_env(KEEP_WEATHER, NIGHTFALL_PM)
+        {
+            self.last_sky = 2;
+            self.standings_say
+                .push("the last night on this island".into());
         }
     }
 
@@ -2698,12 +2733,20 @@ impl ShardCore {
         let tick = self.world.tick;
         let act = self.world.works.act(&self.world.works_def);
         if self.standings_act != 0 && act > self.standings_act {
-            self.standings_say.push(format!(
-                "ACT {}: the works wake",
-                ["I", "II", "III", "IV"][(act as usize).clamp(1, 4) - 1]
-            ));
-            self.standings_say
-                .push("what you give them counts: /top".into());
+            use sim_core::works::{ACT_FINALE, ACT_GATE};
+            self.standings_say.push(
+                match act {
+                    ACT_FINALE.. => "ACT IV: the steel doors are open",
+                    ACT_GATE => "ACT III: the ring's terminal has woken",
+                    _ => "ACT II: the works wake",
+                }
+                .into(),
+            );
+            // The doors take no deposits.
+            if act <= ACT_GATE {
+                self.standings_say
+                    .push("what you give them counts: /top".into());
+            }
         }
         self.standings_act = act;
         let every = 2 * 3_600 * sim_core::limits::TICK_HZ as u64;
@@ -12354,6 +12397,74 @@ mod tests {
             (b.work, b.open, b.fee_pct, b.cap, b.taken, b.credited),
             (0, true, 10, 300, 300, 270)
         );
+    }
+
+    /// The end of a scheduled wipe, second by second: the storm at twelve
+    /// minutes, the night at ten and still night at the wipe, each asked for
+    /// once; a full command buffer asked again; an admin's wipe never.
+    #[test]
+    fn the_last_sky_closes_once_before_the_schedules_own_wipe() {
+        use crate::wipe::{Clock, Schedule, LAST_NIGHT_S, LAST_STORM_S};
+        use sim_core::limits::TICK_HZ;
+        use sim_core::weather::{day_tick, KEEP_TIME, KEEP_WEATHER, STORM};
+        let at = 7 * 86_400;
+        let week = Some(Schedule::days(7, 0));
+        let seed = |core: &mut ShardCore| {
+            core.wipe = Clock::new(week, 2, 1, at - 3_000);
+            core.world.tick = 1_234_567;
+        };
+        let skies = |core: &ShardCore| -> Vec<(u8, u16)> {
+            core.queued[..core.queued_len]
+                .iter()
+                .filter_map(|c| match c {
+                    Command::AdminEnv { weather, time_pm } => Some((*weather, *time_pm)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let stats = ShardStats::default();
+        let mut core = Box::new(ShardCore::new(SEED));
+        seed(&mut core);
+        let mut asked = Vec::new();
+        for left in (0..=LAST_STORM_S + 5).rev() {
+            core.wipe_poll(at - left);
+            asked.extend(skies(&core).into_iter().map(|s| (left, s)));
+            core.tick_bare(&stats, |_, _, _| true);
+            if left == LAST_NIGHT_S {
+                // Dark at once, and dark until the hour: no dawn breaks.
+                for t in [0, LAST_NIGHT_S * TICK_HZ as u64] {
+                    let day = day_tick(core.world.tick + t, &core.world.env);
+                    assert!(sim_core::world::is_night(day), "{t} ticks in");
+                }
+            }
+        }
+        assert_eq!(
+            asked,
+            [
+                (LAST_STORM_S, (STORM, KEEP_TIME)),
+                (LAST_NIGHT_S, (KEEP_WEATHER, 875)),
+            ]
+        );
+        assert_eq!(core.world.env.mode, STORM, "the storm holds to the end");
+
+        // A full buffer drops nothing: the next second asks again.
+        let mut core = Box::new(ShardCore::new(SEED));
+        seed(&mut core);
+        while core.queue_env(KEEP_WEATHER, KEEP_TIME) {}
+        core.wipe_poll(at - LAST_STORM_S);
+        assert!(!skies(&core).contains(&(STORM, KEEP_TIME)));
+        core.tick_bare(&stats, |_, _, _| true);
+        core.wipe_poll(at - LAST_STORM_S + 1);
+        assert_eq!(skies(&core), [(STORM, KEEP_TIME)]);
+
+        // An admin's wipe has no sky of its own.
+        let mut core = Box::new(ShardCore::new(SEED));
+        seed(&mut core);
+        core.wipe.admin(at - 3_000, 20, false);
+        for left in (0..=1_200).rev() {
+            core.wipe_poll(at - 1_800 - left);
+        }
+        assert!(skies(&core).is_empty());
     }
 
     /// A standings minute is played only by a wallet that moved or acted in

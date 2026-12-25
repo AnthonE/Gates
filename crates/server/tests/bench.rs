@@ -56,7 +56,7 @@ async fn a_short_scripted_bench_plays_counts_and_shuts_its_islands() {
         think_ms: 1000,
     };
     let v = bench::result(&header, &runs);
-    assert_eq!(v["format"], "gates-bench-1");
+    assert_eq!(v["format"], bench::FORMAT);
     assert_eq!(v["mind"], "scripted");
     assert_eq!(v["model"], "test-model");
     assert_eq!(v["seed"], 20_260_731);

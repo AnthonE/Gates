@@ -106,6 +106,11 @@ fn node_slot(a: NodeArchetype) -> usize {
 pub const EXTRACT_UNLOCK: &str = "unlock.extraction";
 /// The coin that leaves through it.
 pub const EXTRACT_COIN: &str = "item.junk";
+/// The longest work name and unlock display name the wire carries
+/// (`protocol::WORK_NAME_BYTES`, `UNLOCK_NAME_BYTES`): past either, the
+/// work's row is refused there and no client ever hears of it.
+pub const WORK_NAME_BYTES: usize = 20;
+pub const UNLOCK_NAME_BYTES: usize = 16;
 
 /// The fel tier a bred brain starts driving in when its row does not say
 /// (`mobs.toml` `genome_tier`): act II's wolves are bred, wipe day's are not.
@@ -2413,6 +2418,13 @@ impl Content {
                 ids.len()
             ));
         }
+        for (id, name) in ids.iter().zip(self.bake_unlock_names()) {
+            if name.len() > UNLOCK_NAME_BYTES {
+                return Err(format!(
+                    "arc: `{id}` shows as `{name}`, over {UNLOCK_NAME_BYTES} bytes"
+                ));
+            }
+        }
         if self.works.len() > MAX_WORKS {
             return Err(format!(
                 "arc: {} works, the sim holds {MAX_WORKS}",
@@ -2425,6 +2437,9 @@ impl Content {
         let a = &self.arc;
         if a.quiet_burn_pct > 100 || a.busy_players < a.quiet_players {
             return Err("arc: quiet_burn_pct is 0..=100 and busy_players ≥ quiet_players".into());
+        }
+        if !(24..=2160).contains(&a.wipe_hours) {
+            return Err("arc: wipe_hours is 24..=2160".into());
         }
         let mut wc = WorksContent::EMPTY;
         wc.quiet_players = a.quiet_players;
@@ -2439,18 +2454,21 @@ impl Content {
             }
         };
         for (k, w) in self.works.iter().enumerate() {
-            if !w.id.starts_with("work.") || w.name.is_empty() || w.name.len() > 24 {
+            if !w.id.starts_with("work.") || w.name.is_empty() || w.name.len() > WORK_NAME_BYTES {
                 return Err(format!(
-                    "arc: work {k}: id must start `work.`, name 1..=24 bytes"
+                    "arc: work {k}: id must start `work.`, name 1..={WORK_NAME_BYTES} bytes"
                 ));
             }
             if !(1..=4).contains(&w.act) {
                 return Err(format!("arc: {}: act is 1..=4", w.id));
             }
-            if w.opens_hour > w.fallback_hour || w.fallback_hour > 24 * 90 {
+            if w.opens_hour > w.fallback_hour {
+                return Err(format!("arc: {}: opens_hour ≤ fallback_hour", w.id));
+            }
+            if w.fallback_hour > a.wipe_hours {
                 return Err(format!(
-                    "arc: {}: opens_hour ≤ fallback_hour ≤ 90 days",
-                    w.id
+                    "arc: {}: falls back at hour {}, after the {}-hour wipe",
+                    w.id, w.fallback_hour, a.wipe_hours
                 ));
             }
             if w.countdown_hours > w.fallback_hour - w.opens_hour {

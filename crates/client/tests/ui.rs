@@ -8021,7 +8021,7 @@ fn the_open_gate_gives_the_banner_back_to_the_lowest_tank() {
         w.name_len = name.len() as u8;
     }
     let b = banner(&a, 0.0).expect("a banner");
-    assert_eq!(b.title, "ACT III · THE GATE");
+    assert_eq!(b.title, "ACT IV · DESCENT");
     assert_eq!(b.line, "THE CRUCIBLE · BURNING · tank 10%");
     assert_eq!(b.pm, Some(100));
 

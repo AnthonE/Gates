@@ -7,10 +7,16 @@
 # lights itself at `fallback_hour` with an empty tank: the floor is
 # guaranteed, the ceiling is contested (`WORLD.md` §4.3).
 #
-# Hours count from the wipe (the world's tick 0). Quotas are first cuts, to
-# be tuned on a real shard (`ARC.md` §7).
+# Hours count from the wipe (the world's tick 0) and are written for a wipe of
+# `wipe_hours`. A shard with a wipe schedule fits them to its own at boot,
+# quotas with them (`sim_core::works::WorksContent::fit`); one without runs
+# them as written. Quotas are first cuts, to be tuned on a real shard
+# (`ARC.md` §7).
 
 [arc]
+# The wipe the hours below are written for: a week. A wipe that began on
+# schedule is Thu 19:00 UTC, so the fallback hours land on evenings.
+wipe_hours = 168
 # Tanks burn at quiet_burn_pct with this many online or fewer, at full rate
 # from busy_players up, linear between (Rust's fuse decay, Oct 2026).
 quiet_players = 10
@@ -42,7 +48,7 @@ hoard_pct = 100
 worth = { "item.junk" = 0.33, "item.blueprint" = 10.0, "item.keycard_green" = 20.0, "item.keycard_blue" = 40.0, "item.keycard_red" = 60.0, "item.leather" = 0.5, "item.bone_frags" = 0.2, "item.raw_meat" = 0.3, "item.cooked_meat" = 0.3, "item.berries" = 0.1, "item.mushrooms" = 0.1, "item.corn" = 0.2, "item.hemp_seed" = 0.2, "item.potato" = 0.2, "item.pumpkin" = 0.5, "item.potato_seed" = 0.2, "item.pumpkin_seed" = 0.2, "item.berry_seed" = 0.2, "item.waterskin" = 5.0 }
 
 # THE CRUCIBLE — the first work, act II. No gunpowder exists on the island
-# until it burns, so the first days of a wipe are bows and spears. Its
+# until it burns, so a wipe's first day is bows and spears. Its
 # terminal is a cold forge under the anvil rock nearest the island's middle.
 [[work]]
 id = "work.crucible"
@@ -51,17 +57,17 @@ site = "anvil"
 nth = 0
 at = [-3.0, 0.0, 8.0]
 act = 2
-opens_hour = 12
-fallback_hour = 72
+opens_hour = 6
+fallback_hour = 24
 floor_unlock = "unlock.gunpowder"
 ceiling_unlock = "unlock.smelting"
 fuel = "item.lowgrade"
 fuel_max = 5000
 burn_per_hour = 100
 inputs = [
-    { item = "item.stone", count = 60000 },
-    { item = "item.metal_ore", count = 15000 },
-    { item = "item.charcoal", count = 5000 },
+    { item = "item.stone", count = 30000 },
+    { item = "item.metal_ore", count = 7500 },
+    { item = "item.charcoal", count = 2500 },
 ]
 
 # While the Crucible's tank burns, every furnace on the island smelts twice
@@ -82,17 +88,17 @@ site = "ruin"
 nth = 0
 at = [0.0, 0.0, 0.0]
 act = 2
-opens_hour = 24
-fallback_hour = 96
+opens_hour = 12
+fallback_hour = 48
 floor_unlock = "unlock.medicine"
 ceiling_unlock = "unlock.springs"
 fuel = "item.charcoal"
 fuel_max = 5000
 burn_per_hour = 100
 inputs = [
-    { item = "item.stone", count = 40000 },
-    { item = "item.wood", count = 60000 },
-    { item = "item.metal_frags", count = 5000 },
+    { item = "item.stone", count = 20000 },
+    { item = "item.wood", count = 30000 },
+    { item = "item.metal_frags", count = 2500 },
 ]
 
 [[effect]]
@@ -111,17 +117,17 @@ site = "spires"
 nth = 1
 at = [2.5, 0.0, 0.0]
 act = 2
-opens_hour = 48
-fallback_hour = 144
+opens_hour = 18
+fallback_hour = 72
 floor_unlock = "unlock.optics"
 ceiling_unlock = "unlock.starlight"
 fuel = "item.fat"
 fuel_max = 2000
 burn_per_hour = 40
 inputs = [
-    { item = "item.metal_frags", count = 10000 },
-    { item = "item.gears", count = 40 },
-    { item = "item.cloth", count = 2000 },
+    { item = "item.metal_frags", count = 5000 },
+    { item = "item.gears", count = 20 },
+    { item = "item.cloth", count = 1000 },
 ]
 
 [[effect]]
@@ -140,18 +146,18 @@ site = "yard"
 nth = 0
 at = [3.5, 0.0, 1.0]
 act = 2
-opens_hour = 72
-fallback_hour = 192
+opens_hour = 36
+fallback_hour = 72
 floor_unlock = "unlock.rails"
 ceiling_unlock = "unlock.current"
 fuel = "item.lowgrade"
 fuel_max = 5000
 burn_per_hour = 120
 inputs = [
-    { item = "item.metal_frags", count = 15000 },
-    { item = "item.wood", count = 80000 },
-    { item = "item.rope", count = 80 },
-    { item = "item.gears", count = 80 },
+    { item = "item.metal_frags", count = 7500 },
+    { item = "item.wood", count = 40000 },
+    { item = "item.rope", count = 40 },
+    { item = "item.gears", count = 40 },
 ]
 
 [[effect]]
@@ -202,8 +208,7 @@ pct = 150
 #
 # Open, what it held shut leaks out: every animal on the island notices
 # from half as far again (its fright, its hunt and every noise), so a noisy
-# base draws them. The hours follow the three-week shape (`ARC.md` §1.5:
-# about an act a week); a shorter wipe shows its bar sealed.
+# base draws them. On its posted hour, a week's wipe has three days of it.
 [[work]]
 id = "work.gate"
 name = "THE SEVERED GATE"
@@ -211,28 +216,28 @@ site = "town"
 nth = 0
 at = [0.0, 0.0, -6.0]
 act = 3
-opens_hour = 240
-fallback_hour = 456
-countdown_hours = 12
+opens_hour = 48
+fallback_hour = 96
+countdown_hours = 6
 floor_unlock = "unlock.gate_open"
 fuel = "item.lowgrade"
 fuel_max = 0
 burn_per_hour = 0
 inputs = [
-    { item = "item.metal_frags", count = 40000 },
-    { item = "item.lowgrade", count = 25000 },
-    { item = "item.gears", count = 200 },
-    { item = "item.tech_trash", count = 100 },
+    { item = "item.metal_frags", count = 12000 },
+    { item = "item.lowgrade", count = 8000 },
+    { item = "item.gears", count = 60 },
+    { item = "item.tech_trash", count = 30 },
 ]
-# **Convoys** (`sim_core::convoy`): from three hours after it opens, every
-# three hours while it takes deposits, a column of three carriers
+# **Convoys** (`sim_core::convoy`): from two hours after it opens, every
+# two hours while it takes deposits, a column of three carriers
 # (`mobs.toml` `mob.carrier`) comes in off the ring road and walks one of the
 # town's roads to its gate, the road drawn from the seed and the hour. What
 # reaches the gate goes on the quota, credited to nobody; a carrier killed on
 # the way leaves its load in its carcass. A column still out when the next
 # is due is lost. Proposed defaults.
 convoy_carriers = 3
-convoy_minutes = 180
+convoy_minutes = 120
 
 [[effect]]
 unlock = "unlock.gate_open"
@@ -288,7 +293,7 @@ lines = [
 [[speaker.topic]]
 title = "THE GATE"
 lines = [
-    { when = "sealed:work.gate", text = "You walk under it every day. The ring over the street was whole once, and it held something shut. It wakes last of all, after every work out there. When it does, it will want more than all of them together." },
+    { when = "sealed:work.gate", text = "You walk under it every day. The ring over the street was whole once, and it held something shut. It wakes after every work out there. When it does, it will want more than any of them." },
     { when = "open:work.gate", text = "The terminal under the ring has woken. Metal, low grade, gears and the old salvage, more than the whole island has carried anywhere. It opens when the bars are full, or on its own hour. Either way, something comes through." },
     { when = "counting:work.gate", text = "It is counting. Hear that? Bring your people inside your walls and keep them quiet. When it opens, everything out there will hear a hammer from half as far again as it does now." },
     { text = "It is open. Whatever it held shut is out among the trees now, and it hears everything. A quiet base is a living one." },
@@ -323,7 +328,7 @@ at = [0.0, 0.0, 35.0]
 [[speaker.topic]]
 title = "GUNS"
 lines = [
-    { when = "lacks:unlock.gunpowder", text = "No powder anywhere on this island until the Crucible burns. I keep the iron under the counter until then. Bows and spears, friend. Everybody is a rat this week." },
+    { when = "lacks:unlock.gunpowder", text = "No powder anywhere on this island until the Crucible burns. I keep the iron under the counter until then. Bows and spears, friend. For now everybody is a rat." },
     { text = "Powder is back, so the iron is on the counter. Don't point it at me." },
 ]
 

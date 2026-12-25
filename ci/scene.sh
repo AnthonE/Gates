@@ -9,7 +9,7 @@
 #   ./ci/scene.sh --settle 240         # give the base longer to go up
 #   ./ci/scene.sh --keep               # leave the shard's log and config behind
 #   ./ci/scene.sh --hour dusk --weather storm   # pin the probe's hour and sky
-#   ./ci/scene.sh --wipe-hour 120      # the wipe five days in: the blight grown
+#   ./ci/scene.sh --wipe-hour 120      # the wipe five days in: the Gate open, the blight grown
 #   ./ci/scene.sh --lit                # every work opened and lit (`dev_works_lit`)
 #
 # ## What this is for

@@ -322,6 +322,31 @@ async fn main() {
         ),
         None => println!("wipe: no schedule (an admin's /wipe still works)"),
     }
+    // Content writes the arc's hours for one length of wipe; this shard's
+    // may be another (`WorksContent::fit`). Without a schedule there is
+    // nothing to fit to and the written week runs. Without a world file the
+    // island, and so the arc's clock, begins at this boot.
+    if let Some(sched) = cfg.wipe {
+        let began = wipe_state
+            .filter(|_| cfg.world_file.is_some())
+            .map_or(now, |s| s.last);
+        let hours = sched.hours_from(began);
+        tables.works.fit(content.arc.wipe_hours, hours);
+        println!(
+            "arc: written for {} h, fitted to this wipe's {hours}",
+            content.arc.wipe_hours
+        );
+        let when =
+            |tick: u64| server::wipe::fmt_utc(began + tick / u64::from(sim_core::limits::TICK_HZ));
+        for (w, d) in content.works.iter().zip(tables.works.defs.iter()) {
+            println!(
+                "arc: {} opens {}, wakes on its own {}",
+                w.name,
+                when(d.opens_at),
+                when(d.fallback_at)
+            );
+        }
+    }
 
     // The player store, opened and validated before a port is bound — the
     // posture content and the island already take (CLAUDE.md wall 7). It needs

@@ -2,7 +2,7 @@
 //! the island is in, and what a tier does to a species' row.
 
 use sim_core::mob::{FelTier, MobContent, MOB_PIG, MOB_STAG, MOB_WOLF};
-use sim_core::works::{fel_tier_of, WORK_LIT, WORK_OPEN, WORK_SEALED};
+use sim_core::works::{fel_tier_of, WORK_COUNTDOWN, WORK_LIT, WORK_OPEN, WORK_SEALED};
 
 #[test]
 fn the_tier_follows_the_works() {
@@ -16,7 +16,18 @@ fn the_tier_follows_the_works() {
         2,
         "every act-II work burns"
     );
-    assert_eq!(t(&[(2, WORK_OPEN), (3, WORK_OPEN)]), 2, "act III");
+    assert_eq!(
+        t(&[(2, WORK_OPEN), (3, WORK_OPEN)]),
+        1,
+        "the Gate taking deposits is not the Gate open"
+    );
+    assert_eq!(t(&[(2, WORK_LIT), (2, WORK_OPEN), (3, WORK_COUNTDOWN)]), 1);
+    assert_eq!(t(&[(2, WORK_OPEN), (3, WORK_LIT)]), 2, "the open Gate");
+    assert_eq!(
+        t(&[(2, WORK_OPEN), (4, WORK_LIT)]),
+        1,
+        "a finale is no gate"
+    );
 }
 
 fn tiered() -> MobContent {
