@@ -607,8 +607,8 @@ const _: () = {
         k += 1;
     }
     assert!(LANDMARK_CELLS * LANDMARK_CELLS == LANDMARKS);
-    // The island's vaults fit their cap — one a landmark, the town's and the
-    // ziggurat's (`limits::MAX_VAULTS`) — and leave the world-container
+    // The island's vaults fit their cap — one a landmark, the town's, the
+    // ziggurat's and the labs' (`limits::MAX_VAULTS`) — and leave the world-container
     // store most of its room.
     let mut zig = 0;
     let mut i = 0;
@@ -618,7 +618,20 @@ const _: () = {
         }
         i += 1;
     }
-    assert!(LANDMARKS + 1 + zig <= crate::limits::MAX_VAULTS);
+    let mut labs = 0;
+    let mut k = 0;
+    while k < crate::limits::MAX_LABS {
+        let crates = crate::lab::LABS[k].crates;
+        let mut i = 0;
+        while i < crates.len() {
+            if matches!(crates[i].4, Occupant::Vault) {
+                labs += 1;
+            }
+            i += 1;
+        }
+        k += 1;
+    }
+    assert!(LANDMARKS + 1 + zig + labs <= crate::limits::MAX_VAULTS);
     assert!(crate::limits::MAX_VAULTS * 3 <= crate::limits::MAX_WORLD_CONTS);
 };
 
@@ -633,8 +646,8 @@ pub struct Landmark {
     pub yaw: u8,
     pub kind: LandmarkKind,
     pub live: bool,
-    /// The one landmark the lab is cut under (`lab::choose`).
-    pub lab: bool,
+    /// The lab cut under it (`lab::choose`): 1 + its prefab, 0 for none.
+    pub lab: u8,
 }
 
 impl Landmark {
@@ -645,7 +658,7 @@ impl Landmark {
         yaw: 0,
         kind: LandmarkKind::Ruin,
         live: false,
-        lab: false,
+        lab: 0,
     };
 }
 
@@ -684,7 +697,11 @@ pub fn blocks(marks: &[Landmark], x: f32, z: f32, feet: f32, r: f32, h: f32) -> 
             continue;
         }
         let (lx, lz) = to_local(m, x, z);
+        let stair = m.lab != 0 && crate::lab::over_stair(m, lx, lz);
         for part in parts(m.kind) {
+            if stair && is_floor(part) {
+                continue;
+            }
             let b = part.b;
             // A top within a step of the feet is ground, not a wall
             // (`ground` below answers it).
@@ -712,7 +729,11 @@ pub fn ground(marks: &[Landmark], x: f32, z: f32, feet: f32, r: f32) -> f32 {
             continue;
         }
         let (lx, lz) = to_local(m, x, z);
+        let stair = m.lab != 0 && crate::lab::over_stair(m, lx, lz);
         for part in parts(m.kind) {
+            if stair && is_floor(part) {
+                continue;
+            }
             let b = part.b;
             let top = m.y + b[4];
             let dx = lx - lx.clamp(b[0], b[3]);
@@ -917,7 +938,7 @@ fn try_site(
         yaw: (h >> 48) as u8,
         kind,
         live: true,
-        lab: false,
+        lab: 0,
     })
 }
 

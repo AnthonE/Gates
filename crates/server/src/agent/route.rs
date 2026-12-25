@@ -376,6 +376,8 @@ impl Route {
     ) -> Step {
         let (x, y, z) = feet(body);
         let here = floors::standing(core, x, y, z);
+        self.nav.down = goal_y
+            .is_some_and(|gy| sim_core::lab::inside(&core.haven().marks, goal[0], gy, goal[1]));
         let want = match goal_y {
             Some(gy) => {
                 core.with_ground(|g| floors::layer_at(g.seed, g.haven, goal[0], goal[1], gy))

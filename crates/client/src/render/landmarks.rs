@@ -20,7 +20,9 @@
 //! Built once per world and drawn at any distance: a 44 m mast on a summit is
 //! the point of it.
 
+use bevy::mesh::{Indices, VertexAttributeValues};
 use bevy::prelude::*;
+use sim_core::lab;
 use sim_core::landmark::{self, Landmark, LandmarkKind, Mat};
 use sim_core::terrain;
 
@@ -253,6 +255,36 @@ pub fn spawn(
     }
 }
 
+/// What lies about on a floor stands no higher than this, metres.
+const LITTER_M: f32 = 0.6;
+
+/// `mesh` without what the model strews over the ground a lab's stair is cut
+/// out of (`hollow`: local `[x0, z0, x1, z1]`), which would hang in the shaft.
+/// `None` when it has nothing there.
+fn clear_shaft(mesh: &Mesh, hollow: [f32; 4]) -> Option<Mesh> {
+    let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+        return None;
+    };
+    let all: Vec<u32> = mesh.indices()?.iter().map(|i| i as u32).collect();
+    let litter = |t: &[u32]| {
+        let v = [t[0], t[1], t[2]].map(|i| Vec3::from(p[i as usize]));
+        let (lo, hi) = (v[0].min(v[1]).min(v[2]), v[0].max(v[1]).max(v[2]));
+        lo.y >= 0.0
+            && hi.y < LITTER_M
+            && hi.x > hollow[0]
+            && lo.x < hollow[2]
+            && hi.z > hollow[1]
+            && lo.z < hollow[3]
+    };
+    let kept: Vec<u32> = all
+        .chunks_exact(3)
+        .filter(|t| !litter(t))
+        .flatten()
+        .copied()
+        .collect();
+    (kept.len() < all.len()).then(|| mesh.clone().with_inserted_indices(Indices::U32(kept)))
+}
+
 /// Swap each dressed kind's boxes for its model once it has loaded: the
 /// model's meshes on every landmark of that kind, then the boxes gone. A
 /// model that fails to load leaves its boxes standing.
@@ -264,6 +296,7 @@ pub fn dress(
     server: Res<AssetServer>,
     gltfs: Res<Assets<bevy::gltf::Gltf>>,
     gmeshes: Res<Assets<bevy::gltf::GltfMesh>>,
+    mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut weathered: ResMut<Assets<MonumentMaterial>>,
     mut glow: Option<ResMut<LandmarkGlow>>,
@@ -303,7 +336,7 @@ pub fn dress(
                 parts.push((surface, prim.mesh.clone()));
             }
         }
-        if parts.is_empty() {
+        if parts.is_empty() || parts.iter().any(|(_, h)| meshes.get(h).is_none()) {
             return true;
         }
         for m in world
@@ -328,7 +361,10 @@ pub fn dress(
                     }
                     d
                 });
-                mat.insert(&mut commands.spawn((ChildOf(root), Mesh3d(mesh.clone()), t)));
+                let cleared =
+                    lab::of(m).and_then(|(_, lab)| clear_shaft(meshes.get(mesh)?, lab.hollow()));
+                let mesh = cleared.map_or_else(|| mesh.clone(), |cut| meshes.add(cut));
+                mat.insert(&mut commands.spawn((ChildOf(root), Mesh3d(mesh), t)));
             }
         }
         for (e, f) in fallback.iter() {
@@ -371,6 +407,33 @@ pub fn lamps(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shipped quarry model strews its floor where the long lab's stair is
+    /// cut: that much of it goes, and nothing else does.
+    #[test]
+    fn a_labs_shaft_is_clear_of_the_floors_litter() {
+        let tri = |x: f32, y: f32, z: f32| [[x, y, z], [x + 0.1, y, z], [x, y + 0.2, z]];
+        let floor = [
+            tri(0.5, 0.02, -20.0),
+            tri(0.5, 0.02, -12.0),
+            tri(4.0, 0.02, -20.0),
+            tri(0.5, 1.5, -20.0),
+        ];
+        let mesh = Mesh::new(
+            bevy::mesh::PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::MAIN_WORLD,
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, floor.concat())
+        .with_inserted_indices(Indices::U32((0..12).collect()));
+        let long = lab::LABS
+            .iter()
+            .find(|l| l.host == LandmarkKind::Quarry)
+            .unwrap();
+        let cut = clear_shaft(&mesh, long.hollow()).unwrap();
+        let left: Vec<usize> = cut.indices().unwrap().iter().collect();
+        assert_eq!(left, (3..12).collect::<Vec<_>>());
+        assert!(clear_shaft(&cut, long.hollow()).is_none());
+    }
 
     /// The relay and the quarry each light their floodlights; nothing else
     /// a landmark stands up is taken for a lamp post.

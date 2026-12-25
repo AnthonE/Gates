@@ -237,7 +237,10 @@ const PROBE_SEEDS: [u64; 3] = [GOLDEN_SEED, 0x1, 0xDEAD_BEEF];
 /// wipe): every landmark kind keeps a vault, its door turned to
 /// `landmark::vault_face`, and the town and the ziggurat keep one each. No
 /// height moved.
-const GOLDEN_TERRAIN_HASH: u64 = 0xEC75_5B4D_26A7_B9CE;
+/// **Moved → `0x4E15_C018_CFD4_E0DD` at three labs** (2026-12-25, wipe): a lab's
+/// host stands on whole metres (`lab::choose`), so its trail to the ring moves
+/// with it, and two more hosts are cut.
+const GOLDEN_TERRAIN_HASH: u64 = 0x4E15_C018_CFD4_E0DD;
 
 #[test]
 fn test_terrain_golden() {

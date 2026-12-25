@@ -118,24 +118,24 @@ pub const MOB_SENTRY: u8 = 6;
 /// turrets'. A block at the top of the free roster rather than a stride, so
 /// the pigs', wolves' and stags' ordinals below it do not move (each
 /// species enrols its lowest slots first, and none reaches this high).
-/// The block holds the lab's dwellers too, at its top ([`LAB_SLOT0`]).
+/// The block holds the labs' dwellers too, at its top ([`LAB_SLOT0`]).
 pub const STRAY_SLOT0: usize = crate::turret::TURRET_SLOT0 - MAX_STRAYS - MAX_LAB_DWELLERS;
 
-/// Whether a roster slot is a stray's, the lab's dwellers among them.
+/// Whether a roster slot is a stray's, the labs' dwellers among them.
 #[inline]
 pub const fn is_stray_slot(slot: usize) -> bool {
     slot >= STRAY_SLOT0 && slot < crate::turret::TURRET_SLOT0
 }
 
-/// The first of the lab's dwellers (`lab.rs`, [`MAX_LAB_DWELLERS`]): strays
-/// that never roam. Each is homed in a room of the lab (`lab::DWELL`),
+/// The first of the labs' dwellers (`lab.rs`, [`MAX_LAB_DWELLERS`]): strays
+/// that never roam. Each is homed in a room of one lab (`lab::dweller`),
 /// leashed to it (`lab::LEASH_CM`) and keeps it as a guard keeps its post
 /// (`brain::GUARD`); like every stray it stands up only once THE SEVERED
-/// GATE opens, which is when the lab's door does. An island without a lab
-/// enrols none of them.
+/// GATE opens, which is when the labs' doors do. A lab this island has not
+/// got enrols none of its own.
 pub const LAB_SLOT0: usize = crate::turret::TURRET_SLOT0 - MAX_LAB_DWELLERS;
 
-/// Whether a roster slot is one of the lab's dwellers.
+/// Whether a roster slot is one of the labs' dwellers.
 #[inline]
 pub const fn is_lab_slot(slot: usize) -> bool {
     slot >= LAB_SLOT0 && slot < crate::turret::TURRET_SLOT0
@@ -187,6 +187,11 @@ pub const fn kind_of(slot: usize) -> u8 {
         MOB_HELI
     } else if crate::sentry::is_sentry_slot(slot) || crate::turret::is_turret_slot(slot) {
         MOB_SENTRY
+    } else if is_lab_slot(slot) {
+        match crate::lab::dweller(slot - LAB_SLOT0) {
+            Some((_, _, kind)) => kind,
+            None => MOB_STRAY,
+        }
     } else if is_stray_slot(slot) {
         MOB_STRAY
     } else if is_carrier_slot(slot) {
@@ -1188,15 +1193,13 @@ pub const fn capacity(kind: u8) -> usize {
     let mut n = 0;
     let mut s = 0;
     while s < MAX_MOBS {
-        if kind_of(s) == kind {
+        if kind_of(s) == kind && !is_lab_slot(s) {
             n += 1;
         }
         s += 1;
     }
     if kind == MOB_WOLF {
         n - SITE_GUARDS
-    } else if kind == MOB_STRAY {
-        n - MAX_LAB_DWELLERS
     } else {
         n
     }
@@ -1243,8 +1246,10 @@ fn takes_part(
     match (ordinal(slot), guard_site_of(slot)) {
         (Some(i), _) => i < want[kind as usize],
         (None, Some(site)) => guard_home_of(seed, haven, slot, site).is_some(),
-        // The lab's dwellers, wherever the island has a lab.
-        (None, None) => is_lab_slot(slot) && crate::lab::host(&haven.marks).is_some(),
+        // A lab's dwellers, wherever the island has their lab.
+        (None, None) => {
+            is_lab_slot(slot) && crate::lab::dweller_home(&haven.marks, slot - LAB_SLOT0).is_some()
+        }
     }
 }
 
@@ -1486,7 +1491,9 @@ pub fn step(
                 netted: false,
                 pick: brain::NO_PICK,
             };
+            ctx.nav.down = is_lab_slot(slot);
             brain::think(&mut ctx, slot, &def, mob, bites);
+            ctx.nav.down = false;
             peers[slot] = brain::Peer::of(mob, tick);
         }
         if !mob.awake {
@@ -1597,9 +1604,18 @@ fn hatch(
     def: &MobDef,
     leader_home: Option<(i32, i32)>,
 ) {
+    if is_lab_slot(slot) {
+        // On its own floor, which the ground under it need not be: a lab
+        // may be two levels deep.
+        let Some((x, y, z)) = crate::lab::dweller_home(&haven.marks, slot - LAB_SLOT0) else {
+            return;
+        };
+        stand_up(seed, haven, mob, def, x, z);
+        mob.body.qy = movement::quant_y(y);
+        return;
+    }
     let home = match guard_site_of(slot) {
         Some(site) => guard_home_of(seed, haven, slot, site),
-        None if is_lab_slot(slot) => crate::lab::dweller_home(&haven.marks, slot - LAB_SLOT0),
         None if is_stray_slot(slot) => stray_home_of(seed, haven, slot, tick),
         None => leader_home
             .and_then(|l| den_of(seed, haven, slot, tick, l))

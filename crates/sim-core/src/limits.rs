@@ -1011,9 +1011,9 @@ pub const MAX_WORLD_CONTS: usize = 256;
 
 /// Sealed vaults (`Occupant::Vault`) one island may author: one at every
 /// landmark (`landmark::anchors`, a const block holds each kit to exactly
-/// one), one outside the town's walls (`town::VAULT`) and the ziggurat's
-/// (`monument::CRATES`). That ceiling is 66; `landmark.rs` asserts it fits
-/// here, and that the vaults leave most of [`MAX_WORLD_CONTS`] to the rest.
+/// one), one outside the town's walls (`town::VAULT`), the ziggurat's
+/// (`monument::CRATES`) and the deep lab's (`lab::LABS`). That ceiling is
+/// 67; `landmark.rs` asserts it fits here, and that the vaults leave most of [`MAX_WORLD_CONTS`] to the rest.
 pub const MAX_VAULTS: usize = 72;
 
 /// Vendor offers on the island, all kiosks together (`vend.rs`). Refused
@@ -1570,16 +1570,19 @@ const _: () = assert!(MAX_MOBS <= 256);
 /// no spawn path can ask for a thirteenth. Proposed default.
 pub const MAX_STRAYS: usize = 12;
 
-/// The strays kept in the lab under the island (`lab.rs`, `ARC.md` act IV):
-/// a block of their own at the top of the strays' (`mob::LAB_SLOT0`), each
-/// homed in a room and leashed to the lab, standing up only once THE
-/// SEVERED GATE opens its door. On top of [`MAX_STRAYS`], so the roaming
-/// count is unmoved. Proposed default.
-pub const MAX_LAB_DWELLERS: usize = 4;
+/// What is kept in the labs under the island (`lab.rs`, `ARC.md` act IV):
+/// a block of slots at the top of the strays' (`mob::LAB_SLOT0`), each homed
+/// in a room and leashed to its lab, standing up only once THE SEVERED GATE
+/// opens the doors. On top of [`MAX_STRAYS`], so the roaming count is
+/// unmoved. The prefabs use 14 (`lab::dweller`; a const block there holds
+/// them to this). Proposed default.
+pub const MAX_LAB_DWELLERS: usize = 16;
 
-/// The lab's own containers (`lab::CRATES`), seated on its floor. The const
-/// block in `lab.rs` holds the table to it.
-pub const MAX_LAB_CRATES: usize = 2;
+/// One lab's own containers (`lab::Lab::crates`), seated on its floor. The
+/// const block in `lab.rs` holds every table to it.
+pub const MAX_LAB_CRATES: usize = 3;
+/// Lab prefabs, one of each on an island that has its host.
+pub const MAX_LABS: usize = 3;
 
 /// The carriers of one convoy (`convoy.rs`, `mob::MOB_CARRIER`): the pack
 /// beasts that haul salvage in off the ring road to THE SEVERED GATE while

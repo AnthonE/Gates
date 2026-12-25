@@ -1891,6 +1891,14 @@ impl Survivor {
             secs: tick.wrapping_sub(a.started) / TICK_HZ,
             by: a.by,
         });
+        // The card door it opened is no longer one to open, but the walk in
+        // is not over: let go of in the passage, the room is out of sight.
+        if self.goal.is_some_and(|a| a.goal == Goal::SwipeCard)
+            && self.swipe_job.going_in()
+            && !self.senses.hostile
+        {
+            s.offer(Goal::SwipeCard);
+        }
         s.recent = self.history;
         s.answer = self.answer;
         s.seen = self.perceived;
@@ -2780,7 +2788,16 @@ impl Survivor {
                 self.answered(&choice, Fate::AlreadyRunning);
                 return;
             }
-            self.end_goal(tick, Outcome::Interrupted(Why::Replaced));
+            // Already in the card room: the swipe worked, whatever is next.
+            let swiped = active.goal == Goal::SwipeCard && self.swipe_job.through();
+            self.end_goal(
+                tick,
+                if swiped {
+                    Outcome::Done
+                } else {
+                    Outcome::Interrupted(Why::Replaced)
+                },
+            );
         }
         self.answered(&choice, Fate::Played);
         let by = if crate::autopilot::is_autopilot(choice.reason.as_str()) {

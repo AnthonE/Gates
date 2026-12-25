@@ -8810,7 +8810,7 @@ impl World {
     }
 
     /// The open mask every collision reads (`kit::blocks_local`): the card
-    /// doors swiped open, and the lab's while THE SEVERED GATE is open
+    /// doors swiped open, and the labs' while THE SEVERED GATE is open
     /// (`lab::door_bits`).
     fn door_bits(&self) -> u32 {
         crate::monument::open_bits(&self.card_doors, self.tick)
@@ -8831,7 +8831,7 @@ impl World {
         self.trust.clear(self.tick);
         self.safe_zone();
         self.card_door_sweep();
-        // Every tick, not only after a sweep: the lab's bit follows the Gate.
+        // Every tick, not only after a sweep: the labs' bit follows the Gate.
         self.card_door_bits = self.door_bits();
         // The tick's structural removal budget is minted **before** the
         // commands rather than after them, because since demolish v1 a
@@ -10810,7 +10810,7 @@ impl World {
             b[36..40].copy_from_slice(&m.path.goal_qz.to_le_bytes());
             b[40] = m.path.len;
             b[41] = m.path.next;
-            b[42] = m.path.partial as u8 | (m.path.arrived as u8) << 1;
+            b[42] = m.path.partial as u8 | (m.path.arrived as u8) << 1 | (m.path.tight as u8) << 2;
             b[43..45].copy_from_slice(&m.path.stop_cm.to_le_bytes());
             // Turned (`blight::turns`): zero for an animal in clean ground,
             // so a roster that never turns hashes as it always did.

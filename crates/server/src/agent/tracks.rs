@@ -24,7 +24,7 @@ use sim_core::limits::{
     ARROW_STEP_MM, DAY_PHASE_TICKS, DAY_PORTION, DAY_TICKS, INTERP_DELAY_TICKS, TICK_HZ,
 };
 use sim_core::movement::{POS_XZ_Q, POS_Y_Q, SPRINT_SPEED, TERMINAL_VELOCITY, WALK_SPEED};
-use sim_core::ranged::{eye_mm, MM_PER_M};
+use sim_core::ranged::{eye_mm, ARROW_R_M, MM_PER_M};
 use sim_core::rng::Pcg32;
 use sim_core::terrain::{self, Haven};
 use sim_core::weather::{self, Env};
@@ -1175,7 +1175,9 @@ pub fn clear_line(
     let point = |i: usize| at(i as f32 / steps.max(1) as f32);
     for i in 1..=steps {
         let [x, y, z] = point(i);
-        if y <= terrain::ground(seed, haven, x, z) || island.blocks_volume(seed, x, z, y, 0.0, 0.0)
+        // An arrowhead's radius: an authored box stops nothing with none.
+        if y <= terrain::ground(seed, haven, x, z)
+            || island.blocks_volume(seed, x, z, y, ARROW_R_M, 0.0)
         {
             return Sight::Blocked;
         }
@@ -1346,6 +1348,24 @@ mod tests {
         }
         assert!(!held(&t, 2, 40));
         assert!(held(&t, 100, 40) && held(&t, 99 + MARK_ROWS as u32, 40));
+    }
+
+    /// An agent sees through no authored wall: a lab's partition, and the
+    /// open hall beside it.
+    #[test]
+    fn no_sight_line_crosses_an_authored_wall() {
+        use sim_core::{lab, landmark};
+        let seed = 20_260_731;
+        let h = terrain::haven(seed);
+        let m = *lab::host(&h.marks, 0).unwrap();
+        let mut core = ClientCore::new(seed, 1, 0);
+        let at = |lx: f32, lz: f32| {
+            let (x, z) = landmark::to_world(&m, lx, lz);
+            [x, m.y + lab::FLOOR_Y + 1.5, z]
+        };
+        let mut look = |to| clear_line(&mut core, &h, at(-1.5, -2.0), to, 40.0);
+        assert_eq!(look(at(-1.5, 0.0)), Sight::Blocked);
+        assert_eq!(look(at(3.5, -2.0)), Sight::Clear);
     }
 
     /// A seen track standing at `(x, z)`, in sight or not.

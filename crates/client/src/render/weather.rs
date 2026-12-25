@@ -72,6 +72,9 @@ pub struct WeatherNow {
     pub flash_dir: Vec2,
     /// A roof over the eye (`collide::roofed`).
     pub sheltered: bool,
+    /// How far down a lab the eye is, `0..=1` (`lab::depth`): rock between it
+    /// and the sky, so no daylight, no weather and no sound of either.
+    pub below: f32,
     /// The eye is under the sea.
     pub underwater: bool,
     /// How deep the eye stands in the Verdigris, `0..=1` (`render::blight`),
@@ -159,6 +162,23 @@ pub struct WeatherNow {
 }
 
 impl WeatherNow {
+    /// The weather as it reaches an eye down a lab ([`Self::below`]): none of
+    /// it in the rooms.
+    pub fn underground(mut self) -> Self {
+        let up = 1.0 - self.below;
+        for v in [
+            &mut self.dark,
+            &mut self.rain,
+            &mut self.fog,
+            &mut self.dust,
+            &mut self.flash,
+            &mut self.fel,
+        ] {
+            *v *= up;
+        }
+        self
+    }
+
     /// How much of the direct sun the sky takes away, `0..=1`: the deck
     /// over the sun's own disk, or a heavy sky over all of it, whichever
     /// is more — and thick fog, which a sun cannot shine through either:
@@ -572,6 +592,7 @@ pub fn update(
 
     // Under a roof, or under the sea: what the rain and its sound ask.
     now.underwater = eye.pos.y < sim_core::terrain::SEA_LEVEL;
+    now.below = sim_core::lab::depth(&world.haven.marks, eye.pos.x, eye.pos.y, eye.pos.z);
     now.sheltered = net.as_ref().is_some_and(|net| {
         sim_core::collide::roofed(
             world.seed,

@@ -908,6 +908,28 @@ impl Occupants<'_> {
         self.blocks_volume(seed, x, z, feet_y, CAPSULE_RADIUS_M, CAPSULE_HEIGHT_M)
     }
 
+    /// The lowest kit underside at or over `head` above a capsule at (`x`,
+    /// `z`): the ziggurat's and the labs', whose shut doors a jump must not
+    /// pass (`kit::ceiling_local`).
+    pub fn kit_ceiling(&self, x: f32, z: f32, head: f32) -> f32 {
+        crate::monument::ceiling(
+            &self.haven.ziggurat,
+            self.doors,
+            x,
+            z,
+            head,
+            CAPSULE_RADIUS_M,
+        )
+        .min(crate::lab::ceiling(
+            &self.haven.marks,
+            self.doors,
+            x,
+            z,
+            head,
+            CAPSULE_RADIUS_M,
+        ))
+    }
+
     /// The highest scattered surface under the POINT (`x`, `z`) within a
     /// step of `feet_y` — where a dropped item comes to rest. A body asks
     /// [`Occupants::body_ground`].

@@ -31,7 +31,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task};
 pub use sim_core::face::{
-    cliff_relief, drawn_y, near_drawn_y, relief_slope, stencil_relief, RELIEF_DOWN_M,
+    cliff_relief, drawn_y, mesh_ground, near_drawn_y, relief_slope, stencil_relief, RELIEF_DOWN_M,
     RELIEF_SLOPE_HI, RELIEF_SLOPE_LO, RELIEF_UP_M,
 };
 use sim_core::terrain::{self, SEA_LEVEL};
@@ -1085,7 +1085,7 @@ pub fn heightfield(
     for j in 0..side {
         let z = gz(j);
         for k in 0..side {
-            hgrid.push(terrain::ground_memo(&mut lat, seed, haven, gx(k), z));
+            hgrid.push(mesh_ground(&mut lat, seed, haven, gx(k), z, step));
         }
     }
     let at = |j: usize, k: usize| hgrid[j * side + k];
@@ -1124,18 +1124,18 @@ pub fn heightfield(
         if share_x {
             for (k, slot) in hxm.iter_mut().enumerate() {
                 let sx = if k == n { vx(n - 1) + d } else { vx(k) - d };
-                *slot = terrain::ground_memo(&mut lat, seed, haven, sx, z);
+                *slot = mesh_ground(&mut lat, seed, haven, sx, z, step);
             }
         }
         if share_z && iz > 0 {
             core::mem::swap(&mut hzm, &mut hzp);
         } else {
             for (ix, slot) in hzm.iter_mut().enumerate() {
-                *slot = terrain::ground_memo(&mut lat, seed, haven, vx(ix), z - d);
+                *slot = mesh_ground(&mut lat, seed, haven, vx(ix), z - d, step);
             }
         }
         for (ix, slot) in hzp.iter_mut().enumerate() {
-            *slot = terrain::ground_memo(&mut lat, seed, haven, vx(ix), z + d);
+            *slot = mesh_ground(&mut lat, seed, haven, vx(ix), z + d, step);
         }
 
         for ix in 0..n {
@@ -1150,8 +1150,8 @@ pub fn heightfield(
             let hx = if share_x {
                 hxm[ix + 1] - hxm[ix]
             } else {
-                terrain::ground_memo(&mut lat, seed, haven, x + d, z)
-                    - terrain::ground_memo(&mut lat, seed, haven, x - d, z)
+                mesh_ground(&mut lat, seed, haven, x + d, z, step)
+                    - mesh_ground(&mut lat, seed, haven, x - d, z, step)
             };
             let hz = hzp[ix] - hzm[ix];
             // …plus the relief's own gradient, across the neighbouring

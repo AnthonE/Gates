@@ -83,6 +83,14 @@ type Attrs = (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 4]>, Vec<[f32; 2]>);
 fn naive(seed: u64, ox: f32, oz: f32, n: usize, step: f32, drop: f32) -> Attrs {
     let haven = hv(seed);
     let d = (step * 0.5).max(0.5);
+    // Too coarse to draw a lab's pit, a mesh draws the lid over it.
+    let taps = |x: f32, z: f32| {
+        if step > 2.0 {
+            terrain::ground_lid(seed, haven, x, z)
+        } else {
+            terrain::ground(seed, haven, x, z)
+        }
+    };
     let mut positions = Vec::with_capacity(n * n);
     let mut normals = Vec::with_capacity(n * n);
     let mut colors = Vec::with_capacity(n * n);
@@ -91,7 +99,7 @@ fn naive(seed: u64, ox: f32, oz: f32, n: usize, step: f32, drop: f32) -> Attrs {
     // lattice — every tap fresh.
     let cx = |i: i32| ox + i as f32 * step;
     let cz = |j: i32| oz + j as f32 * step;
-    let g = |i: i32, j: i32| terrain::ground(seed, haven, cx(i), cz(j));
+    let g = |i: i32, j: i32| taps(cx(i), cz(j));
     let relief = |i: i32, j: i32| {
         // `stencil_relief`'s own first test, taken early: the gate's runtime.
         let s =
@@ -111,16 +119,14 @@ fn naive(seed: u64, ox: f32, oz: f32, n: usize, step: f32, drop: f32) -> Attrs {
         for ix in 0..n {
             let x = ox + ix as f32 * step;
             let z = oz + iz as f32 * step;
-            let y = terrain::ground(seed, haven, x, z);
+            let y = taps(x, z);
             let (i, j) = (ix as i32, iz as i32);
             let r = relief(i, j);
             let drawn = if r != 0.0 { y + r } else { y };
             positions.push([x, drawn - drop, z]);
 
-            let hx =
-                terrain::ground(seed, haven, x + d, z) - terrain::ground(seed, haven, x - d, z);
-            let hz =
-                terrain::ground(seed, haven, x, z + d) - terrain::ground(seed, haven, x, z - d);
+            let hx = taps(x + d, z) - taps(x - d, z);
+            let hz = taps(x, z + d) - taps(x, z - d);
             let (mut nhx, mut nhz) = (hx, hz);
             let (rxp, rxm) = (relief(i + 1, j), relief(i - 1, j));
             if rxp != rxm {
@@ -610,6 +616,31 @@ fn the_far_pitch_is_bit_identical_to_the_naive_build() {
             FAR_STEP,
             0.15,
         );
+    }
+}
+
+/// **No crater round a host from far off.** A lab's pit is seventeen metres
+/// across, two of the far mesh's vertices, so sampled as it is cut the ground
+/// funnels down it well outside the walls. The far mesh, and what stands on
+/// it, are at the host's own floor there; and the patch is the law's.
+#[test]
+fn the_far_mesh_draws_the_lid_over_a_lab() {
+    let seed = 20_260_731;
+    let h = hv(seed);
+    for k in 0..sim_core::limits::MAX_LABS {
+        let m = sim_core::lab::host(&h.marks, k).expect("the shipped island has every lab");
+        let pit = sim_core::lab::LABS[k].pits[1].r;
+        let (x, z) =
+            sim_core::landmark::to_world(m, (pit[0] + pit[2]) * 0.5, (pit[1] + pit[3]) * 0.5);
+        assert!(terrain::ground(seed, h, x, z) < m.y - 8.0);
+        let y = terrain_mesh::far_ground_y(seed, h, x, z);
+        assert!((y - m.y).abs() < 1.0, "lab {k}: {:.2} m off", y - m.y);
+        let o = |v: f32| ((v / FAR_STEP).floor() - 4.0) * FAR_STEP;
+        let mesh = terrain_mesh::heightfield(seed, h, o(x), o(z), 9, FAR_STEP, 0.15);
+        let ours = attrs(&mesh);
+        let theirs = naive(seed, o(x), o(z), 9, FAR_STEP, 0.15);
+        assert_eq!(ours.0, theirs.0, "lab {k}: positions");
+        assert_eq!(ours.1, theirs.1, "lab {k}: normals");
     }
 }
 

@@ -340,6 +340,16 @@ pub fn ground(z: &Ziggurat, doors: u32, x: f32, wz: f32, feet: f32, r: f32) -> f
     kit::ground_local(&PARTS, z.floor_y, doors, lx, lz, feet, r)
 }
 
+/// The lowest ziggurat underside at or over `head` above a disc of radius
+/// `r` at (`x`, `wz`) — `kit::ceiling_local`'s footprint.
+pub fn ceiling(z: &Ziggurat, doors: u32, x: f32, wz: f32, head: f32, r: f32) -> f32 {
+    if !near(z, x, wz, 39.0 + r) {
+        return kit::NO_CEILING;
+    }
+    let (lx, lz) = kit::to_local(&z.placed(), x, wz);
+    kit::ceiling_local(&PARTS, z.floor_y, doors, lx, lz, head, r)
+}
+
 /// Whether stone overhead keeps the rain off a body here.
 pub fn roofed(z: &Ziggurat, x: f32, wz: f32, feet: f32) -> bool {
     if !near(z, x, wz, 39.0) {

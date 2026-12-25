@@ -384,7 +384,13 @@ fn uv(v: Vec3, n: Vec3, surface: Surface) -> [f32; 2] {
     let (u, w) = if a.y > a.x && a.y > a.z {
         (v.z, v.x) // roof ribs run in local Z, toward the short ends
     } else {
-        let horizontal = if a.x > a.z { v.z } else { v.x };
+        // Rightward on every face, or two walls that face each other are
+        // each other's mirror image.
+        let horizontal = if a.x > a.z {
+            -v.z * n.x.signum()
+        } else {
+            v.x * n.z.signum()
+        };
         if surface.sheet() {
             (v.y, horizontal)
         } else {

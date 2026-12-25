@@ -94,6 +94,40 @@ fn yard_is_at_the_walk_datum_and_decorations_keep_the_gate_and_door_open() {
     }
 }
 
+/// The photograph runs rightward on every upright face as it is looked at, so
+/// two walls facing each other are not each other's mirror image.
+#[test]
+fn no_wall_is_the_mirror_of_the_one_across_from_it() {
+    let mut faces = 0;
+    for (index, part) in DEPOT_PARTS.iter().enumerate() {
+        for (surface, mesh) in depot::part_meshes(part, index) {
+            let (
+                Some(VertexAttributeValues::Float32x2(uvs)),
+                Some(VertexAttributeValues::Float32x3(normals)),
+            ) = (
+                mesh.attribute(Mesh::ATTRIBUTE_UV_0),
+                mesh.attribute(Mesh::ATTRIBUTE_NORMAL),
+            )
+            else {
+                panic!("uv and normal")
+            };
+            if surface != Surface::Concrete {
+                continue;
+            }
+            for ((p, uv), n) in positions(&mesh).iter().zip(uvs).zip(normals) {
+                let n = Vec3::from(*n);
+                if n.y == 0.0 {
+                    let right = (-n).cross(Vec3::Y);
+                    let u = right.dot(Vec3::from(*p)) / depot::DEPOT_CONCRETE_TILE_M;
+                    assert!((uv[0] - u).abs() < 1e-3, "{n}: {} is not {u}", uv[0]);
+                    faces += 1;
+                }
+            }
+        }
+    }
+    assert!(faces > 0);
+}
+
 #[test]
 fn sheet_ribs_run_vertically_and_sign_reads_from_outside() {
     let (index, wall) = DEPOT_PARTS

@@ -434,7 +434,8 @@ impl Far {
         self.touch(i);
         if self.flags[i] & F_HEIGHT == 0 {
             let (cx, cz) = self.cell(i);
-            self.y[i] = terrain::ground(gr.seed, gr.haven, centre(cx), centre(cz));
+            // The surface a route is walked on, not a lab's cut under it.
+            self.y[i] = terrain::ground_lid(gr.seed, gr.haven, centre(cx), centre(cz));
             self.flags[i] |= F_HEIGHT;
         }
         self.y[i]

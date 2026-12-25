@@ -69,9 +69,10 @@ impl Layer {
 }
 
 /// The layer a point at height `y` stands on: the ground within
-/// [`GROUND_M`] of the dirt, a floor above it.
+/// [`GROUND_M`] of the dirt (or of the lid over a lab, and all that is under
+/// it), a floor above it.
 pub fn layer_at(seed: u64, haven: &Haven, x: f32, z: f32, y: f32) -> Layer {
-    if y - terrain::ground(seed, haven, x, z) <= GROUND_M {
+    if y - terrain::ground_lid(seed, haven, x, z) <= GROUND_M {
         Layer::Ground
     } else {
         Layer::Deck(y)

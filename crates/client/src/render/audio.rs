@@ -2735,7 +2735,7 @@ pub fn bed(
     // would roost the birds at the box's hour while the sun stood at noon.
     let is_day = !sim_core::world::is_night(pin.day_tick(feed.server_tick_est, &feed.env));
     // …and not in the rain (weather v0): birds shelter.
-    let singing = is_day && weather.rain < 0.15;
+    let singing = is_day && weather.rain < 0.15 && weather.below < 0.5;
     if singing && sound.birds.due(cover, time.delta_secs()) && near > 0 {
         let want = sound.birds.perch(near);
         if let Some(p) = props
@@ -2753,8 +2753,10 @@ pub fn bed(
     // The weather's wind rides on top (weather v0): a breeze at clear, a
     // gale in a storm.
     // Under a roof the gale is outside: its share of the bed drops.
+    // Down a lab there is none of it, nor of the rain, the thunder or the crickets.
+    let above = 1.0 - weather.below;
     let gale = weather.wind * if weather.sheltered { 0.35 } else { 1.0 };
-    sound.bed_target[0] = (1.0 - 0.45 * cover) * (0.6 + 0.8 * gale);
+    sound.bed_target[0] = (1.0 - 0.45 * cover) * (0.6 + 0.8 * gale) * above;
     // The surf reads how much sea is within earshot, from the same
     // `terrain::height` the water is drawn from — 24 taps, a fixed pattern, so
     // the level cannot flicker as a search finds different water. A storm's
@@ -2762,14 +2764,16 @@ pub fn bed(
     // raised by (`water::sea_state`).
     sound.bed_target[1] = crate::sound::water::surf_gain(crate::sound::water::shore_exposure(
         world.seed, eye.pos.x, eye.pos.z,
-    )) * (1.0 + 0.6 * super::water::sea_state(weather.wind));
+    )) * (1.0 + 0.6 * super::water::sea_state(weather.wind))
+        * above;
     // The submerged bed has no world level of its own: it is entirely the
     // snapshot's, which is the point of a snapshot.
     sound.bed_target[2] = 1.0;
     // The rain (weather v0): as hard as it falls, duller under a roof. The
     // snapshot takes it away underwater. Snow falls near silent, so the bed
     // fades as the rain turns to it (snow v0).
-    sound.bed_target[3] = weather.falling_rain() * if weather.sheltered { 0.35 } else { 1.0 };
+    sound.bed_target[3] =
+        weather.falling_rain() * if weather.sheltered { 0.35 } else { 1.0 } * above;
     // The heli's rotor, by distance to the drawn hull — none drawn, none
     // heard. Its side and its distance's muffling are its place, sent
     // below ([`rotor_place`]).
@@ -2830,13 +2834,14 @@ pub fn bed(
         * thaw
         * (1.0 - weather.snow)
         * (1.0 - weather.fel).clamp(0.0, 1.0)
-        * if weather.sheltered { 0.5 } else { 1.0 };
+        * if weather.sheltered { 0.5 } else { 1.0 }
+        * above;
 
     // Thunder: each bolt's clap once its sound has crossed the distance
     // (`weather::update` queued it at the bolt's own time plus d / 343).
     let now_s = feed.server_tick_est / sim_core::limits::TICK_HZ as f64;
     while let Some(gain) = weather.take_thunder(now_s) {
-        sound.play(Request::own(Cue::Thunder).with_gain(gain));
+        sound.play(Request::own(Cue::Thunder).with_gain(gain * above));
     }
 
     for i in 0..BEDS.len() {

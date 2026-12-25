@@ -2093,7 +2093,7 @@ impl Plugin for GatesRenderPlugin {
                         // Its shopkeepers: Rust's, greeting and serving.
                         (keepers::spawn, keepers::act.after(feed::drain)).chain(),
                         ziggurat::dress,
-                        (ziggurat::doors, lab::doors),
+                        (ziggurat::doors, lab::doors, lab::lamps),
                         // The sealed vaults' steel, shut until the Gate opens.
                         (vault::fit, vault::swing, vault::forget_emptied),
                         // The works' terminals (`ARC.md` F1): stood up as
