@@ -762,6 +762,8 @@ pub struct SwipeJob {
     next: u8,
     progress: Progress,
     falls: u8,
+    /// In the room it opened.
+    through: bool,
     refused: Option<u8>,
     /// Doors opened with a card.
     pub swipes: u64,
@@ -789,6 +791,17 @@ impl SwipeJob {
     /// the way, wherever on the ziggurat that has it.
     pub fn under_way(&self) -> bool {
         self.door.is_some() && (self.leg != Leg::Path || self.next > 0)
+    }
+
+    /// The door is open and it is on its way in.
+    pub fn going_in(&self) -> bool {
+        self.leg == Leg::In
+    }
+
+    /// In the room it opened: all that is left is the walk to where the
+    /// room is in sight, so a new goal finds this one done.
+    pub fn through(&self) -> bool {
+        self.through
     }
 
     pub fn step(
@@ -895,12 +908,11 @@ impl SwipeJob {
                 // Past the passage to its mouth, where the room is in sight:
                 // from the lever only its walls are.
                 let end = MOUTHS[i].map_or(lever, |m| at_zig(&zig, m));
-                if room_of(&zig, x, y, z) == Some(d)
-                    && (end[0] - x).hypot(end[2] - z) <= ROOM_STAND_M
-                {
+                self.through = room_of(&zig, x, y, z) == Some(d);
+                if self.through && (end[0] - x).hypot(end[2] - z) <= ROOM_STAND_M {
                     return Visit::Done;
                 }
-                if !door_open(core, i) && room_of(&zig, x, y, z) != Some(d) {
+                if !door_open(core, i) && !self.through {
                     // Shut again before it was through.
                     return Visit::Fail(Why::Stuck);
                 }
