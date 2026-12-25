@@ -467,11 +467,12 @@ culture too. Unknown tables and keys (a persona's `[voice]`) are left alone,
 and a value out of range is clamped, so a hand-edited file never keeps a body
 off the island. `ops/personas/` holds the house's.
 
-**A host** (`host = true`, whatever its mind): with nobody on its team and its
-health, food and water over half, `meet` is offered and the scripted policy
-takes it; the turn says `hosting`. At THE GATE its body offers its team to a
-newcomer who comes within 3 m (an invite and a line saying which key takes
-it), one a minute and each person once an hour, and answers `team?` on global
+**A host** (`host = true`, whatever its mind): with nobody on its team and
+nobody dangerous about, `meet` is offered and the turn says `hosting`. The
+scripted policy takes it, and leaves THE GATE only to fill up when it is
+nearly out of food or water. There its body offers its team to a newcomer who
+comes within 3 m (an invite and, once the shard takes it, a line saying which
+key does), one a minute and each person once an hour, and answers `team?` on global
 chat with where it is. Left with nobody awake on its team for ten minutes, it
 leaves and goes back to waiting.
 

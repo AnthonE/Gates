@@ -86,6 +86,12 @@ pub const BAG_ITEM: &str = "Sleeping Bag";
 /// What a raid plants, and how many the playbook keeps in the pack.
 pub const SATCHEL_ITEM: &str = crate::agent::raid::SATCHEL_ITEM;
 pub const SCRIPTED_SATCHELS: u32 = 4;
+/// A scripted host (`agent::greet`) leaves THE GATE for food and water once
+/// either is under the first, and is back when both are over the second (per
+/// cent). Anybody wakes over the first: a host that had to fill up before it
+/// set out was hours in coming.
+pub const SCRIPTED_HOST_OUT_PCT: u32 = 12;
+pub const SCRIPTED_HOST_FED_PCT: u32 = 40;
 /// The scripted policy's "running low" line for food and water, percent of
 /// the meter. Also the default for when a model is told a meter is low.
 pub const SCRIPTED_LOW_METER_PCT: u32 = 40;
@@ -2225,7 +2231,8 @@ pub struct Summary {
     /// Its friend (`--friend`), if it has one.
     pub friend: FriendSense,
     /// It hosts THE GATE (`host = true` in its character), has nobody on its
-    /// team and is fit to wait there for a newcomer.
+    /// team and nothing keeps it from waiting there for a newcomer but its
+    /// own health and meters, which are its mind's to weigh.
     pub hosting: bool,
     /// Its society (`--society`), if it is in one.
     pub society: SocietySense,
@@ -3631,6 +3638,9 @@ pub struct Scripted {
     /// Someone its memory holds as an enemy is in view
     /// (`DecisionSource::set_feared`).
     feared: bool,
+    /// A host off finding food and water before it waits at THE GATE
+    /// ([`SCRIPTED_HOST_FED_PCT`]).
+    stocking: bool,
 }
 
 /// What a society member's crew asks of it now, as the scripted policy
@@ -4153,10 +4163,6 @@ impl Scripted {
                 self.reply("come closer, or press N on me");
             }
         }
-        // A host with nobody on its team: THE GATE, where newcomers come.
-        if s.hosting && s.offers(Goal::Meet) {
-            return (Goal::Meet, "scripted: waiting at THE GATE for a newcomer");
-        }
         // A turncoat whose hearth was taken: it waits to be taken on, and
         // once nobody has, walks to THE GATE to play alone.
         // It waits fed and watered: a low meter goes to the playbook below.
@@ -4180,7 +4186,20 @@ impl Scripted {
         if s.team.mate_attacked && !farmer && s.offers(Goal::Follow) {
             return (Goal::Follow, "scripted: my teammate is under attack");
         }
-        let low = k.low_meter_pct;
+        // A host leaves THE GATE for food or water only once it is nearly
+        // out of it, and then fills up before it is back.
+        let least = pct(s.food, s.food_max).min(pct(s.water, s.water_max));
+        if least < SCRIPTED_HOST_OUT_PCT {
+            self.stocking = true;
+        } else if least >= SCRIPTED_HOST_FED_PCT {
+            self.stocking = false;
+        }
+        let stocking = s.hosting && self.stocking;
+        let low = if stocking {
+            k.low_meter_pct.max(SCRIPTED_HOST_FED_PCT)
+        } else {
+            k.low_meter_pct
+        };
         let bush = s.offers(Goal::Forage) && s.bushes.count > 0;
         if pct(s.water, s.water_max) < low {
             if s.offers(Goal::Drink) {
@@ -4208,6 +4227,12 @@ impl Scripted {
             if bush {
                 return (Goal::Forage, "scripted: food is low, a bush is in view");
             }
+        }
+        // A host with nobody on its team: THE GATE, where newcomers come.
+        // It eats and drinks what the walk brings in view (above): nobody
+        // wakes with enough to set out fed.
+        if s.hosting && !stocking && s.offers(Goal::Meet) {
+            return (Goal::Meet, "scripted: waiting at THE GATE for a newcomer");
         }
         // Cold that costs health and no fire to be had: in under its own
         // roof, once the base has one, out of the rain and the wind that add
@@ -4318,7 +4343,9 @@ impl Scripted {
         let caught_up = |goal: Goal| {
             s.society.set && goal == Goal::Follow && f32::from(s.team.awake.nearest_m) <= k.follow_m
         };
-        if let Some(current) = s.current.filter(|c| s.offers(c.goal) && !caught_up(c.goal)) {
+        // Nor does a host out of food stand on at THE GATE.
+        let over = |goal: Goal| caught_up(goal) || (stocking && goal == Goal::Meet);
+        if let Some(current) = s.current.filter(|c| s.offers(c.goal) && !over(c.goal)) {
             return (current.goal, "scripted: keep going");
         }
         // Better tools first, named by the controller's own tool ladders.
@@ -4351,6 +4378,17 @@ impl Scripted {
                 if s.offers(Goal::GatherHemp) && s.hemp.count > 0 && s.free_slots > 1 {
                     return (Goal::GatherHemp, "scripted: cloth for a sleeping bag");
                 }
+            }
+        }
+        // A host short of either looks for it before any other work: a bush
+        // where there is none in view, then farther afield.
+        if stocking {
+            let looked = s
+                .last
+                .is_some_and(|r| r.goal == Goal::Forage && r.outcome != Outcome::Done);
+            let goal = if looked { Goal::Explore } else { Goal::Forage };
+            if s.offers(goal) {
+                return (goal, "scripted: food and water before THE GATE");
             }
         }
         // A base whose boxes are full gets another before anything more is
@@ -5810,6 +5848,61 @@ mod tests {
             });
             assert_eq!(scripted.decide(&s).unwrap().goal, goal, "{near} {text}");
         }
+    }
+
+    /// A host sets out for THE GATE on the meters the shipped balance wakes
+    /// it with, eating what the way there offers. Nearly out, it goes and
+    /// fills up, though its wait is still running, and then comes back.
+    #[test]
+    fn a_scripted_host_waits_hungry_and_leaves_to_fill_up() {
+        let content = content::Content::from_sources(&crate::agent::wiki::SOURCES).unwrap();
+        let shipped = &content.balance.survival;
+        let traits = crate::character::Traits::MID;
+        let mut scripted = Scripted::with_knobs(traits.knobs());
+        let mut s = Summary::EMPTY;
+        for g in [Goal::Explore, Goal::Forage, Goal::GatherWood, Goal::Meet] {
+            s.offer(g);
+        }
+        s.trees.add(10.0, 0);
+        s.free_slots = 20;
+        s.hosting = true;
+        (s.hp_max, s.hp) = (100, 100);
+        (s.food_max, s.food) = (shipped.max_food as u16, shipped.spawn_food as u16);
+        (s.water_max, s.water) = (shipped.max_water as u16, shipped.spawn_water as u16);
+        assert_eq!(scripted.pick(&s).0, Goal::Meet, "as it woke");
+        s.bushes.add(10.0, 0);
+        assert_eq!(scripted.pick(&s).0, Goal::Forage, "a bush on the way");
+        s.bushes = Sighting::default();
+        assert_eq!(scripted.pick(&s).0, Goal::Meet, "and on");
+        (s.food_max, s.water_max, s.water) = (100, 100, 100);
+        let report = |goal, outcome| Report {
+            goal,
+            outcome,
+            gained: 0,
+            secs: 20,
+            by: By::Mind,
+        };
+        s.current = Some(report(Goal::Meet, Outcome::Done));
+        for (food, meets) in [
+            (SCRIPTED_HOST_OUT_PCT, true),
+            (SCRIPTED_HOST_OUT_PCT - 1, false),
+            (SCRIPTED_HOST_FED_PCT - 1, false),
+            (SCRIPTED_HOST_FED_PCT, true),
+            (SCRIPTED_HOST_OUT_PCT, true),
+        ] {
+            s.food = food as u16;
+            let (goal, why) = scripted.pick(&s);
+            let want = if meets { Goal::Meet } else { Goal::Forage };
+            assert_eq!(goal, want, "food {food}: {why}");
+        }
+        // Nothing found: farther afield, not back to work.
+        s.food = 5;
+        s.current = None;
+        s.last = Some(report(Goal::Forage, Outcome::Failed(Why::NotFound)));
+        assert_eq!(scripted.pick(&s).0, Goal::Explore);
+        // Somebody took it on: its meters are the playbook's again.
+        s.hosting = false;
+        assert_eq!(scripted.pick(&s).0, Goal::GatherWood);
     }
 
     /// Hurt: heal when nobody is about, run only when nearly done, and

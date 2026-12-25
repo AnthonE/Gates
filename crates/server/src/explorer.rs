@@ -139,9 +139,6 @@ pub const INVITE_REACH_M: f32 = 3.0;
 /// Whoever asks for a team on global chat this near and in sight is asking
 /// this body.
 pub const ASKED_M: f32 = 20.0;
-/// A host waits at THE GATE while its health, food and water stand over
-/// this share of full.
-pub const HOST_FIT_PCT: u32 = 50;
 /// A body struck this recently has more on its mind than a hello.
 const SHAKEN_TICKS: u32 = 10 * TICK_HZ;
 /// A give (`Goal::Give`) is offered while its friend or a teammate stands
@@ -708,8 +705,8 @@ pub struct Senses {
     /// Its friend (`--friend`), and where its eyes have them.
     pub friend: crate::mind::FriendSense,
     pub friend_at: Option<[f32; 2]>,
-    /// A host fit to wait at THE GATE, with nobody on its team
-    /// (`agent::greet`).
+    /// A host with nobody on its team and nobody dangerous about: free to
+    /// wait at THE GATE (`agent::greet`).
     pub hosting: bool,
     /// Its society (`agent::society`), and whether a walk to THE GATE to
     /// bring its crew together is worth offering.
@@ -3612,7 +3609,7 @@ impl Survivor {
             .is_some_and(|o| sim_core::town::safe(&town, o.pos[0], o.pos[2]))
     }
 
-    /// A host (`host = true` in its character): whether it is fit to wait at
+    /// A host (`host = true` in its character): whether it is free to wait at
     /// THE GATE now, its offer to a newcomer in reach of an invite there,
     /// and the team left behind once everybody else on it has gone.
     fn host_gate(&mut self, core: &ClientCore, team: &protocol::TeamView, tick: u32) {
@@ -3624,17 +3621,13 @@ impl Survivor {
                 .tracks
                 .recent(tick, THREAT_RECALL_SECS * TICK_HZ)
                 .any(|t| t.species != Species::Pig && !t.bare);
-        let fit = |v: u16, max: u16| pct(v, max) >= HOST_FIT_PCT;
         self.senses.hosting = self.greet.host()
             && self.friend.is_none()
             && self.society.is_none()
             && self.turn == crate::mind::Turn::Loyal
             && alone
             && team.invite == 0
-            && quiet
-            && fit(core.hp, core.hp_max)
-            && fit(core.food, core.max_food)
-            && fit(core.water, core.max_water);
+            && quiet;
         let company = team
             .members()
             .iter()
@@ -3652,8 +3645,11 @@ impl Survivor {
         if let Some(id) = newcomer.filter(|_| self.say_line.is_none()) {
             if self.queue(|b| protocol::encode_action_team(protocol::TEAM_OP_INVITE, id, b)) {
                 self.greet.offered(id, tick);
-                self.speak(greet::OFFER, protocol::Channel::Local);
             }
+        }
+        // Said once the invite is real, to someone still to take it.
+        if self.greet.offer_due(tick) && team.leader == core.player_id && alone {
+            self.speak(greet::OFFER, protocol::Channel::Local);
         }
     }
 

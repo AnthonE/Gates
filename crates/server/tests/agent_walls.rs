@@ -3516,11 +3516,9 @@ fn a_survivor_says_hello_to_a_newcomer_and_fights_only_one_who_strikes() {
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
 
-/// A host with nobody on its team walks to THE GATE and waits. Somebody
-/// bare walks up: it invites them and says which key takes it, once, and
-/// goes on waiting until they take it.
-#[test]
-fn a_host_waits_at_the_gate_and_offers_a_newcomer_its_team() {
+/// A host with nobody on its team, woken with the shipped meters thirty
+/// metres from THE GATE, once it has walked there; and the gate.
+fn a_host_at_the_gate() -> (Harness, (f32, f32)) {
     let haven = sim_core::terrain::haven(SEED);
     let gate = sim_core::town::kiosk_world(&haven.town, 0).unwrap();
     let mind = Mind::inline(Scripted::default(), MindConfig::default()).unwrap();
@@ -3531,30 +3529,33 @@ fn a_host_waits_at_the_gate_and_offers_a_newcomer_its_team() {
     let at = (gate.0 - 30.0, gate.1);
     let mut h = Harness::with_opts(false, at, mind, opts);
     h.until(5, |_| false);
-    h.stage(move |p| p.body = sim_core::movement::Body::at(SEED, &haven, at.0, at.1));
-    let off = |h: &Harness| {
-        let q = sim_core::movement::POS_XZ_Q;
-        let b = h.me().body;
-        (b.qx as f32 * q - gate.0).hypot(b.qz as f32 * q - gate.1)
-    };
-    let there = |h: &Harness| off(h) <= server::explorer::MEET_STOP_M + 1.0;
+    let woke = common::content().balance.survival;
+    h.stage(move |p| {
+        p.body = sim_core::movement::Body::at(SEED, &haven, at.0, at.1);
+        p.hp = woke.spawn_hp as u16;
+        p.food = woke.spawn_food as u16;
+        p.water = woke.spawn_water as u16;
+    });
     for _ in 0..90 * TICK_HZ {
-        if there(&h) {
+        if by_the_gate(&h, gate) {
             break;
         }
         h.step();
     }
-    assert!(there(&h), "never at THE GATE: {}", h.explain());
-    h.with_puppet();
-    h.step();
-    let heard = |h: &Harness, text: &str| {
-        h.puppet_chat
-            .iter()
-            .filter(|c| c.0 == ID && c.2.as_bytes() == text.as_bytes())
-            .count()
-    };
-    // Beside it.
-    for _ in 0..50 * TICK_HZ {
+    assert!(by_the_gate(&h, gate), "never at THE GATE: {}", h.explain());
+    (h, gate)
+}
+
+fn by_the_gate(h: &Harness, gate: (f32, f32)) -> bool {
+    let q = sim_core::movement::POS_XZ_Q;
+    let b = h.me().body;
+    (b.qx as f32 * q - gate.0).hypot(b.qz as f32 * q - gate.1)
+        <= server::explorer::MEET_STOP_M + 1.0
+}
+
+/// The puppet, bare, stands a metre and a half from the agent this long.
+fn beside_it(h: &mut Harness, secs: u32) {
+    for _ in 0..secs * TICK_HZ {
         let body = h.me().body;
         h.stage_puppet(move |p| {
             p.body = body;
@@ -3562,9 +3563,28 @@ fn a_host_waits_at_the_gate_and_offers_a_newcomer_its_team() {
         });
         h.step();
     }
-    assert_eq!(heard(&h, server::agent::greet::OFFER), 1, "{}", h.explain());
+}
+
+fn offers(h: &Harness) -> usize {
+    let offer = server::agent::greet::OFFER.as_bytes();
+    h.puppet_chat
+        .iter()
+        .filter(|c| c.0 == ID && c.2.as_bytes() == offer)
+        .count()
+}
+
+/// A host with nobody on its team walks to THE GATE and waits, as hungry as
+/// it woke. Somebody bare walks up: it invites them and says which key
+/// takes it, once, and goes on waiting until they take it.
+#[test]
+fn a_host_waits_at_the_gate_and_offers_a_newcomer_its_team() {
+    let (mut h, gate) = a_host_at_the_gate();
+    h.with_puppet();
+    h.step();
+    beside_it(&mut h, 50);
+    assert_eq!(offers(&h), 1, "{}", h.explain());
     assert_eq!(h.shard.teams.team_of(ID).len(), 1, "a team of its own");
-    assert!(there(&h), "still waiting: {}", h.explain());
+    assert!(by_the_gate(&h, gate), "still waiting: {}", h.explain());
     h.puppet_act(ActionMsg::Team {
         op: protocol::TEAM_OP_ACCEPT,
         target: ID,
@@ -3573,6 +3593,26 @@ fn a_host_waits_at_the_gate_and_offers_a_newcomer_its_team() {
         h.step();
     }
     assert_eq!(h.shard.teams.team_of(ID).len(), 2, "the invite was real");
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// Somebody bare with a team already walks up to a host: the shard refuses
+/// its invite, so it does not tell them to press Y.
+#[test]
+fn a_host_says_nothing_to_a_newcomer_the_shard_will_not_let_it_invite() {
+    let (mut h, _) = a_host_at_the_gate();
+    h.with_puppet();
+    h.step();
+    for core in [&mut h.shard, &mut h.replay] {
+        let founded = core
+            .teams
+            .op(PUPPET, protocol::TEAM_OP_INVITE, 900, 0, |_| Ok(()));
+        assert!(founded.is_ok());
+    }
+    let heard = h.bot.stats.heard;
+    beside_it(&mut h, 10);
+    assert_eq!(h.bot.stats.heard, heard + 1, "the refusal, and only one");
+    assert_eq!(offers(&h), 0, "{}", h.explain());
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
 

@@ -337,7 +337,7 @@
         "asked_because": {"type": "string"},
         "failed_lately": {"type": "array", "items": {"type": "string"}, "description": "Options (labels as in `options`) that came to nothing a moment ago or look out of reach. Still in `options` and yours to pick: expect the same again unless something changed."},
         "society": {"$ref": "#/$defs/society"},
-        "hosting": {"type": "boolean", "description": "Sent only when true: you host THE GATE (`host` in your character), nobody is on your team and you are fit to wait there. `meet` walks there and waits; your body offers a newcomer who walks up your team by itself."}
+        "hosting": {"type": "boolean", "description": "Sent only when true: you host THE GATE (`host` in your character), nobody is on your team and nobody dangerous is about. Your health, food and water are yours to weigh. `meet` walks there and waits; your body offers a newcomer who walks up your team by itself."}
       }
     }
   }

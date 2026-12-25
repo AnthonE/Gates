@@ -48,6 +48,12 @@ pub const TURNS: usize = 12;
 pub const ANSWER_LATE_TICKS: u32 = 3 * TICK_HZ;
 /// One answer from an agent in this long.
 pub const ANSWER_REST_TICKS: u32 = 10 * 60 * TICK_HZ;
+/// A host speaks its offer this long after the invite: a refusal
+/// ([`REFUSED`]) is back by then, and then there is nothing to say.
+pub const TAKEN_TICKS: u32 = TICK_HZ;
+/// In every word the shard sends back on a team verb it refuses
+/// (`team::Refused::line`).
+const REFUSED: &[u8] = b"] team: ";
 /// A host's offer waits this long for its yes before it makes another.
 pub const OFFER_TICKS: u32 = 60 * TICK_HZ;
 /// A host whose people have all been gone this long leaves the team.
@@ -94,19 +100,23 @@ pub fn answer(about: Asks) -> &'static str {
 }
 
 /// Whose turn it is to answer a question: this agent's place among all the
-/// shard has named (`EventMsg::Agent`), counted from one the question picks
-/// itself, so every agent works out the same order with nothing said.
+/// shard has named (`EventMsg::Agent`), in an order the question itself
+/// deals, so every agent works out the same one with nothing said. A mark
+/// outlives its player's connection, so two agents may hold different lists:
+/// a name only one of them has moves its place by one at most.
 pub fn turn(me: u32, agents: impl Iterator<Item = u32>, from: u32, text: &[u8]) -> usize {
-    let slot = protocol::player_id_slot;
-    let (mut n, mut before) = (1usize, 0usize);
-    for id in agents.filter(|&id| id != me) {
-        n += 1;
-        before += usize::from(slot(id) < slot(me));
-    }
-    let start = text
+    let asked = text
         .iter()
         .fold(from, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
-    (before + start as usize % n) % n
+    // Mixed (murmur3's finish): ids a digit apart land anywhere.
+    let deal = |id: u32| {
+        let mut h = asked ^ id.wrapping_mul(0x9e37_79b9);
+        h = (h ^ (h >> 16)).wrapping_mul(0x85eb_ca6b);
+        h = (h ^ (h >> 13)).wrapping_mul(0xc2b2_ae35);
+        (h ^ (h >> 16), id)
+    };
+    let mine = deal(me);
+    agents.filter(|&id| deal(id) < mine).count()
 }
 
 /// One chat line as the greeter hears it.
@@ -146,6 +156,8 @@ pub struct Greeter {
     /// Who it has offered to team up with.
     offered: Marks,
     offer_at: Option<u32>,
+    /// An invite out with its line not yet said.
+    unsaid: Option<u32>,
     /// When an agent, itself included, last spoke on local chat.
     hushed: Option<u32>,
     hello: Option<Hello>,
@@ -193,12 +205,20 @@ impl Greeter {
                     self.hushed = Some(tick);
                 }
             }
+            // The shard's own line, to it alone or to everyone.
+            Channel::Global if from == 0 => {
+                if self.unsaid.is_some() && text.windows(REFUSED.len()).any(|w| w == REFUSED) {
+                    // They are on a team, or gone: the next one need not wait.
+                    self.unsaid = None;
+                    self.offer_at = None;
+                }
+            }
             Channel::Global => {
                 // Answered, or talked over.
                 if agent || self.answer.is_some_and(|a| a.from != from) {
                     self.answer = None;
                 }
-                if agent || from == 0 || since(self.answered, tick) < ANSWER_REST_TICKS {
+                if agent || since(self.answered, tick) < ANSWER_REST_TICKS {
                     return;
                 }
                 // One host is the only one who can say this, so it waits
@@ -325,10 +345,23 @@ impl Greeter {
             && !self.offered.fresh(id, tick, AGAIN_TICKS)
     }
 
+    /// The invite to `id` is on its way.
     pub fn offered(&mut self, id: u32, tick: u32) {
         self.offered.mark(id, tick);
         self.met.mark(id, tick);
         self.offer_at = Some(tick);
+        self.unsaid = Some(tick);
+    }
+
+    /// An invite the shard took, its line still to be said. Once.
+    pub fn offer_due(&mut self, tick: u32) -> bool {
+        let due = self
+            .unsaid
+            .is_some_and(|at| tick.wrapping_sub(at) >= TAKEN_TICKS);
+        if due {
+            self.unsaid = None;
+        }
+        due
     }
 
     /// Whether a host on a team should leave it: nobody on it but itself
@@ -560,6 +593,8 @@ mod tests {
         );
         assert!(g.may_offer(YOU, 500));
         g.offered(YOU, 500);
+        assert!(!g.offer_due(499 + TAKEN_TICKS), "it may yet be refused");
+        assert!(g.offer_due(500 + TAKEN_TICKS) && !g.offer_due(501 + TAKEN_TICKS));
         assert!(!g.may_offer(301, 500 + OFFER_TICKS - 1), "one at a time");
         assert!(g.may_offer(301, 500 + OFFER_TICKS));
         assert!(!g.may_offer(YOU, 499 + AGAIN_TICKS), "a no is a no");
@@ -570,6 +605,75 @@ mod tests {
         assert!(!g.deserted(false, 6000));
         assert!(!g.deserted(false, 5999 + DESERTED_TICKS));
         assert!(g.deserted(false, 6000 + DESERTED_TICKS));
+    }
+
+    /// The shard refuses the invite: not a word of it, and whoever walks up
+    /// next need not wait for it. Any other line of the shard's is nothing
+    /// to do with it, nor with a question waiting for its answer.
+    #[test]
+    fn an_offer_the_shard_refused_is_not_spoken() {
+        use crate::team::Refused;
+        let server = |g: &mut Greeter, text: &str, at| {
+            let text = protocol::ChatText::sanitize(text.as_bytes()).unwrap();
+            let text = crate::admin::server_line(&text);
+            let said = Line {
+                text: text.as_bytes(),
+                ..line(0, false, Channel::Global, "")
+            };
+            g.heard(said, true, 0, at);
+        };
+        for why in [Refused::Taken, Refused::TooFar, Refused::NoOne] {
+            let mut g = Greeter::new(true, true);
+            g.offered(YOU, 500);
+            server(&mut g, "Welcome to the island", 502);
+            server(&mut g, why.line(), 504);
+            assert!((500..700).all(|at| !g.offer_due(at)), "{}", why.line());
+            assert!(!g.may_offer(YOU, 510) && g.may_offer(301, 510));
+        }
+        let mut g = Greeter::new(true, true);
+        g.offered(YOU, 500);
+        g.heard(
+            line(YOU, false, Channel::Global, "where is wood?"),
+            false,
+            0,
+            500,
+        );
+        server(&mut g, "Welcome to the island", 502);
+        assert!(g.offer_due(500 + TAKEN_TICKS));
+        assert!((500..700).any(|at| g.answer_due(at).is_some()));
+    }
+
+    /// A village logs off, and its marks stay with the agents that were on
+    /// while those that join after never hear of it. They still take turns:
+    /// one agent goes first but for a question in twenty, and one always
+    /// goes.
+    #[test]
+    fn a_stale_mark_does_not_put_two_agents_on_one_turn() {
+        let (old, new) = (0..51u32, 51..75u32);
+        let live: Vec<u32> = old.clone().chain(new).map(|i| 3 + 7 * i).collect();
+        let gone: Vec<u32> = (0..12).map(|i| 5 + 7 * i).collect();
+        let mut doubled = 0;
+        const ASKED: u32 = 400;
+        for q in 0..ASKED {
+            let text = format!("where is stone {q}?");
+            let turns: Vec<usize> = live
+                .iter()
+                .enumerate()
+                .map(|(i, &me)| {
+                    let stale = if old.contains(&(i as u32)) {
+                        &gone[..]
+                    } else {
+                        &[]
+                    };
+                    let known = live.iter().chain(stale).copied();
+                    turn(me, known, YOU + q, text.as_bytes())
+                })
+                .collect();
+            let first = *turns.iter().min().unwrap();
+            assert!(first < TURNS, "{first}");
+            doubled += u32::from(turns.iter().filter(|&&t| t == first).count() > 1);
+        }
+        assert!(doubled * 20 < ASKED, "{doubled} of {ASKED}");
     }
 
     /// The lines fit the chat, and say what the content says.
