@@ -10,8 +10,9 @@
 use bevy::prelude::*;
 use sim_core::terrain::VAULT_BOXES;
 
+use super::decal::Marks;
 use super::depot::{self, Surface, SURFACES};
-use super::props::Soup;
+use super::props::{Fellable, Soup};
 use super::weathering::{self, Dressed, MonumentMaterial};
 
 /// The block's half-extents in plan and its top, off the sim's box.
@@ -358,26 +359,74 @@ pub fn fit(
     }
 }
 
+/// The ball every mark on the block or its door is inside, for a block
+/// standing at `t`: its middle and its corner, and a little for the mark.
+fn marked(t: &Transform) -> (Vec3, f32) {
+    let half = Vec3::new(HX, TOP * 0.5, HZ);
+    let at = t.translation + Vec3::Y * half.y * t.scale.y;
+    (at, (half.length() + 0.05) * t.scale.y)
+}
+
+/// An emptied vault takes the marks on it along. `props::harvest` clears
+/// round a crate's middle, which is this one's sill.
+#[allow(clippy::type_complexity)]
+pub fn forget_emptied(
+    gone: Query<(&Fellable, &Transform), (With<VaultBody>, Changed<Fellable>)>,
+    marks: Option<ResMut<Marks>>,
+) {
+    let Some(mut marks) = marks else { return };
+    for (_, t) in gone.iter().filter(|(f, _)| f.felled) {
+        let (at, r) = marked(t);
+        marks.forget_later(at, r);
+    }
+}
+
 /// Swing the leaves with the Gate. One that streams in finds them where they
 /// already stand.
 pub fn swing(
     net: NonSend<super::Net>,
     time: Res<Time>,
-    mut leaves: Query<(&mut VaultLeaf, &mut Transform)>,
+    leaves: Query<(&mut VaultLeaf, &ChildOf, &mut Transform), Without<VaultBody>>,
+    bodies: Query<&Transform, With<VaultBody>>,
+    mut marks: Option<ResMut<Marks>>,
 ) {
     let arc = &net.session.core.arc;
     if !arc.synced() {
         return;
     }
     let to = if arc.gate_open() { 1.0 } else { 0.0 };
-    let step = time.delta_secs() / OPEN_S;
-    for (mut leaf, mut t) in &mut leaves {
+    swing_to(to, time.delta_secs(), leaves, bodies, &mut |at, r| {
+        if let Some(m) = marks.as_deref_mut() {
+            m.forget_later(at, r);
+        }
+    });
+}
+
+/// [`swing`] with no session: `dt` seconds toward `to`. `forget` is told
+/// where marks go as a leaf leaves its place and as it comes to rest, or
+/// they would hang in the doorway.
+fn swing_to(
+    to: f32,
+    dt: f32,
+    mut leaves: Query<(&mut VaultLeaf, &ChildOf, &mut Transform), Without<VaultBody>>,
+    bodies: Query<&Transform, With<VaultBody>>,
+    forget: &mut dyn FnMut(Vec3, f32),
+) {
+    let step = dt / OPEN_S;
+    for (mut leaf, body, mut t) in &mut leaves {
+        let was = leaf.open;
         let open = match leaf.open {
             None => to,
             Some(o) if o == to => continue,
             Some(o) if o < to => (o + step).min(to),
             Some(o) => (o - step).max(to),
         };
+        if was.is_some_and(|o| o.fract() == 0.0 || open == to) {
+            if let Ok(body) = bodies.get(body.parent()) {
+                let (at, r) = marked(body);
+                forget(at, r);
+            }
+        }
         leaf.open = Some(open);
         *t = leaf_at(leaf.side, open);
     }
@@ -443,5 +492,93 @@ mod tests {
         for p in at(1.0).concat() {
             assert!(p.x.abs() > LEAF_W * 0.7, "{p} stands in the open doorway");
         }
+    }
+
+    const STANDS: Vec3 = Vec3::new(40.0, 12.0, -7.0);
+
+    /// A block at [`STANDS`] with its leaves shut, and a mark at each corner
+    /// and on the door face by the lintel, with one well clear of it.
+    fn marked_vault() -> (App, Entity) {
+        use crate::render::decal::Kind;
+        use crate::render::impact::Matter;
+        let mut app = App::new();
+        let mut marks = Marks::default();
+        let on = [
+            Vec3::new(0.8, 2.3, 0.5),
+            Vec3::new(-HX, 0.0, HZ),
+            Vec3::new(HX, TOP, -HZ),
+            Vec3::new(3.0, 1.4, 0.0),
+        ];
+        for at in on {
+            marks.place(
+                STANDS + at,
+                Vec3::Z,
+                Kind::HoleStone,
+                0.1,
+                Matter::Stone,
+                0.0,
+            );
+        }
+        app.insert_resource(marks);
+        let body = app
+            .world_mut()
+            .spawn((
+                VaultBody,
+                Transform::from_translation(STANDS),
+                Visibility::default(),
+                Fellable {
+                    key: 7,
+                    variant: 0,
+                    base_y: STANDS.y,
+                    yaw: 0.0,
+                    part: crate::render::props::FellPart::Emptied,
+                    felled: false,
+                    grubbed: false,
+                },
+            ))
+            .id();
+        for side in [-1.0f32, 1.0] {
+            let open = Some(0.0);
+            app.world_mut()
+                .spawn((ChildOf(body), VaultLeaf { side, open }, leaf_at(side, 0.0)));
+        }
+        (app, body)
+    }
+
+    /// The marks left once this frame's clears have run.
+    fn left(app: &mut App) -> usize {
+        let mut m = app.world_mut().resource_mut::<Marks>();
+        m.forget_pending();
+        m.live()
+    }
+
+    #[test]
+    fn an_emptied_vault_takes_every_mark_on_it() {
+        let (mut app, body) = marked_vault();
+        app.add_systems(Update, forget_emptied);
+        app.update();
+        assert_eq!(left(&mut app), 4, "a full vault keeps its marks");
+        app.world_mut().get_mut::<Fellable>(body).unwrap().felled = true;
+        app.update();
+        assert_eq!(left(&mut app), 1, "only the mark off the block stays");
+    }
+
+    #[test]
+    fn a_leaf_takes_its_marks_as_it_swings() {
+        use bevy::ecs::system::RunSystemOnce;
+        let (mut app, _) = marked_vault();
+        let step = |app: &mut App, to: f32, dt: f32| {
+            app.world_mut()
+                .run_system_once(
+                    move |leaves: Query<_, _>, bodies: Query<_, _>, mut m: ResMut<Marks>| {
+                        swing_to(to, dt, leaves, bodies, &mut |at, r| m.forget_later(at, r));
+                    },
+                )
+                .unwrap();
+        };
+        step(&mut app, 0.0, 0.1);
+        assert_eq!(left(&mut app), 4, "a shut door keeps its marks");
+        step(&mut app, 1.0, 0.1);
+        assert_eq!(left(&mut app), 1, "the door moved off its marks");
     }
 }

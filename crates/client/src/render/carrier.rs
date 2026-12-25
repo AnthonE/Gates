@@ -25,7 +25,7 @@ pub struct Loaded;
 /// The stag's back above its feet at the saddle, by fel tier, metres,
 /// measured off `models/mob/fel/stag_*.glb` (`tests/beasts.rs`), and the
 /// rigid kit's.
-pub const BACK_Y: [f32; TIERS] = [1.19, 1.04, 1.06];
+pub const BACK_Y: [f32; TIERS] = [1.19, 1.08, 1.11];
 const RIGID_BACK_Y: f32 = 1.06;
 /// The saddle, ahead of the animal's middle.
 pub const SADDLE_Z: f32 = 0.06;

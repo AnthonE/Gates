@@ -2053,7 +2053,7 @@ impl Plugin for GatesRenderPlugin {
                         ziggurat::dress,
                         (ziggurat::doors, lab::doors),
                         // The sealed vaults' steel, shut until the Gate opens.
-                        (vault::fit, vault::swing),
+                        (vault::fit, vault::swing, vault::forget_emptied),
                         // The works' terminals (`ARC.md` F1): stood up as
                         // their rows arrive, lit by their state.
                         (works::spawn, works::light, works::animate).chain(),
