@@ -187,6 +187,11 @@ pub const fn kind_of(slot: usize) -> u8 {
         MOB_HELI
     } else if crate::sentry::is_sentry_slot(slot) || crate::turret::is_turret_slot(slot) {
         MOB_SENTRY
+    } else if is_lab_slot(slot) {
+        match crate::lab::dweller(slot - LAB_SLOT0) {
+            Some((_, _, kind)) => kind,
+            None => MOB_STRAY,
+        }
     } else if is_stray_slot(slot) {
         MOB_STRAY
     } else if is_carrier_slot(slot) {
@@ -1188,15 +1193,13 @@ pub const fn capacity(kind: u8) -> usize {
     let mut n = 0;
     let mut s = 0;
     while s < MAX_MOBS {
-        if kind_of(s) == kind {
+        if kind_of(s) == kind && !is_lab_slot(s) {
             n += 1;
         }
         s += 1;
     }
     if kind == MOB_WOLF {
         n - SITE_GUARDS
-    } else if kind == MOB_STRAY {
-        n - MAX_LAB_DWELLERS
     } else {
         n
     }
@@ -1243,8 +1246,10 @@ fn takes_part(
     match (ordinal(slot), guard_site_of(slot)) {
         (Some(i), _) => i < want[kind as usize],
         (None, Some(site)) => guard_home_of(seed, haven, slot, site).is_some(),
-        // The lab's dwellers, wherever the island has a lab.
-        (None, None) => is_lab_slot(slot) && crate::lab::host(&haven.marks).is_some(),
+        // A lab's dwellers, wherever the island has their lab.
+        (None, None) => {
+            is_lab_slot(slot) && crate::lab::dweller_home(&haven.marks, slot - LAB_SLOT0).is_some()
+        }
     }
 }
 
@@ -1597,9 +1602,18 @@ fn hatch(
     def: &MobDef,
     leader_home: Option<(i32, i32)>,
 ) {
+    if is_lab_slot(slot) {
+        // On its own floor, which the ground under it need not be: a lab
+        // may be two levels deep.
+        let Some((x, y, z)) = crate::lab::dweller_home(&haven.marks, slot - LAB_SLOT0) else {
+            return;
+        };
+        stand_up(seed, haven, mob, def, x, z);
+        mob.body.qy = movement::quant_y(y);
+        return;
+    }
     let home = match guard_site_of(slot) {
         Some(site) => guard_home_of(seed, haven, slot, site),
-        None if is_lab_slot(slot) => crate::lab::dweller_home(&haven.marks, slot - LAB_SLOT0),
         None if is_stray_slot(slot) => stray_home_of(seed, haven, slot, tick),
         None => leader_home
             .and_then(|l| den_of(seed, haven, slot, tick, l))

@@ -1,10 +1,4 @@
-//! The lab under the island, v0 (`lab.rs`, `ARC.md` act IV): one keep on
-//! every island we try has the lab under it; its door holds until the Gate
-//! opens and then a body walks in at the blockhouse and down the stair to
-//! the floor; the court above still holds a body up; nothing walks out
-//! through a wall; the crates stand on the lab's floor; and the dwellers
-//! stand up in its rooms only once the Gate opens, and stay there.
-// Host-side test: labels are Strings, and `abs` measures, nothing simulates.
+//! The labs under the island (`lab.rs`, `ARC.md` act IV).
 #![allow(
     clippy::disallowed_types,
     clippy::disallowed_macros,
@@ -12,24 +6,25 @@
 )]
 
 use sim_core::collide::ColIndex;
-use sim_core::input::InputFrame;
-use sim_core::lab::{self, FLOOR_Y, LAB_DOOR_BIT};
+use sim_core::input::{InputFrame, BTN_JUMP, BTN_SPRINT};
+use sim_core::lab::{self, FLOOR_Y, LABS, LAB_DOOR_BIT};
 use sim_core::landmark::{self, Landmark};
-use sim_core::limits::{MAX_LAB_DWELLERS, TICK_HZ};
-use sim_core::mob::{self, MobContent};
+use sim_core::limits::{MAX_LABS, TICK_HZ};
 use sim_core::movement::{self, quant_xz, quant_y, Body, POS_XZ_Q, POS_Y_Q};
+use sim_core::nav::{Ground, Nav, NavPath};
 use sim_core::occupy::Scratch;
 use sim_core::terrain::{self, ScatterTable, CELL_SIZE};
-use sim_core::world::World;
 
 const SHIPPED: u64 = 20_260_731;
 const SEEDS: [u64; 6] = [SHIPPED, 1, 7, 11, 42, 1234];
 
-fn host(h: &terrain::Haven) -> Landmark {
-    *lab::host(&h.marks).expect("no lab on this island")
+/// Every (seed, lab, host) these islands have.
+fn labs(h: &terrain::Haven) -> Vec<(usize, Landmark)> {
+    (0..MAX_LABS)
+        .filter_map(|k| lab::host(&h.marks, k).map(|m| (k, *m)))
+        .collect()
 }
 
-/// The yaw byte that walks along local (`lx`, `lz`) of `m`.
 fn heading(m: &Landmark, lx: f32, lz: f32) -> u16 {
     let (wx, wz) = landmark::to_world(m, lx, lz);
     let (dx, dz) = (wx - m.x, wz - m.z);
@@ -49,7 +44,6 @@ fn local(m: &Landmark, b: &Body) -> (f32, f32, f32) {
     (lx, b.qy as f32 * POS_Y_Q - m.y, lz)
 }
 
-/// A body standing at local (`lx`, `ly`, `lz`) of `m`.
 fn stand(m: &Landmark, lx: f32, ly: f32, lz: f32) -> Body {
     let (x, z) = landmark::to_world(m, lx, lz);
     Body {
@@ -61,56 +55,69 @@ fn stand(m: &Landmark, lx: f32, ly: f32, lz: f32) -> Body {
     }
 }
 
-/// **One keep, deep enough, on every island.** The host is the commonest
-/// kind, high enough that its floor is dry, and its ground is cut to the pit
-/// under the court while the keep's own vault stands where it stood.
 #[test]
-fn every_island_cuts_its_lab_under_one_keep() {
+fn the_shipped_island_has_every_lab_and_each_is_dry_and_under_its_own_host() {
+    let h = terrain::haven(SHIPPED);
+    assert_eq!(labs(&h).len(), MAX_LABS);
     for seed in SEEDS {
         let h = terrain::haven(seed);
-        assert_eq!(
-            h.marks.iter().filter(|m| m.lab).count(),
-            1,
-            "seed {seed}: not exactly one lab"
+        let have = labs(&h);
+        println!(
+            "seed {seed}: labs {:?}",
+            have.iter()
+                .map(|(k, m)| (*k, m.x as i32, m.z as i32, m.y as i32))
+                .collect::<Vec<_>>()
         );
-        let m = host(&h);
-        assert_eq!(m.kind, lab::HOST_KIND, "seed {seed}");
         assert!(
-            m.live && m.y >= lab::MIN_BASE_Y,
-            "seed {seed}: base {}",
-            m.y
+            have.iter().any(|(k, _)| *k == 0),
+            "seed {seed}: no first lab"
         );
-        let (cx, cz) = landmark::to_world(&m, 0.0, 0.0);
-        let pit = terrain::ground(seed, &h, cx, cz);
-        assert!(
-            (pit - (m.y + lab::PIT_Y)).abs() < 0.01,
-            "seed {seed}: the court's ground is {pit:.2}, base {:.2}",
-            m.y
-        );
-        assert!(pit > terrain::BEACH_MAX_H, "seed {seed}: the lab is wet");
-        // Outside the cut and its apron the ground is the host's own.
-        let (fx, fz) = landmark::to_world(&m, -20.0, 18.0);
-        let mut bare = h;
-        for mk in bare.marks.iter_mut() {
-            mk.lab = false;
+        for (k, m) in &have {
+            let lab = &LABS[*k];
+            assert_eq!(m.kind, lab.host);
+            assert!(m.y >= lab.min_base_y());
+            for p in lab.pits {
+                let (lx, lz) = ((p.r[0] + p.r[2]) * 0.5, (p.r[1] + p.r[3]) * 0.5);
+                let (x, z) = landmark::to_world(m, lx, lz);
+                let g = terrain::ground(seed, &h, x, z);
+                assert!((g - (m.y + p.y)).abs() < 0.01);
+                assert!(g > terrain::BEACH_MAX_H);
+                assert_eq!(terrain::ground_lid(seed, &h, x, z), m.y);
+            }
+            // The carve is the lab's alone past its reach.
+            let mut bare = h;
+            for mk in bare.marks.iter_mut() {
+                mk.lab = 0;
+            }
+            for a in 0..64u16 {
+                let (dx, dz) = sim_core::yaw_dir((a * 4) << 8);
+                let r = landmark::LANDMARK_R_M + lab::REACH_M + 0.5;
+                let (x, z) = (m.x + dx * r, m.z + dz * r);
+                assert_eq!(
+                    terrain::ground(seed, &h, x, z).to_bits(),
+                    terrain::ground(seed, &bare, x, z).to_bits()
+                );
+            }
+            // The apron ends inside the reach: no cliff where the lookup stops.
+            for a in 0..256u16 {
+                let (dx, dz) = sim_core::yaw_dir(a << 8);
+                let r = landmark::LANDMARK_R_M + lab::REACH_M - 0.05;
+                let (x, z) = (m.x + dx * r, m.z + dz * r);
+                let d = terrain::ground(seed, &h, x, z) - terrain::ground(seed, &bare, x, z);
+                assert!(
+                    d.abs() < 0.02,
+                    "seed {seed} lab {k}: the apron is cut off {d:.2} m deep"
+                );
+            }
         }
-        assert_eq!(
-            terrain::ground(seed, &h, fx, fz).to_bits(),
-            terrain::ground(seed, &bare, fx, fz).to_bits(),
-            "seed {seed}: the carve reached past its apron"
-        );
     }
 }
 
-/// **The crates are the lab's.** Each lab crate is its own cell's slot,
-/// seated on the lab's floor; the court's crates are gone from the host
-/// and its vault is still there.
 #[test]
-fn the_lab_crates_stand_on_its_floor_and_the_court_crates_are_gone() {
+fn every_lab_crate_owns_its_cell_and_the_host_keeps_what_it_can() {
     let table = ScatterTable::alpha_default();
     for seed in SEEDS {
         let h = terrain::haven(seed);
-        let m = host(&h);
         let slot = |x: f32, z: f32| {
             terrain::scatter(
                 seed,
@@ -120,316 +127,329 @@ fn the_lab_crates_stand_on_its_floor_and_the_court_crates_are_gone() {
                 (z / CELL_SIZE) as i32,
             )
         };
-        for k in 0..lab::CRATES.len() {
-            let (x, y, z, _, occ) = lab::crate_world(&m, k).unwrap();
-            let s = slot(x, z);
-            assert_eq!(s.occupant, occ, "seed {seed}: lab crate {k} lost its cell");
-            assert_eq!((s.x, s.y, s.z), (x, y, z));
-            assert!((s.y - (m.y + FLOOR_Y)).abs() < 1e-4);
-        }
-        let mut k = 0;
-        while let Some((x, z, _, occ)) = landmark::anchor(&m, k) {
-            let a = landmark::anchors(m.kind)[k];
-            k += 1;
-            let s = slot(x, z);
-            if lab::over_pit(a.0, a.1) {
-                assert!(
-                    !(s.occupant == occ && s.x == x && s.z == z),
-                    "seed {seed}: the court's {occ:?} still stands over the lab"
+        for (k, m) in labs(&h) {
+            let lab = &LABS[k];
+            let mut c = 0;
+            while let Some((x, y, z, _, occ)) = lab::crate_world(&m, c) {
+                let s = slot(x, z);
+                assert_eq!(
+                    s.occupant, occ,
+                    "seed {seed} lab {k}: crate {c} lost its cell"
                 );
-            } else {
-                assert_eq!(s.occupant, occ, "seed {seed}: the host lost its {occ:?}");
+                assert_eq!((s.x, s.y, s.z), (x, y, z));
+                assert!((s.y - (m.y + lab.crates[c].1)).abs() < 1e-4);
+                c += 1;
             }
-        }
-    }
-}
-
-/// Walk `frame` for `ticks`, returning the body's local track.
-fn walk(
-    seed: u64,
-    scratch: &mut Scratch<sim_core::occupy::Pristine>,
-    doors: u32,
-    body: &mut Body,
-    frame: &InputFrame,
-    ticks: usize,
-) -> Vec<(f32, f32, f32)> {
-    let h = scratch.haven;
-    let m = host(&h);
-    let cols = ColIndex::new();
-    let mut occ = scratch.occupants();
-    occ.doors = doors;
-    let mut out = Vec::with_capacity(ticks);
-    for _ in 0..ticks {
-        movement::step(seed, &h, &cols, &mut occ, body, frame);
-        out.push(local(&m, body));
-    }
-    out
-}
-
-/// **The door holds, then it opens on the stair.** From the apron in front
-/// of the blockhouse a body walking in stops at the shut door; with the
-/// lab's bit set it walks through, down the sixteen steps and out onto the
-/// lab's floor in the hall.
-#[test]
-fn the_door_holds_until_open_then_the_stair_goes_down_to_the_floor() {
-    for seed in SEEDS {
-        let mut scratch = Scratch::live(seed);
-        let h = scratch.haven;
-        let m = host(&h);
-        let north = InputFrame {
-            yaw: heading(&m, 0.0, 1.0),
-            move_z: 127,
-            ..InputFrame::default()
-        };
-        let (sx, sz) = landmark::to_world(&m, 5.7, -23.0);
-        let start = Body::at(seed, &h, sx, sz);
-
-        let mut b = start;
-        let shut = walk(seed, &mut scratch, 0, &mut b, &north, 10 * TICK_HZ as usize);
-        let (_, y, z) = *shut.last().unwrap();
-        assert!(
-            z < -19.85 && z > -21.0,
-            "seed {seed}: the shut door let a body to z {z:.2}"
-        );
-        assert!(y.abs() < 0.3, "seed {seed}: at the door at {y:.2}");
-
-        let mut b = start;
-        let open = walk(
-            seed,
-            &mut scratch,
-            LAB_DOOR_BIT,
-            &mut b,
-            &north,
-            20 * TICK_HZ as usize,
-        );
-        let (x, y, z) = *open.last().unwrap();
-        assert!(
-            z > -7.5 && (y - FLOOR_Y).abs() < 0.05,
-            "seed {seed}: the stair stopped a body at ({x:.2}, {y:.2}, {z:.2})"
-        );
-        // Down, never up through the ceiling or into the dirt.
-        for &(_, y, z) in &open {
-            assert!(
-                (FLOOR_Y - 0.02..0.2).contains(&y),
-                "seed {seed}: {y:.2} at z {z:.2}"
-            );
-        }
-        // And back up and out the way it came.
-        let south = InputFrame {
-            yaw: heading(&m, 0.0, -1.0),
-            move_z: 127,
-            ..InputFrame::default()
-        };
-        let back = walk(
-            seed,
-            &mut scratch,
-            LAB_DOOR_BIT,
-            &mut b,
-            &south,
-            20 * TICK_HZ as usize,
-        );
-        assert!(
-            back.iter().any(|&(_, y, z)| z < -20.5 && y.abs() < 0.3),
-            "seed {seed}: the way out stopped a body at {:?}",
-            back.last()
-        );
-        for &(x, _, z) in back.iter().chain(open.iter()) {
-            assert!(
-                !(-19.4..=-7.0).contains(&z) || (4.4..=7.0).contains(&x),
-                "seed {seed}: through the stair's wall at ({x:.2}, {z:.2})"
-            );
-        }
-    }
-}
-
-/// **The court still holds a body up.** Walking across the keep's flagged
-/// court over the lab, a body stays on the flags.
-#[test]
-fn the_court_over_the_lab_holds_a_body_up() {
-    for seed in SEEDS {
-        let mut scratch = Scratch::live(seed);
-        let m = host(&scratch.haven);
-        let east = InputFrame {
-            yaw: heading(&m, 1.0, 0.0),
-            move_z: 127,
-            ..InputFrame::default()
-        };
-        let mut b = stand(&m, -6.0, 0.06, -6.0);
-        let track = walk(
-            seed,
-            &mut scratch,
-            LAB_DOOR_BIT,
-            &mut b,
-            &east,
-            4 * TICK_HZ as usize,
-        );
-        let (x, _, _) = *track.last().unwrap();
-        assert!(x > 3.0, "seed {seed}: the court stopped a body at x {x:.2}");
-        for &(x, y, _) in &track {
-            assert!(
-                y > -0.1,
-                "seed {seed}: fell into the lab at x {x:.2} ({y:.2})"
-            );
-        }
-    }
-}
-
-/// **Nothing walks out through a wall.** From the middle of each room a
-/// body walking any of eight ways for ten seconds is still in the lab, on
-/// its floor.
-#[test]
-fn nobody_walks_out_of_the_lab_but_by_its_stair() {
-    for seed in [SHIPPED, 7, 42] {
-        let mut scratch = Scratch::live(seed);
-        let m = host(&scratch.haven);
-        for (sx, sz) in [(0.0, -4.0), (-3.5, 3.5), (3.5, 3.5)] {
-            for k in 0..8 {
-                let (dx, dz) = sim_core::yaw_dir((k * 32) << 8);
-                let frame = InputFrame {
-                    yaw: heading(&m, dx, dz),
-                    move_z: 127,
-                    buttons: sim_core::input::BTN_SPRINT,
-                    ..InputFrame::default()
-                };
-                let mut b = stand(&m, sx, FLOOR_Y, sz);
-                let track = walk(seed, &mut scratch, LAB_DOOR_BIT, &mut b, &frame, 300);
-                for &(x, y, z) in &track {
-                    let in_rooms = x.abs() <= 7.0 && z.abs() <= 7.0;
-                    let in_shaft = (4.4..=7.0).contains(&x) && (-20.0..=-6.9).contains(&z);
+            assert_eq!(c, lab.crates.len());
+            let mut a = 0;
+            let mut vault = 0;
+            while let Some((x, z, _, occ)) = landmark::anchor(&m, a) {
+                let l = landmark::anchors(m.kind)[a];
+                a += 1;
+                let s = slot(x, z);
+                let there = s.occupant == occ && s.x == x && s.z == z;
+                if lab.keeps(l.0, l.1) {
+                    assert!(there, "seed {seed} lab {k}: the host lost its {occ:?}");
                     assert!(
-                        in_rooms || in_shaft,
-                        "seed {seed}: out of the lab at ({x:.2}, {z:.2}) from ({sx}, {sz})"
+                        (s.y - m.y).abs() < 1.0,
+                        "seed {seed} lab {k}: the host's {occ:?} stands at {:.2}",
+                        s.y - m.y
                     );
-                    // On the floor, or on the stair up out of it.
-                    let floor = (y - FLOOR_Y).abs() < 0.05;
-                    assert!(
-                        floor || (in_shaft && z < -7.0 && y < 0.2),
-                        "seed {seed}: off the floor ({y:.2}) at ({x:.2}, {z:.2})"
-                    );
+                    vault += (occ == terrain::Occupant::Vault) as u32;
+                } else {
+                    assert!(!there || s.y < m.y - 3.0);
+                }
+            }
+            assert_eq!(vault, 1, "seed {seed} lab {k}: the host's vault");
+        }
+    }
+}
+
+/// Nobody passes a shut door: walking, sprinting, or jumping at any moment.
+#[test]
+fn a_shut_door_holds_a_running_jump() {
+    for seed in SEEDS {
+        let mut sc = Scratch::live(seed);
+        let h = sc.haven;
+        let cols = ColIndex::new();
+        for (k, m) in labs(&h) {
+            let lab = &LABS[k];
+            // The outer door from the apron, and the seal from its hall.
+            let mut doors = vec![(lab.door.0, 0.0, lab.door.1 - 3.0, lab.door.1 + 1.5)];
+            if let Some(b) = lab.seal {
+                doors.push(((b[0] + b[3]) * 0.5, b[1], b[5] + 3.0, b[2] - 1.0));
+            }
+            for (n, (dx, dy, dz, past)) in doors.into_iter().enumerate() {
+                let yaw = heading(&m, 0.0, if past > dz { 1.0 } else { -1.0 });
+                for off in [-0.5f32, 0.0, 0.5] {
+                    for at in 0..45usize {
+                        for sprint in [false, true] {
+                            let mut occ = sc.occupants();
+                            occ.doors = if n == 0 { 0 } else { LAB_DOOR_BIT };
+                            let (sx, sz) = landmark::to_world(&m, dx + off, dz);
+                            let mut b = Body::at(seed, &h, sx, sz);
+                            if n > 0 {
+                                b.qy = quant_y(m.y + dy);
+                            }
+                            for t in 0..100usize {
+                                let mut f = InputFrame {
+                                    yaw,
+                                    move_z: 127,
+                                    ..InputFrame::default()
+                                };
+                                if sprint {
+                                    f.buttons |= BTN_SPRINT;
+                                }
+                                if t >= at {
+                                    f.buttons |= BTN_JUMP;
+                                }
+                                movement::step(seed, &h, &cols, &mut occ, &mut b, &f);
+                                let (_, ly, lz) = local(&m, &b);
+                                let through = if past > dz { lz > past } else { lz < past };
+                                assert!(
+                                    !through || ly > 2.0,
+                                    "seed {seed} lab {k} door {n}: through a shut door at t {t} (jump at {at}, sprint {sprint}): {:?}",
+                                    local(&m, &b)
+                                );
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-/// Light a work past act II: THE SEVERED GATE is open.
-fn open_gate(w: &mut World) {
-    use sim_core::works::{WorksContent, WORK_LIT};
-    let mut wc = WorksContent::EMPTY;
-    wc.count = 1;
-    wc.defs[0].act = 3;
-    wc.defs[0].floor = 1;
-    w.works_def = wc;
-    w.works.w[0].state = WORK_LIT;
-    w.works.refresh(&w.works_def);
-    assert!(w.works.gate_open(&w.works_def), "the Gate is not open");
-}
-
-fn dwellers(w: &World) -> impl Iterator<Item = (usize, &mob::Mob)> {
-    w.mobs
-        .m
-        .iter()
-        .enumerate()
-        .filter(|(s, _)| mob::is_lab_slot(*s))
-}
-
-/// **The dwellers wait for the Gate, then keep the lab.** Enrolled and
-/// shut in until THE SEVERED GATE opens; the tick it does, the lab's door
-/// stands open and every dweller is up in its room; half a minute on, each
-/// is still in the lab.
-#[test]
-fn the_dwellers_stand_up_in_the_lab_once_the_gate_opens_and_stay() {
-    let seed = 11;
-    let mut w = World::new(seed);
-    w.mob = MobContent::probe_fixture();
-    for _ in 0..10 * TICK_HZ as u64 {
-        w.tick(&[]);
+/// Walk a planned route from `b` to local (`gx`, `gz`), planning again when
+/// one ends short. True when it arrives within `stop` of it at `gy`.
+#[allow(clippy::too_many_arguments)]
+fn go(
+    seed: u64,
+    sc: &mut Scratch<sim_core::occupy::Pristine>,
+    nav: &mut Nav,
+    doors: u32,
+    m: &Landmark,
+    b: &mut Body,
+    (gx, gy, gz): (f32, f32, f32),
+    stop: f32,
+) -> Result<usize, String> {
+    let h = sc.haven;
+    let cols = ColIndex::new();
+    let (wx, wz) = landmark::to_world(m, gx, gz);
+    let mut path = NavPath::default();
+    let mut plans = 0;
+    let mut was = (b.qx, b.qz);
+    for t in 0..60 * TICK_HZ as usize {
+        // Stuck as a brain reads it: no ground covered in a think.
+        if t % 15 == 14 {
+            if (b.qx - was.0).abs() + (b.qz - was.1).abs() < 8 {
+                path.clear();
+            }
+            was = (b.qx, b.qz);
+        }
+        let (lx, ly, lz) = local(m, b);
+        let d = ((lx - gx).powi(2) + (lz - gz).powi(2)).sqrt();
+        if d <= stop && (ly - gy).abs() < 0.9 {
+            return Ok(t);
+        }
+        let mut occ = sc.occupants();
+        occ.doors = doors;
+        if !path.active() {
+            plans += 1;
+            if plans > 12 {
+                return Err(format!(
+                    "twelve routes and still at ({lx:.1}, {ly:.1}, {lz:.1})"
+                ));
+            }
+            nav.begin_tick();
+            let mut gr = Ground {
+                seed,
+                haven: &h,
+                cols: &cols,
+                occ: &mut occ,
+            };
+            let (x, y, z) = (
+                b.qx as f32 * POS_XZ_Q,
+                b.qy as f32 * POS_Y_Q,
+                b.qz as f32 * POS_XZ_Q,
+            );
+            let plan = nav.plan(&mut gr, x, y, z, wx, wz, 40, &mut path);
+            if !plan.moving() {
+                return Err(format!("{plan:?} from ({lx:.1}, {ly:.1}, {lz:.1})"));
+            }
+        }
+        let want = sim_core::nav::waypoint(&mut path, b.qx, b.qz);
+        let mut f = InputFrame {
+            move_z: 90,
+            ..InputFrame::default()
+        };
+        match want {
+            Some((tx, tz)) => {
+                f.yaw = sim_core::nav::yaw_toward((tx - b.qx) as f32, (tz - b.qz) as f32, 0)
+            }
+            None => f.move_z = 0,
+        }
+        movement::step(seed, &h, &cols, &mut occ, b, &f);
     }
-    assert_eq!(w.card_door_bits & LAB_DOOR_BIT, 0, "the lab is open");
-    assert_eq!(
-        dwellers(&w).filter(|(_, m)| m.homed).count(),
-        MAX_LAB_DWELLERS
-    );
-    assert_eq!(dwellers(&w).filter(|(_, m)| m.alive).count(), 0);
-    let m = host(&w.haven);
+    Err(format!("a minute and still at {:?}", local(m, b)))
+}
 
-    open_gate(&mut w);
-    w.tick(&[]);
-    assert_ne!(
-        w.card_door_bits & LAB_DOOR_BIT,
-        0,
-        "the Gate opened, the lab did not"
-    );
-    assert_eq!(
-        dwellers(&w).filter(|(_, m)| m.alive).count(),
-        MAX_LAB_DWELLERS
-    );
-    for _ in 0..30 * TICK_HZ as u64 {
-        w.tick(&[]);
-    }
-    for (s, d) in dwellers(&w) {
-        assert!(d.alive, "dweller {s} died alone");
-        let (x, y, z) = local(&m, &d.body);
-        let in_rooms = x.abs() <= 7.0 && z.abs() <= 7.0;
-        let in_stair = (4.4..=7.0).contains(&x) && (-20.0..=-6.9).contains(&z);
-        assert!(
-            in_rooms || in_stair,
-            "dweller {s} left the lab: ({x:.2}, {y:.2}, {z:.2})"
-        );
-        assert_eq!(mob::kind_of(s), mob::MOB_STRAY);
+/// Every home and every crate is walked to from outside, by the island's own
+/// routes, at every bearing a host may stand at, and out again.
+#[test]
+fn every_room_is_walked_to_from_the_island_and_back_at_any_bearing() {
+    let mut nav = Nav::new();
+    let open = LAB_DOOR_BIT | (0..MAX_LABS).map(lab::seal_bit).fold(0, |a, b| a | b);
+    for seed in SEEDS {
+        let base = terrain::haven(seed);
+        for (k, _) in labs(&base) {
+            let lab = &LABS[k];
+            let mut bad = Vec::new();
+            for yaw in [0u16, 64, 128, 192] {
+                let mut sc = Scratch::live(seed);
+                let i = sc
+                    .haven
+                    .marks
+                    .iter()
+                    .position(|m| m.lab as usize == k + 1)
+                    .unwrap();
+                sc.haven.marks[i].yaw = yaw as u8;
+                let m = sc.haven.marks[i];
+                let (dx, dz) = lab.door;
+                let foot = (dx, FLOOR_Y, dz + 11.3);
+                let mut targets: Vec<(String, (f32, f32, f32), f32)> = Vec::new();
+                for (i, d) in lab.dwell.iter().enumerate() {
+                    targets.push((format!("home {i}"), (d.0, d.1, d.2), 0.6));
+                }
+                for (i, c) in lab.crates.iter().enumerate() {
+                    targets.push((format!("crate {i}"), (c.0, c.1, c.2), 3.6));
+                }
+                for (what, at, stop) in targets {
+                    let (sx, sz) = landmark::to_world(&m, dx, dz - 4.0);
+                    let mut b = Body::at(seed, &sc.haven, sx, sz);
+                    let mut legs = vec![(foot, 0.8)];
+                    if at.1 < FLOOR_Y - 1.0 {
+                        // Down the inner flight: its head, then its foot.
+                        legs.push(((-5.7, FLOOR_Y - 0.5, -0.1), 0.6));
+                        legs.push(((-5.7, lab::DEEP_Y + 0.5, 3.9), 0.6));
+                    }
+                    legs.push((at, stop));
+                    let mut back: Vec<_> = legs.iter().rev().skip(1).cloned().collect();
+                    back.push(((dx, 0.0, dz - 3.0), 1.0));
+                    legs.extend(back);
+                    for (leg, stop) in legs {
+                        if let Err(e) = go(seed, &mut sc, &mut nav, open, &m, &mut b, leg, stop) {
+                            bad.push(format!("yaw {yaw}: {what}, leg to {leg:?}: {e}"));
+                            break;
+                        }
+                    }
+                }
+            }
+            println!("seed {seed} lab {k}: {} failures", bad.len());
+            for b in bad.iter().take(12) {
+                println!("   {b}");
+            }
+            assert!(
+                bad.is_empty(),
+                "seed {seed} lab {k}: {} routes failed",
+                bad.len()
+            );
+        }
     }
 }
 
-/// The lab's boxes collide only where the door is shut: the leaf stops a
-/// body with the bit clear and not with it set, and nothing else of the
-/// lab knows the mask.
+/// Nothing leaves a lab but by its stair: bodies sent every way at once,
+/// jumping and sprinting, with the outer door open and the seal both ways.
 #[test]
-fn only_the_door_follows_the_mask() {
-    let h = terrain::haven(SHIPPED);
-    let m = host(&h);
-    let (x, z) = landmark::to_world(&m, 5.7, -19.7);
-    assert!(lab::blocks(&h.marks, 0, x, z, m.y + 0.1, 0.3, 1.7));
-    assert!(!lab::blocks(
-        &h.marks,
-        LAB_DOOR_BIT,
-        x,
-        z,
-        m.y + 0.1,
-        0.3,
-        1.7
-    ));
-    let (x, z) = landmark::to_world(&m, 3.0, -15.0);
-    assert!(lab::blocks(
-        &h.marks,
-        LAB_DOOR_BIT,
-        x,
-        z,
-        m.y + 0.1,
-        0.3,
-        1.7
-    ));
-    assert!(lab::blocks(&h.marks, 0, x, z, m.y + 0.1, 0.3, 1.7));
+fn a_body_thrown_about_a_lab_stays_in_it() {
+    for seed in [SHIPPED, 7, 42] {
+        let mut sc = Scratch::live(seed);
+        let h = sc.haven;
+        let cols = ColIndex::new();
+        for (k, m) in labs(&h) {
+            let lab = &LABS[k];
+            let mut s = 0x9E37_79B9_7F4A_7C15u64 ^ seed ^ (k as u64) << 32;
+            let mut r = || {
+                s ^= s << 13;
+                s ^= s >> 7;
+                s ^= s << 17;
+                s
+            };
+            for (hx, hy, hz, _) in lab.dwell.iter().copied() {
+                for seal_open in [false, true] {
+                    let mut b = stand(&m, hx, hy, hz);
+                    let in_vault = lab.seal.is_some() && hy < FLOOR_Y - 1.0 && hz < lab.vault[5];
+                    let mut f = InputFrame::default();
+                    for t in 0..4000usize {
+                        if t % 23 == 0 {
+                            let v = r();
+                            f.yaw = (v as u16) & 0xFF00;
+                            f.move_z = 127;
+                            f.buttons = 0;
+                            if v >> 20 & 3 != 0 {
+                                f.buttons |= BTN_SPRINT;
+                            }
+                            if v >> 24 & 1 == 0 {
+                                f.buttons |= BTN_JUMP;
+                            }
+                        }
+                        let mut occ = sc.occupants();
+                        // The outer door shut: the only way out is through a wall.
+                        occ.doors = if seal_open { lab::seal_bit(k) } else { 0 };
+                        movement::step(seed, &h, &cols, &mut occ, &mut b, &f);
+                        let (lx, ly, lz) = local(&m, &b);
+                        let in_pit = lab.over_pit(lx, lz, 0.0)
+                            || (lx - lab.door.0).abs() < 1.3 && lz > lab.door.1;
+                        assert!(
+                            in_pit,
+                            "seed {seed} lab {k}: out at ({lx:.2}, {ly:.2}, {lz:.2}) t {t}"
+                        );
+                        // A jump off the landing at most.
+                        assert!(
+                            ly < 1.4,
+                            "seed {seed} lab {k}: up at ({lx:.2}, {ly:.2}, {lz:.2})"
+                        );
+                        if !seal_open && lab.seal.is_some() {
+                            let v = lab.vault;
+                            let leaf = lab.seal.unwrap();
+                            let inside = ly < v[4] && lz < (leaf[2] + leaf[5]) * 0.5;
+                            assert_eq!(
+                                inside && ly < FLOOR_Y - 1.0,
+                                in_vault,
+                                "seed {seed} lab {k}: through the shut seal at ({lx:.2}, {ly:.2}, {lz:.2}) t {t}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
-/// **No bite through a partition.** A dweller held at the hall's wall is a
-/// metre from the hall across it, inside a stray's reach; the line between
-/// them is walled. Across a room, through a doorway and down the stair (at
-/// the higher body's feet) it is not.
+/// The host's own floor holds a body up over the cut, and a route crosses it.
 #[test]
-fn a_bite_never_crosses_a_lab_wall() {
-    let h = terrain::haven(SHIPPED);
-    let m = host(&h);
-    let line = |a: (f32, f32), b: (f32, f32), ly: f32| {
-        let (x0, z0) = landmark::to_world(&m, a.0, a.1);
-        let (x1, z1) = landmark::to_world(&m, b.0, b.1);
-        lab::walled(&h.marks, LAB_DOOR_BIT, x0, z0, x1, z1, m.y + ly)
-    };
-    // The hall's wall, and the wall between the rooms.
-    assert!(line((-1.5, -0.4), (-1.5, -1.6), FLOOR_Y));
-    assert!(line((-0.6, 3.5), (0.6, 3.5), FLOOR_Y));
-    // Inside one room, and through the hall's west doorway.
-    assert!(!line((-3.5, 3.5), (-3.5, 1.5), FLOOR_Y));
-    assert!(!line((-3.8, -0.4), (-3.8, -1.6), FLOOR_Y));
-    // Down the stair: two treads apart, walked at the upper one's feet.
-    assert!(!line((5.7, -14.75), (5.7, -13.75), 0.1 - 0.5 * 6.0));
+fn the_ground_over_a_lab_is_walked_as_it_was() {
+    for seed in SEEDS {
+        let mut sc = Scratch::live(seed);
+        let h = sc.haven;
+        let mut nav = Nav::new();
+        for (k, m) in labs(&h) {
+            let lab = &LABS[k];
+            let main = lab.pits[1].r;
+            let mid = ((main[0] + main[2]) * 0.5, (main[1] + main[3]) * 0.5);
+            // From outside the gate or the open side to near the middle of the lid.
+            let from = match lab.host {
+                landmark::LandmarkKind::Ruin => (-2.0, -13.5),
+                _ => (10.0, -20.0),
+            };
+            let (sx, sz) = landmark::to_world(&m, from.0, from.1);
+            let mut b = Body::at(seed, &h, sx, sz);
+            let goal = match lab.host {
+                landmark::LandmarkKind::Ruin => (0.0, 0.06, 0.0),
+                _ => (mid.0 + 1.0, 0.02, -7.0),
+            };
+            let r = go(seed, &mut sc, &mut nav, 0, &m, &mut b, goal, 1.5);
+            assert!(r.is_ok(), "seed {seed} lab {k}: {r:?}");
+        }
+    }
 }

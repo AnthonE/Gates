@@ -10721,7 +10721,7 @@ impl World {
             b[36..40].copy_from_slice(&m.path.goal_qz.to_le_bytes());
             b[40] = m.path.len;
             b[41] = m.path.next;
-            b[42] = m.path.partial as u8 | (m.path.arrived as u8) << 1;
+            b[42] = m.path.partial as u8 | (m.path.arrived as u8) << 1 | (m.path.tight as u8) << 2;
             b[43..45].copy_from_slice(&m.path.stop_cm.to_le_bytes());
             // Turned (`blight::turns`): zero for an animal in clean ground,
             // so a roster that never turns hashes as it always did.

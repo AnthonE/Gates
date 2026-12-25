@@ -6934,6 +6934,25 @@ fn ground_in<C: Corners>(c: &mut C, seed: u64, haven: &Haven, x: f32, z: f32) ->
     g + c
 }
 
+/// [`ground`] on the island's surface: over a lab's pit, the lid it was cut
+/// under (`lab::lid`), not the cut. For whatever is drawn on the surface or
+/// stands on it from above — a work's terminal, an inscription, the far
+/// mesh, whose coarse lattice would draw the cut as a crater.
+pub fn ground_lid(seed: u64, haven: &Haven, x: f32, z: f32) -> f32 {
+    match crate::lab::lid(&haven.marks, x, z, 0.0) {
+        Some(y) => y,
+        None => ground(seed, haven, x, z),
+    }
+}
+
+/// [`ground_lid`] against a caller-owned [`Lattice`].
+pub fn ground_lid_memo(lat: &mut Lattice, seed: u64, haven: &Haven, x: f32, z: f32) -> f32 {
+    match crate::lab::lid(&haven.marks, x, z, 0.0) {
+        Some(y) => y,
+        None => ground_memo(lat, seed, haven, x, z),
+    }
+}
+
 /// Slope of the carved ground, as `slope` is of the raw.
 ///
 /// Split from `slope` for the same reason `ground` is split from `height`: the
@@ -8135,7 +8154,7 @@ fn scatter_in<C: Corners>(
     if let Some(m) = crate::landmark::at(&haven.marks, cell_mid_x, cell_mid_z, CELL_SIZE) {
         // The lab's crates under its host first, seated on the lab's floor
         // (`lab::CRATES`; its const block keeps each in a cell of its own).
-        if m.lab {
+        if m.lab != 0 {
             let mut k = 0usize;
             while let Some((ax, ay, az, yaw, occupant)) = crate::lab::crate_world(m, k) {
                 k += 1;
@@ -8162,17 +8181,26 @@ fn scatter_in<C: Corners>(
             {
                 continue;
             }
-            // The host's court crates went down with the court (`lab.rs`).
-            if m.lab && {
+            // Over a lab a host's container stands on the lid, unless one of
+            // the lab's may want its cell (`Lab::keeps`): that one went down
+            // with the floor it stood on.
+            let mut y = None;
+            if let Some((_, lab)) = crate::lab::of(m) {
                 let a = crate::landmark::anchors(m.kind)[k - 1];
-                crate::lab::over_pit(a.0, a.1)
-            } {
-                continue;
+                if !lab.keeps(a.0, a.1) {
+                    continue;
+                }
+                if lab.over_pit(a.0, a.1, 0.0) {
+                    y = Some(crate::landmark::ground(&haven.marks, ax, az, m.y, 0.0).max(m.y));
+                }
             }
             return Slot {
                 occupant,
                 x: ax,
-                y: ground_in(c, seed, haven, ax, az),
+                y: match y {
+                    Some(y) => y,
+                    None => ground_in(c, seed, haven, ax, az),
+                },
                 z: az,
                 yaw,
                 scale: 1.0,

@@ -656,6 +656,20 @@ pub fn step_scaled(
                 vy = 0.0;
             }
         }
+        // And under a kit's stone: the lintel over a shut door. Read from
+        // the head as it was, so a head already inside one is let out.
+        let under = occ.kit_ceiling(
+            quant_xz(nx) as f32 * POS_XZ_Q,
+            quant_xz(nz) as f32 * POS_XZ_Q,
+            y + collide::CAPSULE_HEIGHT_M,
+        );
+        if ny + collide::CAPSULE_HEIGHT_M > under {
+            let limit = ceiling_limit(under);
+            if quant_y(ny) > limit {
+                ny = (limit as f32 * POS_Y_Q).max(y);
+                vy = 0.0;
+            }
+        }
     }
     body.grounded = ny <= ground + 0.001 && !on_face;
 

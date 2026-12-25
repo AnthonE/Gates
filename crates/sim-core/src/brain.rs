@@ -800,6 +800,9 @@ const BITE_DROP_CM: i32 = 200;
 const STUCK_PCT: f32 = 0.25;
 const STUCK_THINKS: u8 = 2;
 
+/// Two bodies in one lab this far apart in height are on two of its levels.
+const LEVEL_APART_M: f32 = 3.5;
+
 /// Noise channels — disjoint from `mob.rs`'s 112 and 116 and every terrain
 /// channel.
 const CH_IDLE: u32 = 114;
@@ -1321,6 +1324,9 @@ fn sense(ctx: &mut Ctx, slot: usize, def: &MobDef, mob: &mut Mob) {
         day_r.max(r)
     };
     let (fx, fz) = yaw_dir(mob.yaw);
+    let marks = &ctx.ground.haven.marks;
+    let mine = feet(mob);
+    let layer = crate::lab::layer(marks, mine.0, mine.1, mine.2);
     let mut best: Option<(i64, u16)> = None;
     for (i, p) in ctx.players.iter().enumerate() {
         if calm || !p.active || p.sleeping || p.dead || p.safe {
@@ -1328,6 +1334,25 @@ fn sense(ctx: &mut Ctx, slot: usize, def: &MobDef, mob: &mut Mob) {
         }
         let (dqx, dqz) = (p.body.qx - mob.body.qx, p.body.qz - mob.body.qz);
         let d2 = dist2_cm(dqx, dqz);
+        // Not through rock: nobody on the island over a lab is noticed from
+        // its rooms, nor anyone in them from the island, nor from one of a
+        // lab's levels to another. The widest radius below is
+        // `base * 13 / 10`, so nobody past it costs the lookup.
+        let widest = lit_r * 13 / 10;
+        if d2 <= widest * widest {
+            let at = (
+                p.body.qx as f32 * POS_XZ_Q,
+                p.body.qy as f32 * crate::movement::POS_Y_Q,
+                p.body.qz as f32 * POS_XZ_Q,
+            );
+            if crate::lab::apart(layer, crate::lab::layer(marks, at.0, at.1, at.2))
+                || (layer != crate::lab::OPEN
+                    && crate::fmath::fabs(at.1 - mine.1) > LEVEL_APART_M
+                    && crate::lab::layer(marks, at.0, at.1, at.2) == layer)
+            {
+                continue;
+            }
+        }
         let buttons = p.frame.buttons;
         let moving = p.frame.move_z != 0 || p.frame.move_x != 0;
         let lit = ctx.lit[i];
@@ -1777,7 +1802,7 @@ fn flee(ctx: &mut Ctx, def: &MobDef, mob: &mut Mob) -> u8 {
         let yaw = away.wrapping_add((k << 8) as u16);
         let (dx, dz) = yaw_dir(yaw);
         let (px, pz) = (x + dx * FLEE_M, z + dz * FLEE_M);
-        if !ctx.nav.standable(ctx.ground, px, pz) {
+        if !ctx.nav.standable(ctx.ground, feet(mob), px, pz) {
             continue;
         }
         if plan(ctx, mob, px, pz, WALK_STOP_CM).moving() {
@@ -1941,6 +1966,15 @@ pub fn wolf_features(ctx: &Ctx, slot: usize, def: &MobDef, mob: &Mob) -> [f32; W
     x
 }
 
+/// An animal's feet, metres.
+fn feet(mob: &Mob) -> (f32, f32, f32) {
+    (
+        mob.body.qx as f32 * POS_XZ_Q,
+        mob.body.qy as f32 * crate::movement::POS_Y_Q,
+        mob.body.qz as f32 * POS_XZ_Q,
+    )
+}
+
 /// Plan a route for this animal, gait untouched.
 fn plan(ctx: &mut Ctx, mob: &mut Mob, x: f32, z: f32, stop: u16) -> Plan {
     let (bx, by, bz) = (
@@ -2014,7 +2048,7 @@ fn roam_point(ctx: &mut Ctx, slot: usize, def: &MobDef, mob: &Mob) -> Option<(f3
         if crate::town::reserves(&ctx.ground.haven.town, px, pz, 0.0) {
             continue;
         }
-        if !ctx.nav.standable(ctx.ground, px, pz) {
+        if !ctx.nav.standable(ctx.ground, feet(mob), px, pz) {
             continue;
         }
         return Some((px, pz));
@@ -2045,14 +2079,14 @@ fn look_point(slot: usize, def: &MobDef, mob: &Mob) -> (f32, f32) {
 /// the animal out into the water: `roam_point` asked `standable` and these
 /// two did not.
 fn standable_toward_home(ctx: &mut Ctx, mob: &Mob, (x, z): (f32, f32)) -> (f32, f32) {
-    if ctx.nav.standable(ctx.ground, x, z) {
+    if ctx.nav.standable(ctx.ground, feet(mob), x, z) {
         return (x, z);
     }
     let (hx, hz) = home_xz(mob);
     for k in 1..STANDABLE_STEPS {
         let f = 1.0 - k as f32 / STANDABLE_STEPS as f32;
         let (px, pz) = (hx + (x - hx) * f, hz + (z - hz) * f);
-        if ctx.nav.standable(ctx.ground, px, pz) {
+        if ctx.nav.standable(ctx.ground, feet(mob), px, pz) {
             return (px, pz);
         }
     }

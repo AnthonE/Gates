@@ -632,8 +632,8 @@ pub struct Landmark {
     pub yaw: u8,
     pub kind: LandmarkKind,
     pub live: bool,
-    /// The one landmark the lab is cut under (`lab::choose`).
-    pub lab: bool,
+    /// The lab cut under it (`lab::choose`): 1 + its prefab, 0 for none.
+    pub lab: u8,
 }
 
 impl Landmark {
@@ -644,7 +644,7 @@ impl Landmark {
         yaw: 0,
         kind: LandmarkKind::Ruin,
         live: false,
-        lab: false,
+        lab: 0,
     };
 }
 
@@ -683,7 +683,11 @@ pub fn blocks(marks: &[Landmark], x: f32, z: f32, feet: f32, r: f32, h: f32) -> 
             continue;
         }
         let (lx, lz) = to_local(m, x, z);
+        let stair = m.lab != 0 && crate::lab::over_stair(m, lx, lz);
         for part in parts(m.kind) {
+            if stair && is_floor(part) {
+                continue;
+            }
             let b = part.b;
             // A top within a step of the feet is ground, not a wall
             // (`ground` below answers it).
@@ -711,7 +715,11 @@ pub fn ground(marks: &[Landmark], x: f32, z: f32, feet: f32, r: f32) -> f32 {
             continue;
         }
         let (lx, lz) = to_local(m, x, z);
+        let stair = m.lab != 0 && crate::lab::over_stair(m, lx, lz);
         for part in parts(m.kind) {
+            if stair && is_floor(part) {
+                continue;
+            }
             let b = part.b;
             let top = m.y + b[4];
             let dx = lx - lx.clamp(b[0], b[3]);
@@ -916,7 +924,7 @@ fn try_site(
         yaw: (h >> 48) as u8,
         kind,
         live: true,
-        lab: false,
+        lab: 0,
     })
 }
 
