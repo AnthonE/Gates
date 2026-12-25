@@ -259,10 +259,10 @@ impl Show {
     pub fn seams(&self) -> f32 {
         match self.phase {
             Finale::Waiting => 1.0,
-            Finale::Feeding => 0.12,
+            Finale::Feeding => 0.02,
             Finale::Fed => 0.6 + 0.4 * self.last(),
             Finale::Went => (1.0 + 2.0 * self.flare()) * (1.0 - ease(4.0, 12.0, self.t)),
-            Finale::Failed => 0.12 * (1.0 - ease(0.0, 8.0, self.t)),
+            Finale::Failed => 0.02 * (1.0 - ease(0.0, 8.0, self.t)),
         }
     }
 

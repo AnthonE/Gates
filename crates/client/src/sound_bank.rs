@@ -215,6 +215,7 @@ static RECORDED: &[(Cue, &[Rec])] = &[
     (Cue::PlaceMetal, takes!("pd", "place_metal", 0 1 2)),
     (Cue::RecyclerStart, takes!("pd", "recycler_start", 0)),
     (Cue::RecyclerStop, takes!("pd", "recycler_stop", 0)),
+    (Cue::CrownGoes, takes!("pd", "crown_goes", 0)),
     (Cue::Swing, takes!("freesound", "swing", 0 1 2 3)),
     (Cue::Gather, takes!("kenney", "gather", 0 1 2)),
     (Cue::Eat, takes!("freesound", "eat", 0 1 2)),

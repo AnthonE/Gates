@@ -251,7 +251,7 @@ pub fn stream(
     mut materials: ResMut<Assets<StandardMaterial>>,
     draw_watched: Res<DrawWatched>,
     sea: Option<Res<super::water::Sea>>,
-    crown: Res<super::crown::Crown>,
+    crown: Option<Res<super::crown::Crown>>,
 ) {
     // Nothing is drawn until the rig has loaded. A body spawned before it
     // would get no scene and no player, and the bind below only ever runs on
@@ -303,7 +303,7 @@ pub fn stream(
         // death laid down (`structures::stream`), which falls, is butchered
         // and goes; the player's own record would be a second body on it.
         // A body the crown took goes up with it, and out of sight.
-        let taken = crown.lift(id);
+        let taken = crown.as_ref().and_then(|c| c.lift(id));
         rs.airborne |= taken.is_some();
         if rs.dead || taken == Some(f32::INFINITY) {
             if let Some(live) = store.live.remove(&id) {

@@ -24,13 +24,13 @@ const SHAFT_LEN_M: f32 = 1_400.0;
 const SHAFT_W: [f32; 2] = [6.0, 70.0];
 /// Pale gold, linear, for a fed one after dark; by day it burns brighter by
 /// [`DAY_GAIN`] to be seen against the sky.
-const SHAFT_RGB: [f32; 3] = [1.0, 0.78, 0.42];
+const SHAFT_RGB: [f32; 3] = [1.0, 0.73, 0.33];
 const DAY_GAIN: f32 = 3.0;
 /// The glow at the shaft's foot, metres across.
-const HALO_M: f32 = 13.0;
+const HALO_M: f32 = 20.0;
 /// The rings' tube, metres either side of its radius, and their glow.
 const TUBE_M: f32 = 0.18;
-const RING_GLOW: [f32; 3] = [1.6, 1.0, 0.35];
+const RING_GLOW: [f32; 3] = [0.55, 0.3, 0.07];
 /// The strips: a metre-sided box stretched along each terrace's lip.
 const STRIP_RGB: [f32; 3] = [0.5, 1.35, 4.2];
 const STRIP_H_M: f32 = 0.5;
@@ -40,11 +40,13 @@ const STRIP_D_M: f32 = 0.26;
 /// (`sim_core::monument::PARTS`).
 const TERRACE_HALF: [f32; STRIPS] = [32.0, 26.0, 20.0, 14.0];
 const STAIR_HALF: f32 = 3.2;
-/// The light over the pad: how high it hangs, its lumens at the night eye's
-/// gain (`rig::FlameGain`), and how far it reaches, which is the top flights.
-const PAD_LIGHT_Y: f32 = 10.0;
-const PAD_LUMENS: f32 = 260_000.0;
-const PAD_RANGE_M: f32 = 46.0;
+/// The light people fight by, over the pad and out over the stairs up to it:
+/// where each hangs from the middle of the pad (the ziggurat's frame), its
+/// lumens at the night eye's gain (`rig::FlameGain`), and how far it reaches.
+const LAMPS: [(Vec3, f32, f32); 2] = [
+    (Vec3::new(0.0, 10.0, 0.0), 260_000.0, 46.0),
+    (Vec3::new(0.0, 2.0, -44.0), 420_000.0, 64.0),
+];
 const PAD_LIGHT: Color = Color::srgb(1.0, 0.82, 0.55);
 /// Sparks rising off the pad while it is lit, a second, seen this near.
 const SPARKS: f32 = 26.0;
@@ -225,8 +227,9 @@ pub struct Shaft;
 #[derive(Component)]
 pub struct Foot;
 
+/// One of [`LAMPS`], and its lumens.
 #[derive(Component)]
-pub struct PadLight;
+pub struct Lamp(f32);
 
 /// What [`drive`] writes, and what it last wrote there.
 #[derive(Resource)]
@@ -332,18 +335,21 @@ pub fn spawn(
                 }
             }
         });
-    commands.spawn((
-        WorldEntity,
-        PadLight,
-        PointLight {
-            color: PAD_LIGHT,
-            intensity: 0.0,
-            range: PAD_RANGE_M,
-            shadows_enabled: false,
-            ..default()
-        },
-        Transform::from_translation(crown.pad + Vec3::Y * PAD_LIGHT_Y),
-    ));
+    let turn = ziggurat::transform(&world.haven.ziggurat).rotation;
+    for (at, lumens, range) in LAMPS {
+        commands.spawn((
+            WorldEntity,
+            Lamp(lumens),
+            PointLight {
+                color: PAD_LIGHT,
+                intensity: 0.0,
+                range,
+                shadows_enabled: false,
+                ..default()
+            },
+            Transform::from_translation(crown.pad + turn * at),
+        ));
+    }
     commands.insert_resource(CrownFx {
         shaft,
         halo,
@@ -400,7 +406,7 @@ pub fn drive(
     mut foot: Query<(&mut Transform, &mut Visibility), (With<Foot>, Without<Ring>, Without<Strip>)>,
     mut rings: Query<(&mut Ring, &mut Transform, &mut Visibility), Without<Strip>>,
     mut strips: Query<(&Strip, &mut Transform, &mut Visibility)>,
-    mut light: Query<&mut PointLight, With<PadLight>>,
+    mut lamps: Query<(&Lamp, &mut PointLight)>,
 ) {
     let (Some(mut fx), Some(mut s)) = (fx, crown.show) else {
         return;
@@ -426,7 +432,7 @@ pub fn drive(
         if let Some(beam) = beam {
             at.translation = crown.pad + Vec3::Y * beam.foot;
             at.scale = Vec3::splat(beam.wide * (1.0 + 0.006 * s.climb()));
-            tint(&mut materials, &fx.halo, SHAFT_RGB, 0.8 * beam.k * day);
+            tint(&mut materials, &fx.halo, SHAFT_RGB, 0.35 * beam.k * day);
         }
     }
     for (mut r, mut at, mut vis) in &mut rings {
@@ -467,7 +473,7 @@ pub fn drive(
         }
     }
     for (k, h) in fx.strips.iter().enumerate() {
-        tint(&mut materials, h, STRIP_RGB, s.strip(k).1);
+        tint(&mut materials, h, STRIP_RGB, s.strip(k).1 * day);
     }
     let glow = s.seams();
     if let Some(seams) = seams {
@@ -481,8 +487,8 @@ pub fn drive(
             }
         }
     }
-    if let Ok(mut l) = light.single_mut() {
-        let want = PAD_LUMENS * gain.0 * s.pad();
+    for (lamp, mut l) in &mut lamps {
+        let want = lamp.0 * gain.0 * s.pad();
         if (l.intensity - want).abs() > 0.004 * want.max(1.0) {
             l.intensity = want;
         }

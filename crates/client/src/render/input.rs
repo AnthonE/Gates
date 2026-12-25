@@ -622,7 +622,7 @@ pub fn place_eye(
     mut eye: ResMut<Eye>,
     mut look: ResMut<Look>,
     time: Res<Time>,
-    crown: Res<super::crown::Crown>,
+    crown: Option<Res<super::crown::Crown>>,
     // The false→true edge, logged once. A wait with no observable is a wait
     // nobody can tell from a hang, and this one gates the whole world.
     mut announced: Local<bool>,
@@ -678,7 +678,7 @@ pub fn place_eye(
     let height = base - (base - super::wounded::CRAWL_EYE_M) * eye.down;
     eye.height = height;
     // Whoever the crown took goes up with it.
-    let ride = crown.ride().unwrap_or(0.0);
+    let ride = crown.and_then(|c| c.ride()).unwrap_or(0.0);
     eye.pos = Vec3::new(x, y + height + ride, z);
     // **A spectator looks where the watched body looks** (wire v73): the
     // body's angles come off the interpolated wire record, not off a mouse,

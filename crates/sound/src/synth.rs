@@ -378,7 +378,6 @@ fn render_take(cue: Cue, take: u8) -> Vec<f32> {
         Cue::BedTown => market(&mut r),
         Cue::BedNight => crickets(&mut r),
         Cue::Thunder => thunder(&mut r),
-        Cue::CrownGoes => crown_goes(&mut r),
 
         // ---- the animals ------------------------------------------------
         Cue::Snort => snort(&mut r),
@@ -650,6 +649,7 @@ fn render_take(cue: Cue, take: u8) -> Vec<f32> {
         // A blow on you: the body's wet hit, by delegation. What makes it
         // yours is its row.
         Cue::FleshHitOwn => render_take(Cue::FleshHit, take),
+        Cue::CrownGoes => render_take(Cue::Thunder, take),
 
         // **The one wildcard arm in this match, and it is gated rather than
         // trusted.** A cue added to the enum and forgotten everywhere else
@@ -1904,50 +1904,6 @@ fn thunder(r: &mut Rng) -> Vec<f32> {
         }
         let roll = roll_lp2.run(roll_lp.run(x) * 3.0) * 4.0;
         out.push(crack + roll * env);
-    }
-    for (i, v) in out.iter_mut().enumerate() {
-        *v *= edges(i, n);
-    }
-    out
-}
-
-/// The crown going: a blow, then a roar that opens and climbs for eight
-/// seconds and is gone.
-///
-/// The blow is a sine dropping two octaves under a crack. The roar is noise
-/// through a low-pass that opens as it climbs, and under it a low chord whose
-/// pitch rises an octave and a half: what is making it is going up.
-fn crown_goes(r: &mut Rng) -> Vec<f32> {
-    let dur = 8.0f32;
-    let n = samples(dur);
-    let sr = SAMPLE_RATE as f32;
-    let mut crack = Lp::new(2_800.0);
-    let mut body = Lp::new(90.0);
-    let (mut a, mut b) = (0.0f32, 0.0f32);
-    let mut drop = 0.0f32;
-    let mut chord = [r.unit(), r.unit(), r.unit()];
-    let mut out = Vec::with_capacity(n);
-    for i in 0..n {
-        let time = i as f32 / sr;
-        let u = time / dur;
-        let x = r.noise();
-        let hit = crack.run(x) * (-time / 0.12).exp() * 1.1;
-        drop += (34.0 + 100.0 * (-time / 0.16).exp()) / sr;
-        let boom = (drop * std::f32::consts::TAU).sin() * (-time / 0.9).exp() * 1.3;
-        // Two one-poles in a row, opening together from 110 Hz to 1.4 kHz.
-        let open = 110.0 * (2.55 * u).exp();
-        let k = 1.0 - (-std::f32::consts::TAU * open / sr).exp();
-        a += k * (x - a);
-        b += k * (a - b);
-        let swell = (1.0 - (-time / 0.7).exp()) * (1.0 - u) * (1.0 - u * 0.5);
-        let roar = (b * 3.4 + body.run(x) * 2.2) * swell;
-        let hz = 46.0 * (1.05 * u).exp();
-        let mut hum = 0.0;
-        for (p, m) in chord.iter_mut().zip([1.0f32, 1.503, 2.007]) {
-            *p = (*p + hz * m / sr).fract();
-            hum += (*p * std::f32::consts::TAU).sin() / m;
-        }
-        out.push(hit + boom + roar + hum * 0.22 * swell);
     }
     for (i, v) in out.iter_mut().enumerate() {
         *v *= edges(i, n);
