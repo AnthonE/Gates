@@ -8777,3 +8777,48 @@ fn a_stray_about_sends_a_body_home_and_the_door_is_shut() {
     assert!(shut, "the door stands open: {}", h.explain());
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
+
+/// The same stray is the crew's guard's to meet: it goes out to it and puts
+/// the spear in.
+#[test]
+fn a_guard_goes_out_to_a_stray_at_the_door() {
+    use sim_core::mob::STRAY_SLOT0;
+    let mut opts = in_a_crew(1);
+    let role = server::agent::society::Role::Guard;
+    opts.society.as_mut().unwrap().role = role;
+    opts.temperament = role.temperament();
+    let mind = Mind::inline(Scripted::default(), MindConfig::default()).unwrap();
+    let at = common::clearing(3);
+    let mut h = Harness::with_opts(true, at, mind, opts);
+    h.with_puppet();
+    for core in [&mut h.shard, &mut h.replay] {
+        core.note_agent(1, true);
+    }
+    let door = move_in(&mut h, at);
+    let haven = h.shard.world.haven;
+    let (bx, bz) = (f32::from(door.0) * 3.0, f32::from(door.1) * 3.0);
+    let out = sim_core::movement::Body::at(SEED, &haven, bx + 1.5, bz - 9.0);
+    let spear = h.spear;
+    h.stage(move |p| {
+        p.body = out;
+        p.inv[0] = spear;
+        (p.hp, p.food, p.water) = (p.hp_max, p.food.max(400), p.water.max(200));
+    });
+    let stray = sim_core::movement::Body::at(SEED, &haven, bx + 1.5, bz - 30.0);
+    for core in [&mut h.shard, &mut h.replay] {
+        let m = &mut core.world.mobs.m[STRAY_SLOT0];
+        (m.alive, m.awake, m.homed, m.hp, m.body) = (true, true, false, 150, stray);
+    }
+    let hurt = |h: &Harness| {
+        let m = &h.shard.world.mobs.m[STRAY_SLOT0];
+        m.hp < 150 || !m.alive
+    };
+    for _ in 0..90 * TICK_HZ {
+        h.step();
+        if hurt(&h) {
+            break;
+        }
+    }
+    assert!(hurt(&h), "it let it be: {}", h.explain());
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}

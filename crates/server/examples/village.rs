@@ -10,7 +10,10 @@
 //! `--dump 1` the founder's base, `--gate 1|2` the Gate open or lit, `--solo
 //! 1` the same bodies with no crew. `--arc 144` starts on the wipe's last day,
 //! and `--crown SECS` with the finale fed and its hour that far off: each
-//! report says what has gone up to it and who is on the pad.
+//! report says what has gone up to it and who is on the pad. `--convoy MIN`
+//! opens the Gate and sends it a column that many minutes in, with a line
+//! every half minute of what became of it and who is with it; `--rival FILE`
+//! is the character of the second crew (`--bots 14`).
 #![allow(clippy::needless_range_loop)]
 use server::agent::lock::{LockCode, LockSecret};
 use server::agent::society::{Board, Kin, Role, Society, MAX_ALLIES};
@@ -42,7 +45,9 @@ fn main() -> Result<(), String> {
     let per = arg("--crew", 7.0) as usize;
     let arc = arg("--arc", 0.0) as u32;
     let variant = arg("--variant", 0.0) as u64;
-    let gate = arg("--gate", 0.0); // 1 open for deposits, 2 lit
+    let convoy = arg("--convoy", 0.0);
+    // 1 open for deposits, 2 lit
+    let gate = arg("--gate", f64::from(u8::from(convoy > 0.0)));
     let solo = arg("--solo", 0.0) > 0.0;
     let mut cfg = server::agent_demo::local_config()?;
     if arg("--devspawn", 0.0) == 0.0 {
@@ -69,12 +74,23 @@ fn main() -> Result<(), String> {
         let def = w.works_def;
         w.works.refresh(&def);
     }
+    if convoy > 0.0 {
+        let w = &mut island.core.world;
+        let due = w.tick + (convoy * 1800.0) as u64;
+        w.works_def.convoy_every = w.works_def.convoy_every.min(due);
+        let k = usize::from(w.works_def.convoy_work);
+        w.works_def.defs[k].opens_at = due - w.works_def.convoy_every;
+    }
     let crown_s = arg("--crown", 0.0);
     if crown_s > 0.0 {
         island.core.stage_finale(true, crown_s as u32);
     }
     let persona = sarg("--character").unwrap_or("ops/personas/millers.toml".into());
     let cast = server::character::Cast::load(std::path::Path::new(&persona))?;
+    let rival = match sarg("--rival") {
+        Some(file) => server::character::Cast::load(std::path::Path::new(&file))?,
+        None => cast.clone(),
+    };
     let names: Vec<_> = (0..bots)
         .map(|i| server::agent_demo::bot_name("Miller", i, bots.max(2)).unwrap())
         .collect();
@@ -88,7 +104,7 @@ fn main() -> Result<(), String> {
             ..MindArgs::default()
         };
         if !solo {
-            m.cast = Some(cast.clone());
+            m.cast = Some(if crew_no == 0 { &cast } else { &rival }.clone());
         }
         m.cast_body(names[i].as_str(), Some(&wallets[i]), true);
         let mut opts = m.opts();
@@ -202,6 +218,9 @@ fn main() -> Result<(), String> {
                 }
                 last_len[i] = None;
             }
+        }
+        if (t + 1) % 900 == 0 {
+            column(&island, t + 1);
         }
         if (t + 1) % every == 0 || t + 1 == ticks {
             println!(
@@ -462,4 +481,45 @@ fn main() -> Result<(), String> {
         w.deploys.entries().len()
     );
     Ok(())
+}
+
+/// The convoy on the road, if one is: each beast's health and how far it has
+/// to go, who of the crews is out for it and how far off, and what THE
+/// SEVERED GATE has had.
+fn column(island: &server::lockstep::Island, t: u64) {
+    use sim_core::mob::CARRIER_SLOT0;
+    let w = &island.core.world;
+    let q = sim_core::movement::POS_XZ_Q;
+    let at = |b: &sim_core::movement::Body| (b.qx as f32 * q, b.qz as f32 * q);
+    let off = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1);
+    let carriers = &w.mobs.m[CARRIER_SLOT0..CARRIER_SLOT0 + sim_core::limits::MAX_CONVOY];
+    let up: Vec<_> = carriers.iter().filter(|m| m.alive).collect();
+    if up.is_empty() {
+        return;
+    }
+    let beasts: Vec<_> = up
+        .iter()
+        .map(|m| {
+            (
+                m.hp,
+                off(at(&m.body), (w.haven.town.x, w.haven.town.z)) as u32,
+            )
+        })
+        .collect();
+    let out: Vec<_> = island
+        .seats
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| matches!(s.bot.goal(), Some(Goal::Escort | Goal::Ambush)))
+        .map(|(i, s)| {
+            let me = at(&w.players[i].body);
+            let d = up.iter().map(|m| off(me, at(&m.body)) as u32).min();
+            (i, s.bot.goal().map(|g| g.key()), d)
+        })
+        .collect();
+    println!(
+        "convoy {:.1} min: beasts (hp, m to town) {beasts:?} | out {out:?} | got {:?}",
+        t as f64 / 1800.0,
+        w.works.w[usize::from(w.works_def.convoy_work)].got,
+    );
 }

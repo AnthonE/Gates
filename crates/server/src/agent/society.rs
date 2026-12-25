@@ -709,6 +709,10 @@ mod tests {
             !intruder(&t, home, true, 100),
             "a wolf is the fight reflex's"
         );
+        t.species = Species::STRAY;
+        assert!(intruder(&t, home, false, 100), "a stray is a guard's");
+        t.pos = [WARD_M + 1.0, 0.0, 0.0];
+        assert!(!intruder(&t, home, false, 100), "outside the ward");
     }
 
     #[test]
