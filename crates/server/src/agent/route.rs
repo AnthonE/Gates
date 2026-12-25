@@ -1007,7 +1007,7 @@ fn deck_under(core: &mut ClientCore, goal: [f32; 2], d: f32) -> bool {
 }
 
 /// A drop past this is not stepped off, metres: from a little over it a
-/// landing costs health (`sim_core::world::FALL_SAFE_MPS`).
+/// landing costs health.
 pub const BRINK_M: f32 = 4.0;
 /// Ground that falls away by more than this for a metre along, and goes on
 /// doing it, is a face a body slides down faster and faster: about the cliff
@@ -1345,8 +1345,8 @@ mod tests {
     #[test]
     fn nobody_runs_off_a_hillside() {
         use sim_core::input::{InputFrame, BTN_SPRINT};
-        // What kills outright (`world::fall`).
-        let dead = sim_core::world::FALL_SAFE_MPS + 60.0 / sim_core::world::FALL_HP_PER_MPS;
+        // A landing this fast is a third of a body's health and more, m/s.
+        let dead = 19.0;
         let seed = 20260731;
         let haven = terrain::haven(seed);
         let mut core = ClientCore::new(seed, 1, 0);

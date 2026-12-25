@@ -3949,6 +3949,13 @@ impl Builder {
             }
             // Gear this server has no recipe for never comes; nor what is
             // made from a blueprint whose learning was given up.
+            // Nor a blueprint, its bench given up.
+            let benchless = (0..OPS)
+                .any(|j| puts_down(spec(j).op, BENCH_ITEM) && self.given_up.has(j))
+                && self.stations(core).tier == 0;
+            if benchless && matches!(s.op, Op::Learn(_)) {
+                self.given_up.add(i);
+            }
             if let Op::Learn(name) | Op::Make(name, _) = s.op {
                 let none = item_named(core, name)
                     .and_then(|item| recipe_any(core, item))
@@ -5456,17 +5463,27 @@ fn belt_move(core: &ClientCore, item: u16) -> Option<(u8, u8, u16)> {
     Some((from as u8, to as u8, core.inv[from].count))
 }
 
+/// The most the ground behind the yard may lie under its floor or over it,
+/// metres: the stations go down from there, over the slab's edge.
+const BACK_DROP_M: f32 = 0.9;
+
 /// The ground behind the core takes the benches' foundations: the
-/// foundation's terrain rule on both cells, clear of the edge.
+/// foundation's terrain rule on both cells, clear of the edge; and from
+/// behind them a hand sees onto them. Two metres below the slab, a founder
+/// was refused its furnace and its bench, and never learned a thing.
 fn yard_goes(seed: u64, haven: &Haven, cx: u16, cz: u16) -> bool {
+    let floor = column_floor_y(seed, haven, cx, cz, 0);
+    let c = corner(&BasePlan::new(0, cx, cz));
     [YARD, ANNEX].iter().all(|&(dx, dz)| {
-        match (
-            cx.checked_add_signed(i16::from(dx)),
-            cz.checked_add_signed(i16::from(dz)),
-        ) {
-            (Some(x), Some(z)) => site::foundation_goes(seed, haven, x, z),
-            _ => false,
-        }
+        let [x, z] = at_corner(c, behind((dx, dz)));
+        (terrain::ground(seed, haven, x, z) - floor).abs() <= BACK_DROP_M
+            && match (
+                cx.checked_add_signed(i16::from(dx)),
+                cz.checked_add_signed(i16::from(dz)),
+            ) {
+                (Some(x), Some(z)) => site::foundation_goes(seed, haven, x, z),
+                _ => false,
+            }
     })
 }
 
@@ -5542,6 +5559,8 @@ mod tests {
                 rocks_in(SEED, &haven, cx, cz)
             })
         };
+        assert!(!yard_goes(SEED, &haven, 509, 720), "two metres down");
+        assert!(yard_goes(SEED, &haven, 696, 684));
         assert!(rocks_in(SEED, &haven, 904, 738));
         assert_ne!(pick(2712.0, 2215.0), Some((904, 738)));
         let mut found = 0;
@@ -6061,6 +6080,9 @@ mod tests {
         b.given_up.add(bench);
         b.reconcile(&core, &plan);
         assert!(b.given_up.has(furnace));
+        assert!((0..OPS)
+            .filter(|&i| matches!(spec(i).op, Op::Learn(_)))
+            .all(|i| b.given_up.has(i)));
         assert_ne!(b.milestone(), Milestone::Furnace);
     }
 
