@@ -1128,8 +1128,7 @@ pub fn draw(
         // selected slot), or the arm was not this function's (the safe
         // zone, a crawl, a sleep). `World::take_frame` sees the aim's edge
         // and a change of slot; this is everything it cannot see.
-        let held_on = p.draw_on == tick;
-        p.draw_on = tick + 1;
+        let held_on = carries_on(p, tick);
         if p.frame.buttons & BTN_AIM == 0 {
             // From the next tick: an aim that begins then is full a draw later.
             p.next_swing = p.next_swing.max(tick + 1 + u64::from(def.draw_ticks));
@@ -1233,6 +1232,17 @@ pub fn draw(
     true
 }
 
+/// Whether this tick carries on a draw or a windup `p` was already making
+/// with what is in hand, and note that the next one does. One made with
+/// another weapon never counts: a grenade brought up from an aimed spear, or
+/// a bow from a grenade, starts its own.
+fn carries_on(p: &mut Player, tick: u64) -> bool {
+    let item = held_item(p);
+    let on = p.draw_on == tick && p.draw_with == item;
+    (p.draw_on, p.draw_with) = (tick + 1, item);
+    on
+}
+
 /// **Throw the melee weapon in hand** (`combat::HurlDef`, Rust's thrown
 /// spear): the right mouse held for the row's windup, then a click, and the
 /// weapon leaves the hand as an arrow — the same flight, the same live body
@@ -1268,8 +1278,7 @@ pub fn hurl(
     if crate::movement::swimming(&p.body) || p.frame.buttons & BTN_AIM == 0 {
         return false;
     }
-    let held_on = p.draw_on == tick;
-    p.draw_on = tick + 1;
+    let held_on = carries_on(p, tick);
     if !held_on {
         p.next_swing = p.next_swing.max(tick + u64::from(def.windup_ticks));
     }
@@ -1342,8 +1351,7 @@ fn lob(
         p.trigger_spent = false;
         return true;
     }
-    let held_on = p.draw_on == tick;
-    p.draw_on = tick + 1;
+    let held_on = carries_on(p, tick);
     if !held_on {
         p.trigger_spent = false;
         p.next_swing = p.next_swing.max(tick + u64::from(def.windup_ticks));

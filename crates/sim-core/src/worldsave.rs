@@ -1312,6 +1312,7 @@ pub fn decode_into(w: &mut World, blob: &[u8]) -> Result<(), WorldSaveError> {
             shot_due: 0,
             trigger_spent: false,
             draw_on: 0,
+            draw_with: crate::gather::NO_ITEM,
             ws_cell,
             ws_mark,
             death_by,

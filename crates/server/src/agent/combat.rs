@@ -654,8 +654,9 @@ pub struct Combat {
     /// Since when a shot at a weaving player has been ready but for the
     /// moment in its weave.
     held_shot: Option<u32>,
-    /// The lit grenade by me, and since when ([`Self::dodge_grenade`]).
-    grenade: Option<(u32, u32)>,
+    /// The lit grenade by me, since when, and whether I ran from it
+    /// ([`Self::dodge_grenade`]).
+    grenade: Option<(u32, u32, bool)>,
     /// A bred brain making the fight-or-run call ([`Combat::set_tactics`]).
     tactics: Option<Box<sim_core::genome::Net>>,
     /// Its last choice: the choice, since when, and against which body.
@@ -1176,17 +1177,19 @@ impl Combat {
             self.grenade = None;
             return;
         };
-        let since = match self.grenade {
-            Some((was, since)) if was == id => since,
-            _ => tick,
+        let (since, ran) = match self.grenade {
+            Some((was, since, ran)) if was == id => (since, ran),
+            _ => (tick, false),
         };
-        self.grenade = Some((id, since));
-        // Taken up once: the run goes on by itself.
-        if tick.wrapping_sub(since) != STARTLE_TICKS
+        self.grenade = Some((id, since, ran));
+        // Taken up once: the run goes on by itself. Snapshots skip ticks.
+        if ran
+            || tick.wrapping_sub(since) < STARTLE_TICKS
             || doors::walled_between(core, [me[0], me[2]], [at[0], at[2]])
         {
             return;
         }
+        self.grenade = Some((id, since, true));
         self.run(
             Mode::Escape,
             tick.wrapping_sub(FLEE_TICKS - GRENADE_RUN_TICKS),
@@ -3566,7 +3569,7 @@ mod tests {
         };
         catalog.set(0, b"F1 Grenade", row).unwrap();
         catalog.count = 1;
-        let runs = |east_m: f32, cond: u16| {
+        let runs = |east_m: f32, cond: u16, skipped: u32| {
             let mut core = Box::new(ClientCore::new(1, 1, 0));
             core.catalog = catalog;
             let recs = [protocol::event::WireGItem {
@@ -3590,17 +3593,18 @@ mod tests {
                 let a = combat.assess(&mut core, &body, &tracks, &mut route, &kit, tick);
                 assert_eq!(a, Assess::Calm, "startled, at {tick}");
             }
-            let tick = 10 + STARTLE_TICKS;
+            let tick = 10 + STARTLE_TICKS + skipped;
             combat.assess(&mut core, &body, &tracks, &mut route, &kit, tick);
             combat.retreat().map(|(_, away)| away)
         };
-        let away = runs(2.0, 60).expect("it runs");
+        let away = runs(2.0, 60, 0).expect("it runs");
+        assert_eq!(runs(2.0, 60, 2), Some(away), "two snapshots lost");
         assert!(
             off(away, yaw_toward(-1.0, 0.0)) <= GLANCE_CONE,
             "along {away}"
         );
-        assert_eq!(runs(2.0, 0), None, "a dud");
-        assert_eq!(runs(9.0, 60), None, "too far off to hurt");
+        assert_eq!(runs(2.0, 0, 0), None, "a dud");
+        assert_eq!(runs(9.0, 60, 0), None, "too far off to hurt");
     }
 
     /// Shot at by a body it has not seen, it does what a person does:

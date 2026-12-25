@@ -2717,12 +2717,14 @@ pub fn animate(
     // the aim's first tick, a swing's interval on the throw. Mirrored every
     // frame, so the aim's first tick is seen and the click after a throw or
     // an aborted windup is refused here as the sim refuses it.
-    let windup = net.as_deref().map_or(0, |n| {
+    let windup = net.as_deref().map_or((sim_core::gather::NO_ITEM, 0), |n| {
         let c = &n.session.core;
         c.inv
             .get(n.sel as usize)
             .filter(|s| s.count > 0)
-            .map_or(0, |s| c.catalog.row(s.item as usize).hurl_ticks)
+            .map_or((sim_core::gather::NO_ITEM, 0), |s| {
+                (s.item, c.catalog.row(s.item as usize).hurl_ticks)
+            })
     });
     let primary = net
         .as_deref()

@@ -1418,6 +1418,9 @@ pub struct Player {
     /// Neither hashed nor saved, `trigger_spent`'s rule: what it changes is
     /// `next_swing`, which is both.
     pub draw_on: u64,
+    /// What that draw or windup was with: another weapon's is not carried
+    /// on (`ranged::carries_on`).
+    pub draw_with: u16,
     /// Weak-spot chase: the cell this player last landed a hit on
     /// (`NO_CELL` = none) and the mark there — its heading in the low byte,
     /// which way round it travels in `gather::WS_MARK_CCW`. Sim state.
@@ -1736,6 +1739,7 @@ impl Default for Player {
             shot_due: 0,
             trigger_spent: false,
             draw_on: 0,
+            draw_with: NO_ITEM,
             ws_cell: NO_CELL,
             ws_mark: 0,
             jobs: [CraftJob::default(); CRAFT_QUEUE],
@@ -4450,9 +4454,18 @@ impl World {
             if let Some(d) = grenade.filter(|_| h.stack.cond == 0) {
                 let owner = h.stack.data;
                 if !crate::charge::fizzles(secret, d.dud_pct, (h.qx, h.qy, h.qz), tick, owner) {
+                    // Up out of a slab it sank into, or it sees nobody.
+                    let q = |mm: i32| quant_xz(mm as f32 / 1000.0);
+                    let up = crate::reach::Target::stuck_in(
+                        &self.haven,
+                        self.card_door_bits,
+                        (q(h.qx), quant_y(h.qy as f32 / 1000.0), q(h.qz)),
+                        [0; 3],
+                    );
+                    let qy = ((up.base_y + up.mid) * 1000.0) as i32;
                     self.arrows.lit_mut().boom(crate::ranged::Boom {
                         qx: h.qx,
-                        qy: h.qy,
+                        qy: h.qy.max(qy),
                         qz: h.qz,
                         owner,
                         item: h.stack.item,
@@ -6233,6 +6246,7 @@ impl World {
                     shot_due: 0,
                     trigger_spent: false,
                     draw_on: 0,
+                    draw_with: NO_ITEM,
                     // Dry and warm: the store's record is a body that left
                     // the world, and it comes back the way a body wakes.
                     wet: 0,

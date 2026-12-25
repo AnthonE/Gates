@@ -13,7 +13,7 @@ use sim_core::build::{
 };
 use sim_core::combat::{CombatContent, HurlDef, ThrowDef, HOSTILE_TICKS};
 use sim_core::gather::{GatherContent, ItemStack};
-use sim_core::input::{InputFrame, BTN_PRIMARY};
+use sim_core::input::{InputFrame, BTN_AIM, BTN_PRIMARY};
 use sim_core::limits::{MAX_GROUND_ITEMS, TICK_HZ};
 use sim_core::movement::{quant_xz, quant_y, Body, POS_XZ_Q};
 use sim_core::world::{Command, World, DEATH_BY_CHARGE, EV_BUILD_REFUSED, EV_IMPACT, EV_SHOT};
@@ -295,6 +295,133 @@ fn a_labs_partition_stops_the_blast() {
     // `tests/lab.rs`: a wall stands between these two, none between those.
     assert_eq!(hurt((-0.6, 3.5), (0.6, 3.5)), 0, "through the partition");
     assert!(hurt((-3.5, 3.0), (-3.5, 1.8)) > 0, "across the room");
+}
+
+/// Thrown at a lab's walls it stops in their stone's hit margin and blows
+/// beside them: whoever has a clear line to it is hurt, square on or along
+/// the wall, and whoever stands behind the wall is not.
+#[test]
+fn one_thrown_at_a_labs_wall_hurts_the_near_side_only() {
+    let mut w = world(0);
+    w.combat.player_hp = 1000;
+    let m = *lab::host(&w.haven.marks, 0).expect("a lab");
+    let mut near = 0;
+    for (lx, lz) in [(-1.6, 3.5), (-3.5, 3.0)] {
+        for yaw in (0..256u16).step_by(4) {
+            let (x, z) = landmark::to_world(&m, lx, lz);
+            let body = Body {
+                qx: quant_xz(x),
+                qy: quant_y(m.y + lab::FLOOR_Y),
+                qz: quant_xz(z),
+                qvy: 0,
+                grounded: true,
+            };
+            let (bx, bz) = landmark::to_world(&m, 0.6, 3.5);
+            w.players[0].inv[0] = stack(1);
+            w.players[0].body = body;
+            w.players[1].body = Body {
+                qx: quant_xz(bx),
+                qz: quant_xz(bz),
+                ..body
+            };
+            for p in &mut w.players[..2] {
+                (p.hp, p.hp_max) = (1000, 1000);
+            }
+            for _ in 0..=WINDUP + 1 {
+                let mut cmd = hold(&w, BTN_PRIMARY, 100);
+                if let Command::Input { frame, .. } = &mut cmd {
+                    frame.yaw = yaw << 8;
+                }
+                w.tick(&[cmd]);
+            }
+            let cmd = hold(&w, 0, 100);
+            w.tick(&[cmd]);
+            while w.ground_items.is_empty() {
+                w.tick(&[]);
+            }
+            let g = w.ground_items.entries()[0];
+            let (gx, gz) = (g.qx as f32 * POS_XZ_Q, g.qz as f32 * POS_XZ_Q);
+            let (gl, _) = landmark::to_local(&m, gx, gz);
+            w.players[0].body = body;
+            blown(&mut w, 200).expect("it went off");
+            let d = ((gx - x) * (gx - x) + (gz - z) * (gz - z)).sqrt();
+            // In the thrower's own room, in reach of a blast that still bites.
+            if gl < 0.0 && d < 2.5 {
+                near += 1;
+                assert!(w.players[0].hp < 1000, "yaw {yaw}, {d} m off in plain view");
+                assert_eq!(w.players[1].hp, 1000, "yaw {yaw}, through the wall");
+            }
+        }
+    }
+    assert!(near > 12, "{near} came down near");
+}
+
+/// One whose fuse runs out as it meets a lab's floor, which a flight sinks
+/// into before it stops, still sees who stands over it.
+#[test]
+fn one_that_blows_as_it_lands_on_stone_still_hurts() {
+    let mut w = world(0);
+    let m = *lab::host(&w.haven.marks, 0).expect("a lab");
+    let (x, z) = landmark::to_world(&m, -3.5, 3.0);
+    for fuse in 1..=8 {
+        w.combat.throw[CAN as usize].fuse_ticks = fuse;
+        w.players[0].inv[0] = stack(1);
+        (w.players[0].hp, w.players[0].hp_max) = (1000, 1000);
+        w.players[0].body = Body {
+            qx: quant_xz(x),
+            qy: quant_y(m.y + lab::FLOOR_Y),
+            qz: quant_xz(z),
+            qvy: 0,
+            grounded: true,
+        };
+        while count(&w, EV_SHOT) == 0 {
+            let cmd = hold(&w, BTN_PRIMARY, DOWN + 40);
+            w.tick(&[cmd]);
+        }
+        while blasts(&w) == 0 {
+            let cmd = hold(&w, 0, DOWN);
+            w.tick(&[cmd]);
+        }
+        assert!(w.players[0].hp < 1000, "a fuse of {fuse}");
+    }
+}
+
+/// Coming off an aimed spear, in the slot beside it or changed under the
+/// hand, it takes its own windup.
+#[test]
+fn the_windup_is_not_carried_over_from_another_weapon() {
+    const SPEAR: u16 = 4;
+    for swap in [false, true] {
+        let mut w = world(0);
+        w.combat.melee[SPEAR as usize].damage = 30;
+        w.combat.hurl[SPEAR as usize] = w.combat.hurl[CAN as usize];
+        let (cx, cz) = cell(&w);
+        seat(&mut w, 1, mid(cx, cz), (40.0, 0.0));
+        w.players[0].inv[1] = ItemStack {
+            item: SPEAR,
+            ..stack(1)
+        };
+        for _ in 0..WINDUP * 2 {
+            let mut cmd = hold(&w, BTN_AIM, LEVEL);
+            if let Command::Input { frame, .. } = &mut cmd {
+                frame.sel = 1;
+            }
+            w.tick(&[cmd]);
+        }
+        if swap {
+            w.players[0].inv.swap(0, 1);
+        }
+        let start = w.tick;
+        while count(&w, EV_SHOT) == 0 {
+            assert!(w.tick < start + 60, "it never went");
+            let mut cmd = hold(&w, BTN_PRIMARY, LEVEL);
+            if let Command::Input { frame, .. } = &mut cmd {
+                frame.sel = u8::from(swap);
+            }
+            w.tick(&[cmd]);
+        }
+        assert_eq!(w.tick - 1 - start, WINDUP, "swapped under the hand: {swap}");
+    }
 }
 
 /// Nobody lifts a live one, whoever asks and however; a dud is anybody's.
