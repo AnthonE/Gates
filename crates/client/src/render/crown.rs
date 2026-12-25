@@ -31,10 +31,11 @@ const HALO_M: f32 = 20.0;
 /// The rings' tube, metres either side of its radius, and their glow.
 const TUBE_M: f32 = 0.18;
 const RING_GLOW: [f32; 3] = [0.55, 0.3, 0.07];
-/// The strips: a metre-sided box stretched along each terrace's lip.
+/// The strips: a metre-sided box stretched along each terrace's lip, deep
+/// enough to stand out over the seam the stone wears there (0.2 m).
 const STRIP_RGB: [f32; 3] = [0.5, 1.35, 4.2];
 const STRIP_H_M: f32 = 0.5;
-const STRIP_D_M: f32 = 0.26;
+const STRIP_D_M: f32 = 0.7;
 /// The terraces' half-widths, bottom first, and half the stairs' width: a
 /// strip starts either side of them and closes at the back
 /// (`sim_core::monument::PARTS`).
@@ -301,7 +302,13 @@ pub fn spawn(
         commands.spawn((
             WorldEntity,
             Ring { i, turned: 0.0 },
-            Mesh3d(meshes.add(Torus::new(r - TUBE_M, r + TUBE_M))),
+            Mesh3d(
+                meshes.add(
+                    Torus::new(r - TUBE_M, r + TUBE_M)
+                        .mesh()
+                        .major_resolution(72),
+                ),
+            ),
             MeshMaterial3d(ring.clone()),
             Transform::from_translation(crown.pad),
             NoFrustumCulling,
@@ -432,7 +439,12 @@ pub fn drive(
         if let Some(beam) = beam {
             at.translation = crown.pad + Vec3::Y * beam.foot;
             at.scale = Vec3::splat(beam.wide * (1.0 + 0.006 * s.climb()));
-            tint(&mut materials, &fx.halo, SHAFT_RGB, 0.35 * beam.k * day);
+            tint(
+                &mut materials,
+                &fx.halo,
+                SHAFT_RGB,
+                0.35 * beam.k.min(2.0) * day,
+            );
         }
     }
     for (mut r, mut at, mut vis) in &mut rings {
@@ -540,7 +552,7 @@ fn throw(fx: &mut Fx, pad: Vec3, s: &Show, dt: f32) {
         let life = 2.0 + 1.6 * soft.roll();
         let tone = 0.30 + 0.12 * soft.roll();
         let cell = atlas::PUFF + ((soft.roll() * 3.0) as u8).min(2);
-        let up = 0.2 + 0.5 * soft.roll();
+        let up = 0.6 + 0.6 * soft.roll();
         let vel = out * (9.0 + 7.0 * soft.roll()) + Vec3::Y * (0.4 + soft.roll());
         let roll = soft.roll() * core::f32::consts::TAU;
         let spin = soft.signed() * 0.8;
@@ -550,8 +562,8 @@ fn throw(fx: &mut Fx, pad: Vec3, s: &Show, dt: f32) {
             pos: (pad + out * 1.6 + Vec3::Y * up).into(),
             vel: vel.into(),
             size0: 0.5,
-            size1: 2.6,
-            c0: [tone, tone * 0.9, tone * 0.75, 0.42],
+            size1: 1.9,
+            c0: [tone, tone * 0.9, tone * 0.75, 0.26],
             c1: [tone, tone * 0.9, tone * 0.75, 0.0],
             gravity: 0.3,
             drag: 1.3,
@@ -715,6 +727,7 @@ mod tests {
             for t in &all {
                 let p = t.translation;
                 assert!((p.y - y).abs() < 1e-3);
+                assert!(t.scale.x.min(t.scale.z) * 0.5 > 0.2, "behind the seam");
                 assert!(
                     (p.x.abs().max(p.z.abs()) - h).abs() < 1e-3,
                     "off its face: {p}"
