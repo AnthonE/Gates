@@ -45,7 +45,7 @@ const SLACK_S: f32 = 45.0;
 /// Of powder or fuel, the least worth the climb: what the fuel stall sells
 /// at a time. A part or a draught is worth it by itself.
 const LOAD: u32 = 50;
-const POWDER: &str = "Gunpowder";
+pub const POWDER: &str = "Gunpowder";
 const FUEL: &str = "Low Grade Fuel";
 
 /// The finale while it is awake, open or fed: its row and the seconds left
@@ -85,10 +85,12 @@ pub fn stand_s(core: &ClientCore) -> f32 {
 }
 
 /// From `d` metres off, time to set out for the pad with `left` seconds to
-/// the hour, and still time to get there.
+/// the hour, and still time to get there. One in the green already and early
+/// is not called: it would wait in it.
 pub fn set_out(d: f32, left: f32, stand: f32) -> bool {
     let way = (d - WAIT_M).max(0.0) / RUN_MPS + CLIMB_S;
-    left <= CALL_S && left <= way + stand + SLACK_S && left > way
+    let soon = d < HOT_ZIGGURAT.0 && early(left, stand);
+    left <= CALL_S && left <= way + stand + SLACK_S && left > way && !soon
 }
 
 /// Early: it waits outside the green until its stand begins.
@@ -155,6 +157,9 @@ mod tests {
         assert!(!near(60.0), "it would be on the stairs at the hour");
         assert!(set_out(3000.0, 890.0, STAND_BARE_S), "across the island");
         assert!(!set_out(3000.0, 1200.0, STAND_BARE_S));
+        let below = |left| set_out(40.0, left, STAND_BARE_S);
+        assert!(!below(170.0), "it would wait in the green");
+        assert!(below(130.0));
         assert!(early(400.0, STAND_BARE_S) && !early(130.0, STAND_BARE_S));
     }
 

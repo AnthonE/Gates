@@ -5717,6 +5717,60 @@ fn a_survivor_goes_up_for_the_hour_and_is_there_when_it_comes() {
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
 
+/// Up there bare when the quota is met, minutes before its time: it comes
+/// down out of the green, and goes back for the hour alive.
+#[test]
+fn a_survivor_up_there_too_soon_comes_down_and_goes_back_for_the_hour() {
+    let mind = Mind::inline(Scripted::default(), MindConfig::default()).unwrap();
+    let (mut h, k, zig) = on_the_last_day(mind, 52.0, &[], true, 420);
+    let hour = h.shard.world.works_def.defs[k].fallback_at;
+    let (x, z) = sim_core::kit::to_world(&zig.placed(), 2.0, 2.0);
+    let mut at = sim_core::movement::Body::at(SEED, &h.shard.world.haven, x, z);
+    at.qy = ((zig.floor_y + 25.0) / sim_core::movement::POS_Y_Q) as i32;
+    h.stage(move |p| p.body = at);
+    assert!(on_the_crown(&h, &zig));
+    let mut away = 0.0f32;
+    while h.shard.world.tick < hour {
+        h.step();
+        let q = sim_core::movement::POS_XZ_Q;
+        let me = h.me().body;
+        away = away.max((me.qx as f32 * q - zig.x).hypot(me.qz as f32 * q - zig.z));
+    }
+    assert!(away > sim_core::blight::HOT_ZIGGURAT.0, "only {away} m off");
+    assert!(
+        h.me().hp > 0 && !h.me().dead && on_the_crown(&h, &zig),
+        "{} hp at the hour: {}",
+        h.me().hp,
+        h.explain()
+    );
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// One that raids keeps its powder until it holds its charges; with them,
+/// the rest of it goes up.
+#[test]
+fn a_raider_s_powder_goes_up_once_it_holds_its_charges() {
+    let charges = server::mind::SCRIPTED_SATCHELS as u16;
+    for (satchels, goes) in [(charges - 1, false), (charges, true)] {
+        let mind = Mind::inline(
+            Prefer(&[Goal::FeedWork, Goal::Wait], None),
+            MindConfig::default(),
+        )
+        .unwrap();
+        let give = [("item.satchel_charge", satchels), ("item.gunpowder", 500)];
+        let (mut h, k, _) = on_the_last_day(mind, 52.0, &give, false, 3_000);
+        let powder = h.shard.world.works_def.defs[k].inputs[0].item;
+        assert_eq!(units_of(h.me(), powder), 500);
+        let secs = if goes { 120 } else { 15 };
+        let fed = h.until(secs * TICK_HZ, |b| {
+            b.history.iter().any(|r| r.goal == Goal::FeedWork)
+        });
+        assert_eq!(fed, goes, "{satchels} satchels: {}", h.explain());
+        let got = h.shard.world.works.w[k].got[0];
+        assert_eq!(got, if goes { 500 } else { 0 });
+    }
+}
+
 /// Units of `item` in a player's pack and belt.
 fn units_of(p: &sim_core::world::Player, item: u16) -> u32 {
     p.inv

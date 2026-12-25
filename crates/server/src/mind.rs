@@ -1467,24 +1467,28 @@ pub struct CrownSense {
     pub name: Name,
     /// Its quota is met.
     pub fed: bool,
-    /// Seconds to its hour.
-    pub left_s: u32,
-    /// This body stands on it.
-    pub on: bool,
+    /// Its time is its own: no person's teammate, friend or host.
+    pub free: bool,
+    /// It stands on it, fed, on its turn, with no longer to the hour than
+    /// what it wears will bear.
+    pub hold: bool,
     /// Fed, and it is this body's turn to go up and time to set out.
     pub call: bool,
     /// The pack holds a climb's worth of what it takes.
     pub load: bool,
+    /// Its powder is its own charges' first.
+    pub keep_powder: bool,
 }
 
 impl CrownSense {
     pub const NONE: Self = Self {
         name: Name::EMPTY,
         fed: false,
-        left_s: 0,
-        on: false,
+        free: false,
+        hold: false,
         call: false,
         load: false,
+        keep_powder: false,
     };
 }
 
@@ -4029,14 +4033,15 @@ pub fn work_run(s: &Summary) -> Option<(Goal, &'static str)> {
 
 /// The wipe's last quarter of an hour, for an agent whose turn it is
 /// (`agent::crown`): up to the crown, and there until its hour. Half its
-/// health or more to set out; once up it stands, hurt or not.
+/// health or more to set out; once up in its time it stands, hurt or not.
+/// Up there before it, or not on its turn, it comes down like anyone.
 fn crown_run(s: &Summary) -> Option<(Goal, &'static str)> {
     let c = &s.crown;
-    if c.fed && c.on && c.left_s < crate::agent::crown::PAD_QUIET_S as u32 {
+    if c.hold {
         return Some((Goal::Wait, "scripted: holding my place up here"));
     }
     let go = Goal::Go(c.name);
-    (c.call && !c.on && pct(s.hp, s.hp_max) >= CROWN_SET_OUT_HP_PCT && s.offers(go))
+    (c.call && pct(s.hp, s.hp_max) >= CROWN_SET_OUT_HP_PCT && s.offers(go))
         .then_some((go, "scripted: going up for its hour"))
 }
 
@@ -4056,6 +4061,9 @@ fn crown_work(s: &Summary) -> Option<(Goal, &'static str)> {
         .iter()
         .find(|w| w.finale)?;
     for (name, _) in &crown.needs[..usize::from(crown.needs_len)] {
+        if s.crown.keep_powder && name.as_str() == crate::agent::crown::POWDER {
+            continue;
+        }
         if let Some(name) = s.craftable().iter().find(|n| *n == name) {
             return Some((Goal::Craft(*name), "scripted: making what it takes"));
         }
@@ -4566,7 +4574,8 @@ impl Scripted {
             }
         }
         // The island's last day: a load for the crown before any job at home.
-        if let Some(pick) = crown_work(s) {
+        // One that is a person's comes to it after their chest, below.
+        if let Some(pick) = crown_work(s).filter(|_| s.crown.free) {
             return pick;
         }
         // A base whose boxes are full gets another before anything more is
@@ -4616,6 +4625,9 @@ impl Scripted {
             {
                 return (goal, "scripted: a supply run for the team's chest");
             }
+        }
+        if let Some(pick) = crown_work(s) {
+            return pick;
         }
         // THE GATE and the works, once its own base is done or it lives in
         // the team's (before then the junk and the walk are the base's): a
@@ -6674,19 +6686,19 @@ mod tests {
         s.crown = CrownSense {
             name: name("THE BROKEN CROWN"),
             fed: true,
-            left_s: 2400,
+            free: true,
             ..CrownSense::NONE
         };
         let pick = |s: &Summary| Scripted::default().pick(s).0;
-        assert_eq!(pick(&s), Goal::Defend, "forty minutes off, not its time");
-        (s.crown.left_s, s.crown.call) = (300, true);
+        assert_eq!(pick(&s), Goal::Defend, "not its time, up there or not");
+        s.crown.call = true;
         s.offer(go);
         assert_eq!(pick(&s), go);
         let whole = s.hp;
         s.hp = s.hp_max * 45 / 100;
         assert_ne!(pick(&s), go, "too hurt for the green");
         s.hp = whole;
-        s.crown.on = true;
+        s.crown.hold = true;
         assert_eq!(pick(&s), Goal::Wait, "its place up there");
         s.hits = 1;
         s.hp = s.hp_max / 10;
@@ -6708,7 +6720,7 @@ mod tests {
         for g in [Goal::Explore, Goal::Buy(fuel), Goal::FeedWork] {
             s.offer(g);
         }
-        s.crown.name = name("THE BROKEN CROWN");
+        (s.crown.name, s.crown.free) = (name("THE BROKEN CROWN"), true);
         let mut w = WorkSense {
             name: s.crown.name,
             state: sim_core::works::WORK_OPEN,
@@ -6726,8 +6738,18 @@ mod tests {
         assert_eq!(pick(&s), Goal::Buy(fuel));
         (s.craftable[0], s.craftable_len) = (name("Gunpowder"), 1);
         assert_eq!(pick(&s), Goal::Craft(name("Gunpowder")));
+        s.crown.keep_powder = true;
+        assert_eq!(pick(&s), Goal::Buy(fuel), "none made it would not give");
         s.crown.load = true;
         assert_eq!(pick(&s), Goal::FeedWork);
+        // In a person's base, their chest comes first.
+        let mut mate = s;
+        (mate.crown.free, mate.team.lives_there) = (false, true);
+        (mate.team.home.count, mate.team.home_has_needs) = (1, true);
+        mate.offer(Goal::Deliver);
+        assert_eq!(pick(&mate), Goal::Deliver);
+        mate.team.home_has_needs = false;
+        assert_eq!(pick(&mate), Goal::FeedWork);
         // What lies in crates is looked for turn about with its own job.
         let mut t = s;
         (t.crown.load, t.craftable_len) = (false, 0);

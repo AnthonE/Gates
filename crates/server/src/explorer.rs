@@ -3583,17 +3583,22 @@ impl Survivor {
                 .iter()
                 .all(|m| m.id == core.player_id || core.is_agent(m.id));
         let keep_powder = self.memory.raids
-            && self.held(crate::mind::SATCHEL_ITEM) < crate::mind::SCRIPTED_SATCHELS;
+            && amount(core, crate::mind::SATCHEL_ITEM.as_bytes()) < crate::mind::SCRIPTED_SATCHELS;
         let load = crown::load(core, w, keep_powder);
         let fed = w.state != WORK_OPEN;
         let away = (zig.x - x).hypot(zig.z - z);
+        let stand = crown::stand_s(core);
+        let turn = fed && mine && free;
         self.memory.crown = crate::mind::CrownSense {
             name: Name::new(w.name().as_bytes()).unwrap_or(Name::EMPTY),
             fed,
-            left_s: left as u32,
-            on: sim_core::monument::on_crown(zig, x, body.qy as f32 * POS_Y_Q, z),
-            call: fed && mine && free && crown::set_out(away, left, crown::stand_s(core)),
+            free,
+            hold: turn
+                && !crown::early(left, stand)
+                && sim_core::monument::on_crown(zig, x, body.qy as f32 * POS_Y_Q, z),
+            call: turn && crown::set_out(away, left, stand),
             load: load.is_some(),
+            keep_powder,
         };
         self.memory.feeds = if !mine && left < crown::PAD_QUIET_S {
             gate::Feeds::NotCrown
