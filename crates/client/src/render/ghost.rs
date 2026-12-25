@@ -119,7 +119,7 @@ pub struct Ghost {
     /// two are never up at once but are driven by different systems, and one
     /// entity shared between them would need a mode flag that could disagree.
     deploy_entity: Option<Entity>,
-    insert_mesh: [Option<Handle<Mesh>>; 4],
+    insert_mesh: [Option<Handle<Mesh>>; 5],
     apron_mesh: Option<Handle<Mesh>>,
     apron_entity: Option<Entity>,
     deploy_mat: Option<Handle<StandardMaterial>>,
@@ -913,6 +913,7 @@ pub fn deploy_track(
         sim_core::deploy::ARCH_GARAGE_DOOR => Some(1),
         sim_core::deploy::ARCH_WINDOW_GLASS => Some(2),
         sim_core::deploy::ARCH_WINDOW_SHUTTER => Some(3),
+        sim_core::deploy::ARCH_DOUBLE_DOOR => Some(4),
         _ => None,
     };
     let mesh = if let Some(i) = insert {

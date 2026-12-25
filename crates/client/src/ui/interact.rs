@@ -36,9 +36,9 @@
 use protocol::event::{ItemCatalog, WireBag};
 use sim_core::backpack::LOOT_REACH_M;
 use sim_core::deploy::{
-    box_key, BagAnchor, DeployContent, DeployRec, ARCH_BAG, ARCH_BOX, ARCH_DOOR, ARCH_FIRE,
-    ARCH_FURNACE, ARCH_GARAGE_DOOR, ARCH_HEARTH, ARCH_RECYCLER, ARCH_RESEARCH, ARCH_WORKBENCH,
-    ARCH_WORKBENCH2, ARCH_WORKBENCH3,
+    box_key, BagAnchor, DeployContent, DeployRec, ARCH_BAG, ARCH_BOX, ARCH_DOOR, ARCH_DOUBLE_DOOR,
+    ARCH_FIRE, ARCH_FURNACE, ARCH_GARAGE_DOOR, ARCH_HEARTH, ARCH_RECYCLER, ARCH_RESEARCH,
+    ARCH_WORKBENCH, ARCH_WORKBENCH2, ARCH_WORKBENCH3,
 };
 use sim_core::footprint::Rect;
 use sim_core::movement::POS_XZ_Q;
@@ -1370,16 +1370,46 @@ fn doorway_rect(rec: &DeployRec, cols: Option<&sim_core::collide::ColIndex>) -> 
     }
 }
 
-/// Where an open hinged door's leaf stands, on the ground: swung off its
-/// hinge post into the cell, as `render::structures::deploy_transform` draws
-/// it (the leaf is the doorway's width, `BUILD_CELL_M − 2·DOOR_POST_W_M`,
-/// and half a wall thick). Aiming at the open door you just walked through
-/// is aiming at this, not at the empty doorway beside it.
-fn open_leaf_rect(rec: &DeployRec, cols: Option<&sim_core::collide::ColIndex>) -> Rect {
+/// Where an open hinged door's leaves stand, on the ground: swung off their
+/// hinge posts into the cell, as `render::structures` draws them. A door's
+/// one leaf is the doorway's width off its low post; a double door's two are
+/// half the frame's each, one off either post. Aiming at the open door you
+/// just walked through is aiming at one of these, not at the empty doorway
+/// beside it. `None` for a door with nothing standing open (a garage door is
+/// up in its header).
+fn open_leaf_rects(
+    arch: u8,
+    rec: &DeployRec,
+    cols: Option<&sim_core::collide::ColIndex>,
+) -> [Option<Rect>; 2] {
     let c = sim_core::build::BUILD_CELL_M;
-    let d = c - 2.0 * sim_core::collide::DOOR_POST_W_M;
+    let w = sim_core::deploy::insert_thickness(arch);
+    match arch {
+        ARCH_DOOR => {
+            let post = sim_core::collide::DOOR_POST_W_M;
+            [
+                Some(open_leaf_rect(rec, cols, c - 2.0 * post, post + w * 0.5)),
+                None,
+            ]
+        }
+        ARCH_DOUBLE_DOOR => {
+            let rim = sim_core::collide::FRAME_RIM_M;
+            let d = c * 0.5 - rim;
+            [rim + w * 0.5, c - rim - w * 0.5].map(|at| Some(open_leaf_rect(rec, cols, d, at)))
+        }
+        _ => [None; 2],
+    }
+}
+
+/// One open leaf `d` wide, its middle `hinge` along the edge from the low end.
+fn open_leaf_rect(
+    rec: &DeployRec,
+    cols: Option<&sim_core::collide::ColIndex>,
+    d: f32,
+    hinge: f32,
+) -> Rect {
+    let c = sim_core::build::BUILD_CELL_M;
     let w = sim_core::deploy::insert_thickness(ARCH_DOOR);
-    let hinge = c * 0.5 - d * 0.5 + w * 0.5;
     if let Some(at) =
         cols.and_then(|k| sim_core::deploy::posed_insert(k, rec.cx, rec.cz, rec.level, rec.loc))
     {
@@ -1508,7 +1538,10 @@ pub fn resolve(
         }
         let arch = defs.defs[rec.row as usize].arch;
         let verb = match arch {
-            ARCH_DOOR | ARCH_GARAGE_DOOR | sim_core::deploy::ARCH_WINDOW_SHUTTER => Verb::Door,
+            ARCH_DOOR
+            | ARCH_DOUBLE_DOOR
+            | ARCH_GARAGE_DOOR
+            | sim_core::deploy::ARCH_WINDOW_SHUTTER => Verb::Door,
             // A turret is loaded like a box: E opens its rounds.
             ARCH_BOX | sim_core::deploy::ARCH_BOX_LARGE | sim_core::deploy::ARCH_TURRET => {
                 Verb::Box
@@ -1593,13 +1626,18 @@ pub fn resolve(
                 let gap = sight_hit(s, &doorway_rect(rec, aim.cols), bottom, top);
                 // Open, the leaf is where the door is drawn: the crosshair
                 // on it closes it, as well as the crosshair in the gap.
-                let leaf = (arch == ARCH_DOOR && rec.open)
-                    .then(|| sight_hit(s, &open_leaf_rect(rec, aim.cols), bottom, top))
-                    .flatten();
-                let Some(t) = (match (gap, leaf) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (a, b) => a.or(b),
-                }) else {
+                let leaves = if rec.open {
+                    open_leaf_rects(arch, rec, aim.cols)
+                } else {
+                    [None; 2]
+                };
+                let met = leaves.iter().flatten().fold(gap, |best, leaf| {
+                    match (best, sight_hit(s, leaf, bottom, top)) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    }
+                });
+                let Some(t) = met else {
                     continue;
                 };
                 seen = Some(t);
@@ -1910,6 +1948,31 @@ mod tests {
         };
         assert_eq!(look(true).verb, Verb::Door, "the open leaf is aimed at");
         assert_eq!(look(false).verb, Verb::None, "shut, nothing is there");
+    }
+
+    /// Open double doors close on either leaf, from between the two.
+    #[test]
+    fn open_double_doors_are_picked_by_either_leaf() {
+        let (defs, have) = defs_with(&[ARCH_DOUBLE_DOOR]);
+        let span = |_: &DeployRec, _: u8| (0.0, 2.85);
+        let (x, z) = (BUILD_CELL_M * 1.5, BUILD_CELL_M + 1.0);
+        for dx in [-1.0, 1.0] {
+            for open in [false, true] {
+                let mut d = rec(1, 1, 0);
+                d.loc = sim_core::build::LOC_EDGE_ZLO;
+                d.open = open;
+                let mut aim = Aim::new(x, z, dx, 0.0);
+                aim.sight = Some(Sight {
+                    eye: [x, 1.6, z],
+                    dir: [dx, 0.0, 0.0],
+                    span: &span,
+                    reach: None,
+                    lying: None,
+                });
+                let p = resolve(aim, &[d], &defs, have, &[]);
+                assert_eq!(p.verb == Verb::Door, open, "looking {dx}, open {open}");
+            }
+        }
     }
 
     /// The `t > 0` guard: a hearth underfoot must not trump a box you are

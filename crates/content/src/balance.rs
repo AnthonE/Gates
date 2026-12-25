@@ -510,7 +510,12 @@ pub fn check(c: &Content) -> Result<Anchors, String> {
     let weakest_door = c
         .deployables
         .iter()
-        .filter(|d| d.archetype == DeployArchetype::Door)
+        .filter(|d| {
+            matches!(
+                d.archetype,
+                DeployArchetype::Door | DeployArchetype::DoubleDoor
+            )
+        })
         .min_by_key(|d| d.hp)
         .ok_or("no door in deployables.toml to price a hand raid against")?;
     anchors.door_breach_swings = weakest_door.hp.div_ceil(best.structure);

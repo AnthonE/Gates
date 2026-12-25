@@ -539,6 +539,7 @@ impl Content {
                     DeployArchetype::Workbench3 => ARCH_WORKBENCH3,
                     DeployArchetype::WindowBars => ARCH_WINDOW_BARS,
                     DeployArchetype::GarageDoor => ARCH_GARAGE_DOOR,
+                    DeployArchetype::DoubleDoor => sim_core::deploy::ARCH_DOUBLE_DOOR,
                     DeployArchetype::WindowGlass => sim_core::deploy::ARCH_WINDOW_GLASS,
                     DeployArchetype::WindowShutter => sim_core::deploy::ARCH_WINDOW_SHUTTER,
                     DeployArchetype::Barricade => sim_core::deploy::ARCH_BARRICADE,

@@ -16,6 +16,11 @@ fn haven() -> &'static terrain::Haven {
     H.get_or_init(|| terrain::haven(SEED))
 }
 
+/// A door for a wall frame, not a window's insert.
+fn frame_door(arch: u8) -> bool {
+    matches!(arch, ARCH_GARAGE_DOOR | ARCH_DOUBLE_DOOR)
+}
+
 fn fixture(arch: u8, loc: u8, level: u8) -> (Box<World>, Player) {
     let mut w = Box::new(World::new(SEED));
     w.build = BuildContent::probe_fixture();
@@ -23,7 +28,7 @@ fn fixture(arch: u8, loc: u8, level: u8) -> (Box<World>, Player) {
         def.n_costs = 0;
     }
     w.build.pieces[4] = PieceDef {
-        shape: if arch != ARCH_GARAGE_DOOR {
+        shape: if !frame_door(arch) {
             SHAPE_WINDOW
         } else {
             SHAPE_FRAME
@@ -36,7 +41,7 @@ fn fixture(arch: u8, loc: u8, level: u8) -> (Box<World>, Player) {
     w.deploy = DeployContent::probe_fixture();
     w.deploy.defs[0] = DeployDef {
         arch,
-        placement: if arch != ARCH_GARAGE_DOOR {
+        placement: if !frame_door(arch) {
             PLACE_WINDOW
         } else {
             PLACE_FRAME
@@ -205,73 +210,75 @@ fn bars_leave_shooting_gaps_and_die_separately_from_the_socket() {
 }
 
 #[test]
-fn garage_door_works_with_the_existing_lock_and_removal_paths() {
+fn a_frame_door_works_with_the_existing_lock_and_removal_paths() {
     for loc in [LOC_EDGE_XLO, LOC_EDGE_ZLO] {
         for level in [0, 2] {
-            let (mut w, mut p) = fixture(ARCH_GARAGE_DOOR, loc, level);
-            assert!(shot(w.pieces.cols(), loc, level, 1.5, 1.6).is_none());
-            let _ = put(&mut w, &mut p, 0, loc, level);
-            assert!(shot(w.pieces.cols(), loc, level, 1.5, 1.6).unwrap().1);
-            let mut ev = EventQueue::default();
-            assert!(use_door(
-                &w.deploy,
-                &mut w.pieces,
-                &mut w.deploys,
-                &mut p,
-                CX,
-                CZ,
-                level,
-                loc,
-                &mut ev
-            )
-            .is_some());
-            assert!(shot(w.pieces.cols(), loc, level, 1.5, 1.6).is_none());
-            assert!(use_door(
-                &w.deploy,
-                &mut w.pieces,
-                &mut w.deploys,
-                &mut p,
-                CX,
-                CZ,
-                level,
-                loc,
-                &mut ev
-            )
-            .is_some());
-            let ev = put(&mut w, &mut p, 1, loc, level);
-            assert!(!ev.entries().iter().any(|e| e.code == EV_DEPLOY_REFUSED));
-            assert!(w.deploys.find(CX, CZ, level, loc).unwrap().has_lock);
-            // Destroy the socket; its insert and attached lock must leave too.
-            let i = w
-                .pieces
-                .entries()
-                .iter()
-                .position(|r| r.level == level && r.loc == loc)
-                .unwrap();
-            let mut ev = EventQueue::default();
-            let mut budget = sim_core::limits::MAX_REMOVALS_PER_TICK;
-            assert!(damage_piece(
-                &w.deploy,
-                &w.build,
-                &mut w.pieces,
-                &mut w.deploys,
-                i,
-                1000,
-                &mut budget,
-                &mut ev
-            ));
-            assert!(w.deploys.find(CX, CZ, level, loc).is_none());
-            assert_eq!(w.deploys.locks().len(), 0);
-            assert!(shot(w.pieces.cols(), loc, level, 1.5, 1.6).is_none());
+            for arch in [ARCH_GARAGE_DOOR, ARCH_DOUBLE_DOOR] {
+                let (mut w, mut p) = fixture(arch, loc, level);
+                assert!(shot(w.pieces.cols(), loc, level, 1.5, 1.6).is_none());
+                let _ = put(&mut w, &mut p, 0, loc, level);
+                assert!(shot(w.pieces.cols(), loc, level, 1.5, 1.6).unwrap().1);
+                let mut ev = EventQueue::default();
+                assert!(use_door(
+                    &w.deploy,
+                    &mut w.pieces,
+                    &mut w.deploys,
+                    &mut p,
+                    CX,
+                    CZ,
+                    level,
+                    loc,
+                    &mut ev
+                )
+                .is_some());
+                assert!(shot(w.pieces.cols(), loc, level, 1.5, 1.6).is_none());
+                assert!(use_door(
+                    &w.deploy,
+                    &mut w.pieces,
+                    &mut w.deploys,
+                    &mut p,
+                    CX,
+                    CZ,
+                    level,
+                    loc,
+                    &mut ev
+                )
+                .is_some());
+                let ev = put(&mut w, &mut p, 1, loc, level);
+                assert!(!ev.entries().iter().any(|e| e.code == EV_DEPLOY_REFUSED));
+                assert!(w.deploys.find(CX, CZ, level, loc).unwrap().has_lock);
+                // Destroy the socket; its insert and attached lock must leave too.
+                let i = w
+                    .pieces
+                    .entries()
+                    .iter()
+                    .position(|r| r.level == level && r.loc == loc)
+                    .unwrap();
+                let mut ev = EventQueue::default();
+                let mut budget = sim_core::limits::MAX_REMOVALS_PER_TICK;
+                assert!(damage_piece(
+                    &w.deploy,
+                    &w.build,
+                    &mut w.pieces,
+                    &mut w.deploys,
+                    i,
+                    1000,
+                    &mut budget,
+                    &mut ev
+                ));
+                assert!(w.deploys.find(CX, CZ, level, loc).is_none());
+                assert_eq!(w.deploys.locks().len(), 0);
+                assert!(shot(w.pieces.cols(), loc, level, 1.5, 1.6).is_none());
+            }
         }
     }
 }
 
 #[test]
 fn wrong_socket_refuses_without_spending_the_item() {
-    for arch in [ARCH_WINDOW_BARS, ARCH_GARAGE_DOOR] {
+    for arch in [ARCH_WINDOW_BARS, ARCH_GARAGE_DOOR, ARCH_DOUBLE_DOOR] {
         let (mut w, mut p) = fixture(arch, LOC_EDGE_XLO, 0);
-        w.deploy.defs[0].placement = if arch != ARCH_GARAGE_DOOR {
+        w.deploy.defs[0].placement = if !frame_door(arch) {
             PLACE_FRAME
         } else {
             PLACE_WINDOW
@@ -285,7 +292,7 @@ fn wrong_socket_refuses_without_spending_the_item() {
 
 #[test]
 fn save_load_rebuilds_insert_collision_at_both_storeys() {
-    for arch in [ARCH_WINDOW_BARS, ARCH_GARAGE_DOOR] {
+    for arch in [ARCH_WINDOW_BARS, ARCH_GARAGE_DOOR, ARCH_DOUBLE_DOOR] {
         for level in [0, 2] {
             let (mut w, mut p) = fixture(arch, LOC_EDGE_ZLO, level);
             let _ = put(&mut w, &mut p, 0, LOC_EDGE_ZLO, level);
@@ -301,7 +308,7 @@ fn save_load_rebuilds_insert_collision_at_both_storeys() {
                     .1
             );
             assert_eq!(back.deploys.entries(), w.deploys.entries());
-            if arch != ARCH_GARAGE_DOOR {
+            if !frame_door(arch) {
                 assert!(shot(back.pieces.cols(), LOC_EDGE_ZLO, level, 1.35, 1.6).is_none());
             }
         }

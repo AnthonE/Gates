@@ -460,7 +460,10 @@ pub const fn bench_tier(arch: u8) -> u8 {
 /// hand the lock remembers at full rights may join the crew
 /// ([`hearth_admits`]), so a code told to a friend is how a base is shared.
 pub fn lockable(arch: u8) -> bool {
-    matches!(arch, ARCH_DOOR | ARCH_GARAGE_DOOR | ARCH_HEARTH) || is_chest(arch)
+    matches!(
+        arch,
+        ARCH_DOOR | ARCH_GARAGE_DOOR | ARCH_DOUBLE_DOOR | ARCH_HEARTH
+    ) || is_chest(arch)
 }
 
 /// The one archetype the use verb toggles. Named so `use_door` and
@@ -468,7 +471,10 @@ pub fn lockable(arch: u8) -> bool {
 /// stand at the address: a box carries a lock, but pressing E at one is
 /// the container panel's business, never a leaf toggle.
 pub fn arch_is_door(arch: u8) -> bool {
-    matches!(arch, ARCH_DOOR | ARCH_GARAGE_DOOR | ARCH_WINDOW_SHUTTER)
+    matches!(
+        arch,
+        ARCH_DOOR | ARCH_GARAGE_DOOR | ARCH_DOUBLE_DOOR | ARCH_WINDOW_SHUTTER
+    )
 }
 
 /// Placement-class codes (schema order).
@@ -519,7 +525,7 @@ pub fn insert_parts(arch: u8) -> ([InsertPart; WINDOW_BAR_COUNT + 2], usize) {
     let mut parts = [InsertPart::default(); WINDOW_BAR_COUNT + 2];
     let span = crate::build::BUILD_CELL_M;
     match arch {
-        ARCH_DOOR | ARCH_GARAGE_DOOR => {
+        ARCH_DOOR | ARCH_GARAGE_DOOR | ARCH_DOUBLE_DOOR => {
             let (rim, top) = if arch == ARCH_DOOR {
                 (DOOR_POST_W_M, DOOR_HEAD_M)
             } else {

@@ -48,9 +48,9 @@ use sim_core::collide::{
     WINDOW_SILL_M,
 };
 use sim_core::deploy::{
-    DeployRec, ARCH_BAG, ARCH_BOX, ARCH_DOOR, ARCH_FIRE, ARCH_FURNACE, ARCH_GARAGE_DOOR,
-    ARCH_HEARTH, ARCH_RECYCLER, ARCH_RESEARCH, ARCH_WINDOW_BARS, ARCH_WINDOW_GLASS,
-    ARCH_WINDOW_SHUTTER, ARCH_WORKBENCH, ARCH_WORKBENCH2, ARCH_WORKBENCH3,
+    DeployRec, ARCH_BAG, ARCH_BOX, ARCH_DOOR, ARCH_DOUBLE_DOOR, ARCH_FIRE, ARCH_FURNACE,
+    ARCH_GARAGE_DOOR, ARCH_HEARTH, ARCH_RECYCLER, ARCH_RESEARCH, ARCH_WINDOW_BARS,
+    ARCH_WINDOW_GLASS, ARCH_WINDOW_SHUTTER, ARCH_WORKBENCH, ARCH_WORKBENCH2, ARCH_WORKBENCH3,
 };
 use sim_core::movement::{POS_XZ_Q, POS_Y_Q};
 use sim_core::terrain;
@@ -762,6 +762,10 @@ pub struct Kit {
     led_mesh: Handle<Mesh>,
     led_mat: [Handle<StandardMaterial>; 2],
     shutters_open: Handle<Mesh>,
+    /// Double doors ([`double_door_mesh`]), by metal then open, and the
+    /// metal ones' material (wood is the archetype's own).
+    double_door: [[Handle<Mesh>; 2]; 2],
+    double_door_metal: Handle<StandardMaterial>,
     bag_mesh: Handle<Mesh>,
     bag_mat: Handle<StandardMaterial>,
     /// A killed animal's death bag, drawn as its carcass (v84): one model
@@ -2413,6 +2417,9 @@ pub fn posed_soft_positive_x(
 /// The insert's exact solids, centered for `deploy_transform`.
 /// Built once by both the standing pool and the translucent preview pool.
 pub fn insert_mesh(arch: u8) -> Mesh {
+    if arch == sim_core::deploy::ARCH_DOUBLE_DOOR {
+        return double_door_mesh(false, false);
+    }
     let (solids, n) = sim_core::deploy::insert_parts(arch);
     let height = deploy_size(arch as usize).y;
     let sill = if matches!(
@@ -2456,6 +2463,67 @@ pub fn open_shutters_mesh() -> Mesh {
         offset: Vec3::new(-width * 0.5, 0.0, side * (width + thickness * 0.5)),
         ..Part::default()
     }))
+}
+
+/// How much of a double door's thickness its leaves' boards are; the battens
+/// and ribs stand out to the rest of it.
+const DOUBLE_LEAF_FRAC: f32 = 0.6;
+
+/// Double doors, both leaves in one mesh, centred like [`insert_mesh`]: boards
+/// under three battens in wood, a sheet in a ribbed frame in metal, a pull on
+/// each. Open, each leaf stands against its own post's face and lies into the
+/// cell on the +x side, where an open door does.
+pub fn double_door_mesh(metal: bool, open: bool) -> Mesh {
+    let [t, h, span] = DEPLOY[sim_core::deploy::ARCH_DOUBLE_DOOR as usize].0;
+    // A hair between the leaves, so they read as two.
+    let w = span * 0.5 - 0.006;
+    let slab = t * DOUBLE_LEAF_FRAC;
+    // One leaf, its hinge at z = 0 and its free edge at z = w.
+    let mut leaf = vec![(Vec3::new(slab, h, w), Vec3::new(0.0, 0.0, w * 0.5))];
+    let mut bar = |y: f32, z: f32, tall: f32, wide: f32| {
+        // The uprights stand a hair proud of the rails they cross, or their
+        // faces would fight over the pixels.
+        let deep = if tall > wide { t } else { t - 0.008 };
+        leaf.push((Vec3::new(deep, tall, wide), Vec3::new(0.0, y, z)));
+    };
+    if metal {
+        for y in [-h * 0.5 + 0.05, 0.0, h * 0.5 - 0.05] {
+            bar(y, w * 0.5, 0.1, w);
+        }
+        for z in [0.05, w - 0.05] {
+            bar(0.0, z, h, 0.1);
+        }
+        for y in [-h * 0.25, h * 0.25] {
+            bar(y, w * 0.5, 0.05, w - 0.2);
+        }
+    } else {
+        for y in [-h * 0.36, h * 0.07, h * 0.4] {
+            bar(y, w * 0.5, 0.16, w - 0.08);
+        }
+    }
+    leaf.push((
+        Vec3::new(t + 0.06, 0.2, 0.035),
+        Vec3::new(0.0, DOOR_LOCK_Y_M - h * 0.5 - 0.08, w - 0.16),
+    ));
+    let mut parts = Vec::with_capacity(2 * leaf.len());
+    for side in [-1.0f32, 1.0] {
+        for &(size, at) in &leaf {
+            let (size, offset) = if open {
+                (
+                    Vec3::new(size.z, size.y, size.x),
+                    Vec3::new(at.z, at.y, side * (span - t) * 0.5),
+                )
+            } else {
+                (size, Vec3::new(at.x, at.y, side * (span * 0.5 - at.z)))
+            };
+            parts.push(Part {
+                size,
+                offset,
+                ..Part::default()
+            });
+        }
+    }
+    parts_mesh(&parts)
 }
 
 /// The generated mesh for an archetype, or `None` where the greybox cuboid is
@@ -2622,7 +2690,11 @@ pub fn build_kit(
         ),
         None if matches!(
             i as u8,
-            ARCH_WINDOW_BARS | ARCH_GARAGE_DOOR | ARCH_WINDOW_GLASS | ARCH_WINDOW_SHUTTER
+            ARCH_WINDOW_BARS
+                | ARCH_GARAGE_DOOR
+                | ARCH_WINDOW_GLASS
+                | ARCH_WINDOW_SHUTTER
+                | ARCH_DOUBLE_DOOR
         ) =>
         {
             meshes.add(insert_mesh(i as u8))
@@ -2642,6 +2714,7 @@ pub fn build_kit(
         None if matches!(i as u8, ARCH_WINDOW_BARS | ARCH_GARAGE_DOOR) => {
             tier[MAT_METAL as usize][0][0].clone()
         }
+        None if i as u8 == ARCH_DOUBLE_DOOR => tier[MAT_WOOD as usize][0][0].clone(),
         Some(path) => assets.load(
             GltfAssetLabel::Material {
                 index: 0,
@@ -2659,6 +2732,7 @@ pub fn build_kit(
             })
         }
     });
+    let double_door_metal = tier[MAT_METAL as usize][0][0].clone();
     // The piece meshes, from the shared table and nowhere else. Dedup is by
     // exact (kind, size) — the sizes that repeat are the same expressions
     // evaluated twice, so `==` is the right comparison and a near-miss
@@ -2762,6 +2836,9 @@ pub fn build_kit(
     });
     Kit {
         shutters_open: meshes.add(open_shutters_mesh()),
+        double_door: [false, true]
+            .map(|metal| [false, true].map(|open| meshes.add(double_door_mesh(metal, open)))),
+        double_door_metal,
         shape_mesh,
         edge_mesh,
         diag_mesh,
@@ -3827,7 +3904,8 @@ pub fn deploy_transform(
         };
     let quarter = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
 
-    if arch == ARCH_WINDOW_SHUTTER {
+    // Its two leaves open in the mesh (`double_door_mesh`), as shutters do.
+    if matches!(arch, ARCH_WINDOW_SHUTTER | ARCH_DOUBLE_DOOR) {
         let mut root = base_transform(seed, haven, addr, plate);
         root.translation.y = y;
         return root;
@@ -4025,8 +4103,11 @@ pub struct DeployLook {
 
 /// The material a deployable is drawn in, unskinned.
 fn deploy_base_mat(kit: &Kit, arch: u8, matter: u8) -> Handle<StandardMaterial> {
-    if arch == ARCH_DOOR && matter == sim_core::deploy::MATTER_METAL {
+    let metal = matter == sim_core::deploy::MATTER_METAL;
+    if arch == ARCH_DOOR && metal {
         kit.door_metal.clone()
+    } else if arch == ARCH_DOUBLE_DOOR && metal {
+        kit.double_door_metal.clone()
     } else {
         kit.deploy_mat[(arch as usize).min(DEPLOY.len() - 1)].clone()
     }
@@ -4141,6 +4222,9 @@ pub fn spawn_deploy(
         super::WorldEntity,
         Mesh3d(if arch == ARCH_WINDOW_SHUTTER && rec.open {
             kit.shutters_open.clone()
+        } else if arch == ARCH_DOUBLE_DOOR {
+            let metal = matter == sim_core::deploy::MATTER_METAL;
+            kit.double_door[metal as usize][rec.open as usize].clone()
         } else if let Some(m) = skin_mesh {
             m
         } else if metal_door {
@@ -4165,8 +4249,9 @@ pub fn spawn_deploy(
         });
     }
     // A bolted-on lock is drawn where a hand would find it. A garage door
-    // rolled up into its header has nowhere to show one.
-    if rec.has_lock && !(arch == ARCH_GARAGE_DOOR && rec.open) {
+    // rolled up into its header has nowhere to show one, and open double
+    // doors carry their leaves away from where theirs hangs.
+    if rec.has_lock && !(matches!(arch, ARCH_GARAGE_DOOR | ARCH_DOUBLE_DOOR) && rec.open) {
         let (mounts, n) = lock_mounts(arch, metal_door);
         for &(at, out) in &mounts[..n] {
             spawn_lock(&mut e, kit, at, out, rec.keyed, rec.locked);
@@ -4306,6 +4391,14 @@ pub fn lock_mounts(arch: u8, metal_door: bool) -> ([(Vec3, Vec3); 2], usize) {
                     (BUILD_CELL_M * 0.5 - FRAME_RIM_M) - 0.35,
                 ),
                 sim_core::deploy::insert_thickness(ARCH_GARAGE_DOOR) * 0.5,
+            )
+        }
+        // On one leaf, clear of its pull and between the battens.
+        ARCH_DOUBLE_DOOR => {
+            let size = deploy_size(ARCH_DOUBLE_DOOR as usize);
+            both(
+                Vec3::new(0.0, DOOR_LOCK_Y_M - size.y * 0.5, 0.32),
+                size.x * 0.5 * DOUBLE_LEAF_FRAC,
             )
         }
         // The chest's front under its lid; the cupboard's front, high.

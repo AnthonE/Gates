@@ -1562,10 +1562,16 @@ pub fn structural(c: &Content) -> Result<(), String> {
             return Err(format!("deployable `{}`: hp must be ≥ 1", d.id));
         }
         match (d.archetype, d.material) {
-            (DeployArchetype::Door | DeployArchetype::GarageDoor, None) => {
+            (
+                DeployArchetype::Door | DeployArchetype::GarageDoor | DeployArchetype::DoubleDoor,
+                None,
+            ) => {
                 return Err(format!("deployable `{}`: doors declare material", d.id));
             }
-            (DeployArchetype::Door | DeployArchetype::GarageDoor, Some(m)) => {
+            (
+                DeployArchetype::Door | DeployArchetype::GarageDoor | DeployArchetype::DoubleDoor,
+                Some(m),
+            ) => {
                 let wall = piece_hp(Shape::Wall, m)
                     .ok_or_else(|| format!("deployable `{}`: no {m:?} wall exists", d.id))?;
                 if d.hp >= wall {
@@ -1625,7 +1631,7 @@ pub fn structural(c: &Content) -> Result<(), String> {
             DeployArchetype::WindowBars
             | DeployArchetype::WindowGlass
             | DeployArchetype::WindowShutter => Some(Placement::Window),
-            DeployArchetype::GarageDoor => Some(Placement::WallFrame),
+            DeployArchetype::GarageDoor | DeployArchetype::DoubleDoor => Some(Placement::WallFrame),
             _ => None,
         };
         if socket.is_some_and(|p| d.placement != p)

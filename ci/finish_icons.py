@@ -212,16 +212,14 @@ PAINT = {
 
 
 # How much of the square a render's subject fills, where 0.90 is wrong. The
-# small and large box share one model, so the small one is drawn smaller.
+# small box is drawn smaller, so the two chests are told apart at a glance.
 FILL = {
     "small_box": 0.70,
 }
 # Linear gain on every render (see `from_render`).
 RENDER_GAIN = 1.4
 # Items drawn from another item's render: the same model, one file.
-RENDER_OF = {
-    "small_box": "large_box",
-}
+RENDER_OF = {}
 
 
 def srgb_to_linear(c):

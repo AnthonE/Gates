@@ -30,7 +30,8 @@ use sim_core::build::{
 };
 use sim_core::collide::ColIndex;
 use sim_core::deploy::{
-    ARCH_DOOR, ARCH_GARAGE_DOOR, REFUSE_D_AUTH_FULL, REFUSE_D_LOCKOUT, REFUSE_D_OWNER,
+    ARCH_DOOR, ARCH_DOUBLE_DOOR, ARCH_GARAGE_DOOR, REFUSE_D_AUTH_FULL, REFUSE_D_LOCKOUT,
+    REFUSE_D_OWNER,
 };
 use sim_core::input::BTN_JUMP;
 use sim_core::limits::TICK_HZ;
@@ -556,7 +557,7 @@ pub fn nearest_door(
         if u16::from(d.row) >= have
             || !matches!(
                 core.deploy_defs.defs[usize::from(d.row)].arch,
-                ARCH_DOOR | ARCH_GARAGE_DOOR
+                ARCH_DOOR | ARCH_DOUBLE_DOOR | ARCH_GARAGE_DOOR
             )
             || !sim_core::deploy::is_edge_loc(d.loc)
             || door_level(core, d) != Some(level)
@@ -675,7 +676,7 @@ pub fn doors_near(core: &ClientCore, around: [f32; 2], within: f32) -> u8 {
             u16::from(d.row) < have
                 && matches!(
                     core.deploy_defs.defs[usize::from(d.row)].arch,
-                    ARCH_DOOR | ARCH_GARAGE_DOOR
+                    ARCH_DOOR | ARCH_DOUBLE_DOOR | ARCH_GARAGE_DOOR
                 )
                 && sim_core::deploy::is_edge_loc(d.loc)
         })
