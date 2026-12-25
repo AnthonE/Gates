@@ -596,8 +596,8 @@ pub fn countdown_label(left_s: f32) -> String {
 /// What the craft detail pane says about the output's condition (`NOW.md`
 /// §0dur item 1), or `None` for an item that carries none (`cond_max == 0`:
 /// wood, stone, every stackable). A light's condition is its fuel; armour
-/// says the protection it pays; everything else wears with use. Repair is
-/// re-craft in v1, so the line says so rather than promising a bench.
+/// says the protection it pays; everything else wears with use, and whatever
+/// has a recipe is mended at a bench for a share of it (`craft::repair_cost`).
 pub fn wear_line(catalog: &ItemCatalog, item: u16) -> Option<String> {
     let idx = item as usize;
     let max = catalog.cond_max(idx);
@@ -621,8 +621,7 @@ pub fn wear_line(catalog: &ItemCatalog, item: u16) -> Option<String> {
     } else if armor > 0 {
         format!("Blocks {armor}% of a hit where it is worn. Made at full condition.")
     } else {
-        "Made at full condition; wears with use and breaks at zero. No repair: craft another."
-            .to_string()
+        "Made at full condition; wears with use. A workbench mends it.".to_string()
     })
 }
 

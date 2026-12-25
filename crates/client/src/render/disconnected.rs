@@ -58,6 +58,9 @@ use super::{audio, fx, impact, input, map, ui, viewmodel, water, world_teardown,
 /// `audio`, `water`, `map`, …) are theirs to register; only this module's
 /// own two are initialised here.
 pub fn plugin(app: &mut App) {
+    for screen in [Screen::Menu, Screen::Disconnected, Screen::Travelling] {
+        forget_world(app, screen);
+    }
     app.init_resource::<Reason>()
         .init_resource::<Chosen>()
         .add_systems(
@@ -75,15 +78,7 @@ pub fn plugin(app: &mut App) {
         )
         .add_systems(
             OnEnter(Screen::Travelling),
-            (
-                audio::teardown.after(world_teardown),
-                water::teardown.after(world_teardown),
-                super::crops::teardown.after(world_teardown),
-                map::forget,
-                viewmodel::forget,
-                impact::forget,
-                fx::forget,
-            ),
+            (map::forget, viewmodel::forget),
         )
         .add_systems(
             OnExit(Screen::Travelling),
@@ -99,19 +94,7 @@ pub fn plugin(app: &mut App) {
         )
         .add_systems(
             OnEnter(Screen::Disconnected),
-            audio::teardown.after(world_teardown),
-        )
-        .add_systems(
-            OnEnter(Screen::Disconnected),
-            water::teardown.after(world_teardown),
-        )
-        .add_systems(
-            OnEnter(Screen::Disconnected),
-            super::crops::teardown.after(world_teardown),
-        )
-        .add_systems(
-            OnEnter(Screen::Disconnected),
-            (map::forget, viewmodel::forget, impact::forget, fx::forget),
+            (map::forget, viewmodel::forget),
         )
         .add_systems(OnExit(Screen::Disconnected), ui::despawn_all::<Root>)
         .add_systems(
@@ -120,6 +103,33 @@ pub fn plugin(app: &mut App) {
                 .chain()
                 .run_if(in_state(Screen::Disconnected)),
         );
+}
+
+/// What a world leaves in resources, forgotten on the way into `screen`.
+/// **One list for every screen that ends a world.** Most of the streamers
+/// start over by themselves only when the seed moves, so one left out here
+/// takes its cells for standing when the same island comes back, which is
+/// what a restart is, and never builds them again.
+fn forget_world(app: &mut App, screen: Screen) {
+    app.add_systems(
+        OnEnter(screen),
+        (
+            // The beds stop, the voices are cut and the step odometer starts
+            // over; the music slots are left to ring out.
+            audio::teardown,
+            // The sea's caches are one island's depths.
+            water::teardown,
+            super::crops::teardown,
+            super::far_trees::teardown,
+            super::boulders::teardown,
+            super::cliffs::teardown,
+            impact::forget,
+            fx::forget,
+            super::ore::forget,
+            super::portrait::undress,
+        )
+            .after(world_teardown),
+    );
 }
 
 /// Why the player is looking at this screen, captured at the moment the

@@ -446,6 +446,8 @@ pub const REFUSE_C_TOWN: u32 = 6;
 pub const REFUSE_C_SETTLED: u32 = 7;
 /// Ground a crate cannot lie on.
 pub const REFUSE_C_GROUND: u32 = 8;
+/// The island is over before the crate would open.
+pub const REFUSE_C_LATE: u32 = 9;
 /// The highest reason above — `DEATH_BY_MAX`'s posture for this ledger.
 /// The wire field is four bits, so a forged `reason` past it fits the
 /// width (zero the encoder already refuses); the server refuses the whole
@@ -454,7 +456,7 @@ pub const REFUSE_C_GROUND: u32 = 8;
 /// because `protocol`'s domain scrape reads this block as text and its
 /// exempt list is a wire-pass edit; `tests/domain_ledger.rs` fails if the
 /// literal stops naming the ledger's top.
-pub const REFUSE_C_MAX: u32 = 8;
+pub const REFUSE_C_MAX: u32 = 9;
 
 /// The deepest a wound gets, in hp it owes: Rust's `bleeding` meter tops
 /// out at 100.

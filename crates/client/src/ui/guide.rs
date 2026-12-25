@@ -12,8 +12,8 @@
 
 use protocol::ItemCatalog;
 use sim_core::build::{
-    BuildContent, MAT_TWIG, MAT_WOOD, SHAPE_DOORWAY, SHAPE_FLOOR, SHAPE_FOUNDATION, SHAPE_ROOF,
-    SHAPE_TRI_FLOOR, SHAPE_TRI_FOUNDATION, SHAPE_TRI_ROOF, SHAPE_WALL, SHAPE_WINDOW,
+    BuildContent, MAT_TWIG, MAT_WOOD, SHAPE_DOORWAY, SHAPE_FLOOR, SHAPE_FOUNDATION, SHAPE_FRAME,
+    SHAPE_ROOF, SHAPE_TRI_FLOOR, SHAPE_TRI_FOUNDATION, SHAPE_TRI_ROOF, SHAPE_WALL, SHAPE_WINDOW,
 };
 use sim_core::craft::{CraftContent, STATION_NONE};
 use sim_core::gather::ItemStack;
@@ -136,7 +136,8 @@ impl Base {
             SHAPE_FOUNDATION => self.foundations += 1,
             SHAPE_TRI_FOUNDATION => self.tri_foundations += 1,
             SHAPE_WALL | SHAPE_WINDOW => self.walls += 1,
-            SHAPE_DOORWAY => self.doorways += 1,
+            // A wall frame takes the double doors.
+            SHAPE_DOORWAY | SHAPE_FRAME => self.doorways += 1,
             SHAPE_FLOOR | SHAPE_TRI_FLOOR | SHAPE_ROOF | SHAPE_TRI_ROOF => self.tops += 1,
             _ => {}
         }
@@ -333,7 +334,9 @@ impl Book {
             cloth,
             torch: item("torch"),
             choppers: every(&|s| s.ends_with("hatchet") || s.ends_with("_axe")),
-            doors: every(&|s| s == "wooden_door" || s == "metal_door"),
+            doors: every(&|s| {
+                s == "wooden_door" || s == "metal_door" || s.ends_with("_double_door")
+            }),
             locks: every(&|s| s == "key_lock" || s == "code_lock"),
             hatchet_stone: units(hatchet.recipe, stone),
             bag_cloth: units(bag.recipe, cloth),
@@ -953,6 +956,10 @@ mod tests {
         assert_eq!(base.graded, 2);
         base.piece(SHAPE_FOUNDATION, MAT_TWIG);
         assert_eq!(base.missing(), "a wall", "a square room takes three");
+        // Closed by a wall frame for double doors, it is as much a room.
+        base.doorways = 0;
+        base.piece(SHAPE_FRAME, MAT_TWIG);
+        assert_eq!(base.missing(), "a wall");
     }
 
     /// A step this island cannot ask for is passed over, and one it cannot

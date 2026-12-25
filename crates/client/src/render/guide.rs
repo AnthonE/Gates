@@ -234,7 +234,9 @@ fn base(core: &client_core::core::ClientCore, guide: &Guide) -> Base {
             return;
         }
         match core.deploy_defs.defs[rec.row as usize].arch {
-            sim_core::deploy::ARCH_DOOR => out.door(rec.has_lock),
+            sim_core::deploy::ARCH_DOOR
+            | sim_core::deploy::ARCH_DOUBLE_DOOR
+            | sim_core::deploy::ARCH_GARAGE_DOOR => out.door(rec.has_lock),
             sim_core::deploy::ARCH_HEARTH => out.hearths += 1,
             _ => {}
         }
@@ -319,7 +321,9 @@ fn see(net: &Net, book: &Book, guide: &Guide, night: bool) -> Seen {
     let work = core
         .arc
         .known()
-        .filter(|(_, w)| w.state == sim_core::works::WORK_OPEN)
+        // The crown is no newcomer's errand: it lights nothing, and it stands
+        // where the green burns.
+        .filter(|(_, w)| w.state == sim_core::works::WORK_OPEN && !w.def.is_finale())
         .max_by_key(|(_, w)| w.progress_pm())
         .map(|(_, w)| {
             let n = w.def.n_inputs as usize;

@@ -9,8 +9,9 @@ use sim_core::gather::{GatherContent, ItemStack};
 use sim_core::limits::INV_SLOTS;
 use sim_core::loot::{LootContent, LootEntryDef, LootTableDef, LOOT_GREEN, LOOT_SUPPLY};
 use sim_core::movement::Body;
-use sim_core::survival::{REFUSE_C_BUSY, REFUSE_C_GROUND, REFUSE_C_TOWN};
+use sim_core::survival::{REFUSE_C_BUSY, REFUSE_C_GROUND, REFUSE_C_LATE, REFUSE_C_TOWN};
 use sim_core::terrain::ISLAND_SIZE;
+use sim_core::works::{ACT_FINALE, LAST_LEAD_TICKS};
 use sim_core::world::{Command, World, EV_BAG_DROPPED, EV_CONSUME_REFUSED, EV_TRUST};
 
 const SEED: u64 = 20260731;
@@ -374,4 +375,28 @@ fn a_refused_signal_stays_in_the_hand() {
     let z = w.haven.ziggurat;
     w.players[0].body = Body::at(w.seed, &w.haven, z.x + 34.0, z.z);
     assert_eq!(set_off(&mut w), Some(REFUSE_C_GROUND));
+}
+
+/// No plane comes, called or not, with a crate the wipe would take shut.
+#[test]
+fn no_plane_sets_out_for_an_island_that_ends_first() {
+    let run = |over: Option<u64>| {
+        let mut w = holding();
+        if let Some(over) = over {
+            let d = &mut w.works_def.defs[0];
+            (d.act, d.ends, d.fallback_at) = (ACT_FINALE, true, over - LAST_LEAD_TICKS);
+            w.works_def.count = 1;
+        }
+        let plane = send(&mut w, 1);
+        let refused = set_off(&mut w);
+        (plane, refused, w.beacons.b[BEACON_SIGNAL])
+    };
+    let (plane, refused, called) = run(None);
+    assert!(plane.live() && called.live() && refused.is_none());
+    for late in [false, true] {
+        let ends = |b: &Beacon| Some(b.opens_at + u64::from(!late));
+        assert_eq!(run(ends(&plane)).0.live(), !late);
+        let (_, refused, b) = run(ends(&called));
+        assert_eq!((refused, b.live()), (late.then_some(REFUSE_C_LATE), !late));
+    }
 }

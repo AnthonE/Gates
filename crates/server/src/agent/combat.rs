@@ -1531,6 +1531,9 @@ impl Combat {
             // blow back would make this body hostile under the same guns.
             let zone = t.species == Species::Player && (in_zone(kit, me) || in_zone(kit, t.pos));
             let spared = self.spares(t);
+            // What bit or burnt me hurts from its own way too, and a bare
+            // one stood there is not it: theirs is a blow of their own.
+            let struck = struck && (!spared || swung || shot);
             let swung = swung && !spared;
             let provoked = !spared && (rushing || drawn || raiding);
             if ((!zone && (swung || shot || struck || fired || provoked)) || charging)
@@ -2683,22 +2686,32 @@ fn aim_height(t: &Track, book: &Book, d: f32) -> f32 {
 
 /// Who a blow that just landed on me from bearing `toward` came from: the
 /// nearest body that way fresh from a swing it could have reached me with,
-/// or a shot, and only a player (a wolf's bite is held against no one).
+/// or a shot, and only a player. With an animal at me from that way too it
+/// was the animal's: a bite is held against no one, least of all whoever
+/// came to help. A bare player's has to have reached me.
 pub fn striker(tracks: &Tracks, book: &Book, me: [f32; 3], toward: u16, tick: u32) -> Option<u32> {
     let recent = |at: Option<u32>| at.is_some_and(|a| tick.wrapping_sub(a) < ALARM_TICKS);
-    tracks
-        .seen()
-        .filter(|t| t.active() && (recent(t.last_swing) || recent(t.last_shot)))
-        .map(|t| (flat(me, t.pos), t))
-        .filter(|(d, t)| {
-            let bearing = yaw_toward(t.pos[0] - me[0], t.pos[2] - me[2]);
-            let (reach, _) = their_reach(t, book);
-            (recent(t.last_shot) || *d <= reach.max(1.0) + SWING_SLACK_M + 1.0)
-                && (off(bearing, toward) <= HURT_CONE || *d < 1.0)
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .filter(|(_, t)| t.species == Species::Player)
-        .map(|(_, t)| t.id)
+    let mut nearest: Option<(f32, u32)> = None;
+    for t in tracks.seen() {
+        let d = flat(me, t.pos);
+        let bearing = yaw_toward(t.pos[0] - me[0], t.pos[2] - me[2]);
+        let (reach, _) = their_reach(t, book);
+        let near = d <= reach.max(1.0) + SWING_SLACK_M + 1.0;
+        let could = recent(t.last_shot) || (recent(t.last_swing) && near);
+        if !t.active() || !could || (off(bearing, toward) > HURT_CONE && d >= 1.0) {
+            continue;
+        }
+        if t.species != Species::Player {
+            return None;
+        }
+        if t.bare && !struck_at(t, book, me, me_low(tracks), tick) {
+            continue;
+        }
+        if nearest.is_none_or(|(b, _)| d < b) {
+            nearest = Some((d, t.id));
+        }
+    }
+    nearest.map(|(_, id)| id)
 }
 
 /// Did this player's fresh swing reach a body standing at `feet`, or their
@@ -3463,6 +3476,22 @@ mod tests {
         assert_eq!(hit.attacker(&tracks, &kit, me, tick), Some(7));
         let toward = yaw_toward(0.0, 1.0);
         assert_eq!(striker(&tracks, &book, me, toward, tick), Some(7));
+        // What hurt came from their way and no blow of theirs did: a cactus,
+        // or the wolf they are helping with, between us or behind them.
+        tracks.track_mut(7).unwrap().last_swing = None;
+        assert_eq!(hit.attacker(&tracks, &kit, me, tick), None);
+        assert_eq!(striker(&tracks, &book, me, toward, tick), None);
+        tracks.track_mut(7).unwrap().last_swing = Some(tick);
+        let wolf = (0..sim_core::limits::MAX_MOBS as u32)
+            .map(|k| sim_core::limits::MOB_ID_TAG | k)
+            .find(|&id| Species::of(id) == Species::Wolf)
+            .expect("a wolf's slot");
+        for z in [0.7, 1.6] {
+            tracks.stand(wolf, [0.0, 0.0, z], true);
+            tracks.track_mut(wolf).unwrap().last_swing = Some(tick);
+            assert_eq!(striker(&tracks, &book, me, toward, tick), None, "{z} m");
+        }
+        tracks.track_mut(wolf).unwrap().last_swing = None;
         assert_eq!(
             striker(&tracks, &book, me, toward.wrapping_add(1 << 15), tick),
             None,

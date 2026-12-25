@@ -5714,6 +5714,12 @@ fn a_survivor_goes_up_for_the_hour_and_is_there_when_it_comes() {
         left > 0 && hp <= left + 30,
         "{hp} hp up there, {left} at the hour"
     );
+    // The crown has it from then on: it does not walk back down the steps.
+    for _ in 0..30 * TICK_HZ {
+        h.step();
+        assert!(on_the_crown(&h, &zig), "off it again: {}", h.explain());
+    }
+    assert!(h.me().hp > 0 && !h.me().dead);
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
 

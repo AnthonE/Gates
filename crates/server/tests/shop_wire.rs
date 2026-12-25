@@ -380,6 +380,35 @@ fn a_shop_reaches_a_far_joiner_and_goes_when_it_goes() {
         "the shop, and only the shop"
     );
 
+    // Emptied of offers it goes from the far map, and from nobody beside it.
+    // Stocked again, it is walked to the far one when they next move.
+    shop(&mut core, 0, key, ShopAct::Clear { row: 0 });
+    let seen = pump_n(&mut core, &stats, &mut clients, 6);
+    assert!(
+        held(&clients[1].1).is_empty(),
+        "a shop with nothing to sell"
+    );
+    let told: Vec<usize> = seen
+        .iter()
+        .filter(|(_, m)| matches!(m, EventMsg::DeployRemoved { .. }))
+        .map(|(s, _)| *s)
+        .collect();
+    assert_eq!(told, [1], "the machine still stands beside its owner");
+    shop(
+        &mut core,
+        0,
+        key,
+        ShopAct::Set {
+            row: 0,
+            item: CORN,
+            lot: 2,
+            price: 3,
+        },
+    );
+    core.clients[1].ev_resync();
+    pump_n(&mut core, &stats, &mut clients, 40);
+    assert_eq!(held(&clients[1].1), [(cx, cz)], "stocked again");
+
     core.push_action(
         0,
         protocol::ActionMsg::Demolish {

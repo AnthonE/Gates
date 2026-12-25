@@ -184,7 +184,7 @@ pub const DEPLOY: [&str; 32] = [
 /// `EV_CONSUME_REFUSED`. So the sentences are worded to be true of
 /// whichever verb was pressed: only code 1 may name food, only code 3 may
 /// name water, and code 2 — the one both verbs reach — names neither.
-pub const CONSUME: [&str; 9] = [
+pub const CONSUME: [&str; 10] = [
     // Code 0 = "no refusal". Unreachable through `render::feed::drain`,
     // because the refusal ring never carries it, and unreachable through
     // `hud::feedback`, which reads the landed half off `Feed::consumed`.
@@ -200,6 +200,7 @@ pub const CONSUME: [&str; 9] = [
     "not inside the town",
     "too close to a building, or to somebody else's base",
     "a crate cannot land here — find level, open ground",
+    "no plane would get here before the island ends",
 ];
 
 /// `sim_core::gather`'s `REFUSE_G_*: u32` — a gather swing the node

@@ -277,14 +277,16 @@ if not world or not save:
 now = int(time.time())
 arch = pathlib.Path(f"{world}.wipes/{now}")
 # wipe.rs `apply`: the world, its backups, a half-written temp, the trust log,
-# the teams and the standings. The store moves whole: HEAD cannot rewrite its
-# records.
+# the teams, the evicted ids and the standings. The store moves whole: HEAD
+# cannot rewrite its records.
 names = [world + s for s in ("", ".1", ".2", ".3", ".tmp", ".trust",
                              ".teams", ".teams.tmp",
+                             ".evicted", ".evicted.tmp",
                              ".standings", ".standings.json")] + [save]
 moving = [p for p in names if os.path.exists(p)]
 state = pathlib.Path(world + ".wipe")
-st = {"wipes": 0, "last": 0}
+# `arc_hours` is the shard's too: the wipe it fitted the arc's hours to.
+st = {"wipes": 0, "last": 0, "arc_hours": 0}
 if state.exists():
     for raw in state.read_text().splitlines():
         line = raw.split("#")[0].strip()
@@ -338,7 +340,8 @@ if subprocess.run([shard, "--close-wipe", str(n), close_cfg]).returncode != 0:
 arch.mkdir(parents=True)
 for p in moving:
     os.rename(p, arch / os.path.basename(p))
-# wipe.rs `write_state`'s format; `read_state` takes nothing else.
+# wipe.rs `write_state`'s format, without `arc_hours`: the new world's arc is
+# fitted on its first boot.
 tmp = pathlib.Path(f"{state}.tmp")
 tmp.write_text("# Gates wipe state, written by the shard at every wipe.\n"
                "# last = the unix second the current world began.\n"

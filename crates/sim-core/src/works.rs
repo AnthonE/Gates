@@ -98,6 +98,10 @@ pub const NEED_MAX: u32 = (1 << 24) - 1;
 
 /// How long before the wipe a finale has its hour: time to see it go.
 pub const LAST_LEAD_TICKS: u64 = 75 * TICK_HZ as u64;
+/// How long after its hour a finale that ends the island has whoever went
+/// with it ([`crate::world::Player::taken`]): until the island is over, or it
+/// is plain that it is not.
+pub const TAKEN_TICKS: u64 = LAST_LEAD_TICKS + 15 * TICK_HZ as u64;
 
 /// `Command::Arc` ops. One action carries every arc verb.
 /// Put what you carry toward work `target`'s quota: input `arg`, or every
@@ -369,6 +373,13 @@ impl WorksContent {
             .enumerate()
             .take(self.count as usize)
             .find(|(_, d)| d.is_finale())
+    }
+
+    /// The tick the island is over, as its finale has it, or never.
+    pub fn over(&self) -> u64 {
+        self.finale()
+            .filter(|(_, d)| d.ends)
+            .map_or(u64::MAX, |(_, d)| d.fallback_at + LAST_LEAD_TICKS)
     }
 
     /// The island ends at `wipe_tick`: every finale has its hour on

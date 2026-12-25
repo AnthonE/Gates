@@ -1367,6 +1367,7 @@ pub fn decode_into(w: &mut World, blob: &[u8]) -> Result<(), WorldSaveError> {
             under: 0,
             skins,
             safe: false,
+            taken: false,
             hostile: 0,
             comfort: 0,
             calm: 0,

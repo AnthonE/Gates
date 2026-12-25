@@ -1597,6 +1597,10 @@ pub struct Player {
     /// at the top of every tick from the body. Derived, so neither hashed
     /// nor saved.
     pub safe: bool,
+    /// The crown went with this body on it, and the island is in its last
+    /// minute (`works::TAKEN_TICKS`): nothing hurts it and it hurts nobody,
+    /// or IT TOOK YOU would end on a death screen. Derived with `safe`.
+    pub taken: bool,
     /// Ticks left hostile (`combat::HOSTILE_TICKS`): set by any attack on a
     /// player, and while it runs the safe zone does not protect this body.
     /// Carried through a death (Rust's rule); neither hashed nor saved — a
@@ -1779,6 +1783,7 @@ impl Default for Player {
             under: 0,
             skins: crate::skin::SkinSet::EMPTY,
             safe: false,
+            taken: false,
             hostile: 0,
             comfort: 0,
             calm: 0,
@@ -5209,6 +5214,9 @@ impl World {
     /// The survival clock's step for body `i`, and the death it ends in:
     /// `true` when it died this tick and the slot is a corpse now.
     fn clock(&mut self, i: usize) -> bool {
+        if self.players[i].taken {
+            return false;
+        }
         let cause = match survival::step(&self.survival, &mut self.players[i], &mut self.events) {
             survival::Step::Died => DEATH_BY_CLOCK,
             survival::Step::BledOut => DEATH_BY_BLEED,
@@ -5633,7 +5641,7 @@ impl World {
     /// four downing facts: the screen they were kept for never opened.
     fn wound_tick(&mut self, slot: usize) -> bool {
         let p = self.players[slot];
-        if self.tick < p.wound_until {
+        if self.tick < p.wound_until || p.taken {
             return false;
         }
         let chance = crate::wound::recover_chance_pm(
@@ -6209,6 +6217,7 @@ impl World {
                     // it after this join (`Command::SkinsOwned`).
                     skins: crate::skin::SkinSet::EMPTY,
                     safe: false,
+                    taken: false,
                     hostile: 0,
                     comfort: 0,
                     calm: 0,
@@ -7936,6 +7945,7 @@ impl World {
                             self.arc.salt,
                             &self.haven,
                             tick,
+                            self.works_def.over(),
                             &self.beacon_def,
                             &mut self.players[slot],
                             inv as usize,
@@ -8346,6 +8356,7 @@ impl World {
     /// the caller's `continue`, as for the survival clock.
     fn expose(&mut self, i: usize, tick: u64, wx: &crate::weather::Wx, night: bool) -> bool {
         if !self.survival.exposure.armed()
+            || self.players[i].taken
             || !(tick + i as u64).is_multiple_of(crate::limits::EXPOSURE_PERIOD_TICKS)
         {
             return false;
@@ -8798,8 +8809,19 @@ impl World {
         }
     }
 
+    /// Whether a finale that ends the island has gone and still has whoever
+    /// is on the crown.
+    fn crown_went(&self) -> bool {
+        self.works_def.finale().is_some_and(|(k, d)| {
+            let since = self.tick.checked_sub(d.fallback_at);
+            d.ends
+                && self.works.w[k].state == crate::works::WORK_LIT
+                && since.is_some_and(|t| t < crate::works::TAKEN_TICKS)
+        })
+    }
+
     /// The town's safe zone, once a tick before anything acts: who stands in
-    /// it, hostility running down, THE GATE's respawn point unlocking for
+    /// it, who the crown has ([`Player::taken`]), hostility running down, THE GATE's respawn point unlocking for
     /// whoever reaches the town, and a sleeper left inside past
     /// `SAFE_SLEEP_TICKS` killed — Rust's rule, "sleepers are automatically
     /// killed after 20 minutes inside a safe zone". The kill is the
@@ -8809,6 +8831,7 @@ impl World {
         let sweep = self.tick.is_multiple_of(crate::limits::TICK_HZ as u64);
         let armed = self.sentry_def.armed();
         let mut overslept = [false; MAX_PLAYERS];
+        let (zig, went) = (self.haven.ziggurat, self.crown_went());
         for (i, p) in self.players.iter_mut().enumerate() {
             if !p.active {
                 continue;
@@ -8816,6 +8839,10 @@ impl World {
             let x = p.body.qx as f32 * crate::movement::POS_XZ_Q;
             let z = p.body.qz as f32 * crate::movement::POS_XZ_Q;
             p.safe = crate::town::safe(&town, x, z);
+            p.taken = went && {
+                let feet = p.body.qy as f32 * crate::movement::POS_Y_Q;
+                crate::monument::on_crown(&zig, x, feet, z)
+            };
             // Hostility runs down on the clock, asleep or not — except a
             // sleeper's inside the zone, which waits for its owner. Else a
             // fight at the gate ended by running in and logging off before
@@ -8925,11 +8952,11 @@ impl World {
     }
 
     /// The labs' seals, once a tick, [`Self::card_door_sweep`]'s rules. One
-    /// whose time is up waits while somebody awake is past it or in its
-    /// doorway, then shuts whole, puts whatever its leaf would hold out in
-    /// the hall, and has its keeper standing behind it again. A shut one has
-    /// nobody awake past it, so only a breach ever opens it, and it forgets
-    /// damage that was not followed up.
+    /// whose time is up waits a little (`lab::SEAL_GRACE_TICKS`) while
+    /// somebody awake is past it or in its doorway, then shuts whole, puts
+    /// whoever is left there out in the hall, and has its keeper standing
+    /// behind it again. A shut one has nobody awake past it, so only a breach
+    /// ever opens it, and it forgets damage that was not followed up.
     fn seal_sweep(&mut self) {
         for k in 0..crate::limits::MAX_LABS {
             let Some(at) = crate::lab::seal_at(&self.haven.marks, k) else {
@@ -8962,8 +8989,7 @@ impl World {
                             .off_seal(k, slot)
                             .is_some_and(|d| d <= crate::collide::CAPSULE_RADIUS_M)
             });
-            if held {
-                self.seals[k].open_until = self.tick + crate::limits::TICK_HZ as u64;
+            if held && self.tick < was.open_until + crate::lab::SEAL_GRACE_TICKS {
                 continue;
             }
             self.seals[k] = crate::lab::Seal::default();
@@ -9924,6 +9950,7 @@ impl World {
             secret,
             &self.haven,
             tick,
+            self.works_def.over(),
             day_tick,
             &self.beacon_def,
             &self.loot,

@@ -1541,10 +1541,11 @@ pub fn waterlogged(cc: &CombatContent, p: &Player) -> bool {
         && (cc.held_ranged(item).is_some() || cc.held_throw(item).is_some())
 }
 
-/// Whether the safe zone protects this body: inside it and not hostile.
+/// Whether nothing hurts this body: inside the safe zone and not hostile, or
+/// gone with the crown.
 #[inline]
 pub fn protected(v: &Player) -> bool {
-    v.safe && v.hostile == 0
+    v.taken || (v.safe && v.hostile == 0)
 }
 
 /// The safe zone's rule for one player-on-player attack: nobody hurts from
@@ -1553,7 +1554,7 @@ pub fn protected(v: &Player) -> bool {
 #[inline]
 pub fn shielded(attacker: &mut Player, victim: &Player) -> bool {
     attacker.hostile = HOSTILE_TICKS;
-    attacker.safe || protected(victim)
+    attacker.safe || attacker.taken || protected(victim)
 }
 
 /// A punch that landed hurts the hand that threw it: [`CombatContent::

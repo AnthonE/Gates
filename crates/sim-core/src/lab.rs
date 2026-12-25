@@ -1103,6 +1103,10 @@ pub struct Seal {
 
 pub const SEAL_BYTES: usize = 2 + 8 + 8;
 
+/// How long past its time a seal waits for whoever is awake behind it. No
+/// longer: the crates in there refill, and a breach pays for one of them.
+pub const SEAL_GRACE_TICKS: u64 = 60 * crate::limits::TICK_HZ as u64;
+
 impl Seal {
     pub fn to_bytes(&self) -> [u8; SEAL_BYTES] {
         let mut b = [0u8; SEAL_BYTES];

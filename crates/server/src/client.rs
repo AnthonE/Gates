@@ -576,8 +576,6 @@ pub struct ClientNetState {
     /// A priced gift's payment is queued and not yet answered
     /// (`Command::Pay`): asking again meanwhile charges nothing twice.
     pub paying: bool,
-    /// The tick `/kill` works again (`core::KILL_WAIT_TICKS`).
-    pub kill_at: u64,
     /// The wet/cold readout as last sent, `(wet %, cold %, hurting)`.
     /// `None` owes the client the reading.
     pub last_expo: Option<sim_core::exposure::Readout>,
@@ -735,7 +733,6 @@ impl ClientNetState {
             skins_platform: sim_core::skin::SkinSet::EMPTY,
             skins_solana: sim_core::skin::SkinSet::EMPTY,
             paying: false,
-            kill_at: 0,
             last_expo: None,
             last_hostile: None,
             last_claim: None,

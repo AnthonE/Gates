@@ -14,9 +14,11 @@
 use crate::agent::stash::carried;
 use client_core::arc::WorkView;
 use client_core::core::ClientCore;
+use protocol::EntityState;
 use sim_core::blight::{HOT_WANDER, HOT_ZIGGURAT};
 use sim_core::limits::TICK_HZ;
-use sim_core::works::{WORK_COUNTDOWN, WORK_OPEN};
+use sim_core::movement::{POS_XZ_Q, POS_Y_Q};
+use sim_core::works::{TAKEN_TICKS, WORK_COUNTDOWN, WORK_LIT, WORK_OPEN};
 
 /// One agent online in this many climbs for the hour: a quarter, so that
 /// with some of them busy it is still under a third of those free to go.
@@ -55,6 +57,26 @@ pub fn awake(core: &ClientCore) -> Option<(usize, &WorkView, f32)> {
     let left = (w.def.fallback_at as f64 - core.server_tick_est()) / f64::from(TICK_HZ);
     let up = matches!(w.state, WORK_OPEN | WORK_COUNTDOWN) && left > 0.0;
     up.then_some((k, w, left as f32))
+}
+
+/// Whether the crown has gone with this body on it (`Player::taken`, as this
+/// client can tell): it stays where the whole island is watching it rise
+/// from. The shard says the crown is lit up to a sweep after its hour, so a
+/// fed one counts from the hour itself.
+pub fn took(core: &ClientCore, body: &EntityState) -> bool {
+    let Some((_, w)) = core.arc.known().find(|(_, w)| w.def.is_finale()) else {
+        return false;
+    };
+    let since = core.server_tick_est() - w.def.fallback_at as f64;
+    w.def.ends
+        && matches!(w.state, WORK_COUNTDOWN | WORK_LIT)
+        && (0.0..TAKEN_TICKS as f64).contains(&since)
+        && sim_core::monument::on_crown(
+            &core.haven().ziggurat,
+            body.qx as f32 * POS_XZ_Q,
+            body.qy as f32 * POS_Y_Q,
+            body.qz as f32 * POS_XZ_Q,
+        )
 }
 
 /// Whether `me` is one of the agents whose turn it is: the first quarter of

@@ -1308,16 +1308,7 @@ impl Plugin for GatesRenderPlugin {
                     .after(pause::open)
                     .run_if(in_state(Screen::InWorld)),
             )
-            .add_systems(
-                OnEnter(Screen::Menu),
-                (
-                    map::forget,
-                    viewmodel::forget,
-                    impact::forget,
-                    fx::forget,
-                    ore::forget,
-                ),
-            );
+            .add_systems(OnEnter(Screen::Menu), (map::forget, viewmodel::forget));
 
         // ---- settings ------------------------------------------------
         // The two `apply_*` systems are deliberately NOT gated on the screen
@@ -1755,7 +1746,6 @@ impl Plugin for GatesRenderPlugin {
             )
                 .chain(),
         )
-        .add_systems(OnEnter(Screen::Menu), portrait::undress)
         // **The spine override lives in `PostUpdate`, between the animation
         // and the propagation, and that window is the whole reason it is
         // cheap.** The clip has posed the skeleton and nothing has turned
@@ -1845,25 +1835,6 @@ impl Plugin for GatesRenderPlugin {
         .add_systems(
             OnEnter(Screen::Loading),
             audio::music_mode(crate::sound::music::Mode::World),
-        )
-        // Leaving a shard stops the beds, cuts the voices and resets the step
-        // odometer; the music slots are left to ring out (`audio::teardown`).
-        .add_systems(OnEnter(Screen::Menu), audio::teardown.after(world_teardown))
-        // The sea's caches are one island's depths; the next island's would
-        // be read off them until the eye happened to cross a snap cell.
-        .add_systems(OnEnter(Screen::Menu), water::teardown.after(world_teardown))
-        .add_systems(OnEnter(Screen::Menu), crops::teardown.after(world_teardown))
-        .add_systems(
-            OnEnter(Screen::Menu),
-            far_trees::teardown.after(world_teardown),
-        )
-        .add_systems(
-            OnEnter(Screen::Menu),
-            boulders::teardown.after(world_teardown),
-        )
-        .add_systems(
-            OnEnter(Screen::Menu),
-            cliffs::teardown.after(world_teardown),
         )
         // The swell runs wherever the world runs — it is a surface, not a
         // streamer, and a sea that froze while the Esc menu was up would

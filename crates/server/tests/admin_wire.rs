@@ -489,11 +489,14 @@ fn anyone_may_give_up_their_body_once_a_minute() {
         "{said:?}"
     );
 
-    // Up again inside the minute, then past it.
+    // Up again inside the minute, over a reconnect too, then past it.
     core.world.players[w1].dead = false;
     let said = press(&mut core);
     assert!(said.len() == 1 && said[0].contains(" s"), "{said:?}");
     assert!(!core.world.players[w1].dead, "the wait did not hold");
+    core.clients[1].reset(id_of(1));
+    let said = press(&mut core);
+    assert!(said.len() == 1 && said[0].contains(" s"), "{said:?}");
     core.world.tick += 60 * sim_core::limits::TICK_HZ as u64;
     assert_eq!(press(&mut core), Vec::<String>::new());
     assert!(core.world.players[w1].dead);

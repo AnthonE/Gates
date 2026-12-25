@@ -272,6 +272,8 @@ pub struct ShardCore {
     /// The tick each world slot's gun may be reported from afar again
     /// ([`GUN_REPORT_TICKS`]).
     report_from: [u64; MAX_PLAYERS],
+    /// The tick each world slot's body can `/kill` again ([`KILL_WAIT_TICKS`]).
+    kill_at: [u64; MAX_PLAYERS],
     /// Joins/leaves queued between ticks (accept/cleanup driven). Overflow
     /// policy: refuse — the caller retries next tick.
     ///
@@ -1119,6 +1121,7 @@ impl ShardCore {
             clients: clients.into_boxed_slice(),
             pace_slack: (0, 0),
             report_from: [0; MAX_PLAYERS],
+            kill_at: [0; MAX_PLAYERS],
             queued: vec![Command::Leave { id: 0 }; MAX_COMMANDS_PER_TICK].into_boxed_slice(),
             queued_len: 0,
             cmd_buf: vec![Command::Leave { id: 0 }; MAX_COMMANDS_PER_TICK].into_boxed_slice(),
@@ -4819,6 +4822,7 @@ impl ShardCore {
             };
             self.pump_chat(stats, ops, &mut bare, &mut mirrored);
             self.route_events(stats, &mut mirrored);
+            self.close_shops(stats, &mut mirrored);
         }
         // A seat that lost a mirrored copy (its ring was full) or whose
         // target's facts the sim itself dropped re-walks the world and is
@@ -5182,13 +5186,14 @@ impl ShardCore {
         }
 
         // `/kill` is everybody's: the way out of a body that is stuck. The
-        // wait keeps it from being a teleport between beds.
+        // wait keeps it from being a teleport between beds, and it is the
+        // body's: a reconnect finds it still running.
         if let AdminCmd::Kill = cmd {
-            let wait = self.clients[from_slot].kill_at.saturating_sub(tick);
-            let alive = self
+            let body = self
                 .live_wslot(from_slot)
-                .is_some_and(|w| !self.world.players[w].dead);
-            let no = if !alive {
+                .filter(|&w| !self.world.players[w].dead);
+            let wait = body.map_or(0, |w| self.kill_at[w].saturating_sub(tick));
+            let no = if body.is_none() {
                 "you are already down for good".into()
             } else if wait > 0 {
                 format!(
@@ -5198,7 +5203,9 @@ impl ShardCore {
             } else if !self.queue(Command::Suicide { id: who }) {
                 "not now: try again".into()
             } else {
-                self.clients[from_slot].kill_at = tick + KILL_WAIT_TICKS;
+                if let Some(w) = body {
+                    self.kill_at[w] = tick + KILL_WAIT_TICKS;
+                }
                 return;
             };
             self.answer(from_slot, no, stats, send);
@@ -5753,6 +5760,7 @@ impl ShardCore {
         send: &mut impl FnMut(Lane, usize, &[u8]) -> bool,
     ) {
         self.route_events(stats, send);
+        self.close_shops(stats, send);
         for slot in 0..MAX_PLAYERS {
             if self.clients[slot].connected {
                 self.drip_client(slot, stats, send);
@@ -8561,6 +8569,46 @@ impl ShardCore {
             Err(_) => ShardStats::bump(&stats.encode_range_errors),
         }
         true
+    }
+
+    /// A shop sent to clients far from it (`shops_told`) that has nothing for
+    /// sale any more goes from their maps, as one taken down does. Whoever
+    /// owns it or stands by it holds the machine itself and keeps it.
+    fn close_shops(
+        &mut self,
+        stats: &ShardStats,
+        send: &mut impl FnMut(Lane, usize, &[u8]) -> bool,
+    ) {
+        let mut i = 0;
+        while let Some(&key) = self.shops_told.get(i) {
+            let (cx, cz, level, loc) = sim_core::deploy::box_addr(key);
+            let rec = self.world.deploys.find(cx, cz, level, loc).copied();
+            if rec.is_some_and(|r| self.for_sale(&r).is_some()) {
+                i += 1;
+                continue;
+            }
+            self.shops_told.swap_remove(i);
+            // One taken down has said so already.
+            let Some(rec) = rec else { continue };
+            let Ok(len) = encode_event_removed(false, cx, cz, level, loc, &mut self.ev_buf) else {
+                ShardStats::bump(&stats.encode_range_errors);
+                continue;
+            };
+            for slot in 0..MAX_PLAYERS {
+                let c = &self.clients[slot];
+                let near =
+                    interest::deploy_in_interest(c.piece_anchor_cm, c.id, &rec, &self.world.pieces);
+                if !c.connected || !c.piece_anchor_valid || near {
+                    continue;
+                }
+                if send(Lane::Event, slot, &self.ev_buf[..len]) {
+                    ShardStats::bump(&stats.ev_sent);
+                } else {
+                    self.clients[slot].ev_resync();
+                    ShardStats::bump(&stats.ev_resyncs);
+                }
+            }
+        }
     }
 
     /// The box key of a vending machine with something for sale, `None` for

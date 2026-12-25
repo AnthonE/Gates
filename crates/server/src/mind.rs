@@ -4340,7 +4340,9 @@ impl Scripted {
                 return (Goal::Meet, "scripted: meeting my friend at THE GATE");
             }
         }
-        if std::mem::take(&mut self.asked) {
+        // Not a village's: it takes nobody in and joins nobody, and its
+        // offers to invite are for its own crew.
+        if std::mem::take(&mut self.asked) && !s.society.set {
             if s.offers(Goal::Invite) {
                 self.reply("invite sent: press Y");
                 return (Goal::Invite, "scripted: a player asked to team up");

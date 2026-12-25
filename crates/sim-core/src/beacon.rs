@@ -43,7 +43,9 @@ use crate::movement::{self, POS_XZ_Q, POS_Y_Q};
 use crate::occupy::Occupants;
 use crate::rng::{cell_hash, salted};
 use crate::spot::{self, Spot};
-use crate::survival::{REFUSE_C_BUSY, REFUSE_C_GROUND, REFUSE_C_SETTLED, REFUSE_C_TOWN};
+use crate::survival::{
+    REFUSE_C_BUSY, REFUSE_C_GROUND, REFUSE_C_LATE, REFUSE_C_SETTLED, REFUSE_C_TOWN,
+};
 use crate::terrain::{self, Haven, BEACH_MAX_H, ISLAND_SIZE};
 use crate::works::{self, WorkDef};
 use crate::world::{EventQueue, Player, EV_ARC_DID, EV_ARC_REFUSED, EV_CONSUME_REFUSED};
@@ -430,14 +432,16 @@ fn sent(tick: u64, (qx, qy, qz): (i32, i32, i32), yaw: u8, lock: u64) -> Beacon 
 
 /// Set off the signal in `p`'s slot `inv`, at their feet: a plane sets out
 /// for there. Refused, and kept, while another called crate is about, in the
-/// town, by anything built or on ground somebody else holds, and where a
-/// crate cannot lie (`survival::REFUSE_C_*`).
+/// town, by anything built or on ground somebody else holds, where a crate
+/// cannot lie, and once it would not open before the island is `over`
+/// (`survival::REFUSE_C_*`).
 #[allow(clippy::too_many_arguments)]
 pub fn call(
     seed: u64,
     salt: u64,
     haven: &Haven,
     tick: u64,
+    over: u64,
     def: &BeaconDef,
     p: &mut Player,
     inv: usize,
@@ -466,6 +470,9 @@ pub fn call(
     };
     let yaw = cell_hash(key(seed, salt), tick as i32, p.id as i32, CH_DROP_YAW) as u8;
     match ground.map(|at| sent(tick, at, yaw, def.signal_lock)) {
+        Ok(b) if b.opens_at >= over => {
+            events.push(EV_CONSUME_REFUSED, p.id, REFUSE_C_LATE, 0);
+        }
         Ok(b) if b.sane() => {
             *slot = b;
             p.inv[inv].count -= 1;
@@ -539,7 +546,8 @@ fn landing(
 
 /// One tick of the slots: send a plane on its minute, open what is due, and
 /// clear what is spent. `secret` is `World::secret_seed`, which the loot is
-/// rolled on, and `day` the day clock's tick.
+/// rolled on, `day` the day clock's tick, and `over` the island's last: no
+/// plane sets out with a crate that would not open before it.
 #[allow(clippy::too_many_arguments)]
 pub fn step(
     seed: u64,
@@ -547,6 +555,7 @@ pub fn step(
     secret: u64,
     haven: &Haven,
     tick: u64,
+    over: u64,
     day: u64,
     def: &BeaconDef,
     loot: &LootContent,
@@ -568,7 +577,10 @@ pub fn step(
             let key = key(seed, salt);
             if let Some(at) = landing(seed, haven, def, key, n, pieces, deploys, occ) {
                 let yaw = cell_hash(key, n as i32, 0, CH_DROP_YAW) as u8;
-                *slot = sent(tick, at, yaw, def.lock);
+                let b = sent(tick, at, yaw, def.lock);
+                if b.opens_at < over {
+                    *slot = b;
+                }
             }
         }
     }

@@ -302,6 +302,25 @@ fn the_seal_waits_for_the_awake_and_puts_out_who_wakes_inside() {
     assert!(lz > -1.8, "left in the leaf at {lz:.2}");
 }
 
+/// Nor does somebody awake hold it for good, or one breach would pay for
+/// every refill of the crates behind it: a minute, then out in the hall.
+#[test]
+fn nobody_keeps_the_seal_open_by_staying() {
+    let (mut w, m) = raid();
+    for _ in 0..4 {
+        blow(&mut w, &m);
+    }
+    let last = w.seals[K].open_until + lab::SEAL_GRACE_TICKS;
+    while w.tick < last {
+        assert!(open(&w));
+        tick(&mut w, &m, AWAY, VAULT, &[]);
+    }
+    tick(&mut w, &m, AWAY, VAULT, &[]);
+    assert!(!open(&w), "it is still held");
+    let (_, lz) = local(&m, &w.players[1].body);
+    assert!(lz > -1.8, "walled in at {lz:.2}");
+}
+
 /// The warden is back at its post, whole, when the seal shuts, dead or not.
 #[test]
 fn the_warden_stands_behind_a_shut_seal() {

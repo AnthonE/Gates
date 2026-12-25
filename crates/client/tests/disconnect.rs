@@ -16,14 +16,15 @@
 
 #![cfg(all(feature = "render", feature = "native"))]
 
+use bevy::ecs::change_detection::{DetectChanges, Tick};
 use bevy::prelude::*;
 use bevy::state::app::StatesPlugin;
 use client::film::{Entry, Lane, Recording, Replay};
 use client::render::screen::{Connecting, Menu, Screen};
 use client::render::{
-    audio, bodies, clutter, crops, decal, disconnected, fx, ghost, highlight, hud, impact, input,
-    map, mobs, props, structures, terrain_mesh, verbs, viewmodel, water, world_running, Eye, Net,
-    WorldEntity, WorldId,
+    audio, bodies, boulders, cliffs, clutter, crops, decal, disconnected, far_trees, fx, ghost,
+    highlight, hud, impact, input, map, mobs, ore, props, structures, terrain_mesh, verbs,
+    viewmodel, water, world_running, Eye, Net, WorldEntity, WorldId,
 };
 use client::Session;
 
@@ -76,6 +77,10 @@ fn boot(state: Screen, entries: Vec<Entry>, with_world: bool) -> (App, Replay) {
         .init_resource::<viewmodel::DrawZoom>()
         .init_resource::<impact::Chips>()
         .init_resource::<fx::Fx>()
+        .init_resource::<ore::Debris>()
+        .init_resource::<far_trees::FarForest>()
+        .init_resource::<boulders::RockRing>()
+        .init_resource::<cliffs::CliffRing>()
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<Entered>();
     app.insert_resource(Menu::new(ADDR, None));
@@ -116,6 +121,17 @@ fn boot(state: Screen, entries: Vec<Entry>, with_world: bool) -> (App, Replay) {
         app.world_mut().spawn(WorldEntity).with_child(Hanging);
     }
     (app, replay)
+}
+
+/// When each of the far country's streamers was last written. Nothing in this
+/// app streams, so only the teardown does.
+fn stamps(app: &App) -> [Tick; 3] {
+    let w = app.world();
+    [
+        w.resource_ref::<far_trees::FarForest>().last_changed(),
+        w.resource_ref::<boulders::RockRing>().last_changed(),
+        w.resource_ref::<cliffs::CliffRing>().last_changed(),
+    ]
 }
 
 fn screen(app: &App) -> Screen {
@@ -163,6 +179,7 @@ fn a_shard_that_dies_mid_play_lands_on_the_disconnected_screen() {
         for _ in 0..3 {
             app.update();
         }
+        let before = stamps(&app);
         assert_eq!(screen(&app), from, "a live session left {from:?}");
         assert_eq!(app.world().resource::<Entered>().0, 0);
         assert!(app.world().get_non_send_resource::<Net>().is_some());
@@ -183,6 +200,15 @@ fn a_shard_that_dies_mid_play_lands_on_the_disconnected_screen() {
         assert!(
             app.world().get_non_send_resource::<Net>().is_none(),
             "{from:?}"
+        );
+        // So is what the far country's streamers think they have standing: a
+        // restart comes back on the same seed, and only this starts them over.
+        assert!(
+            stamps(&app)
+                .iter()
+                .zip(before)
+                .all(|(now, was)| *now != was),
+            "{from:?}: a streamer still holds the last world's cells"
         );
         assert!(app.world().get_resource::<WorldId>().is_none(), "{from:?}");
         assert_eq!(count_of::<WorldEntity>(&mut app), 0, "{from:?}");

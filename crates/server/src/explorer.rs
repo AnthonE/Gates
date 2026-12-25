@@ -1070,6 +1070,26 @@ struct MateCare {
     bagged: bool,
 }
 
+/// A bare player's swings at a teammate (`Survivor::mate_swung_at`). The
+/// shard tells nobody whose blow landed on whom, but a swing that met a
+/// tree, a rock or a wall leaves its mark there: one that left none within
+/// [`BLOW_LANDS_TICKS`] was at the body it reached for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct MateBlow {
+    id: u32,
+    /// The last of them, and whether it may still be marked as a chop.
+    at: u32,
+    open: bool,
+    blows: u8,
+}
+
+/// Swings at teammates watched at once; the stalest gives way.
+const MATE_BLOWS: usize = 4;
+/// Under one swing's own time, so each is settled before the next.
+const BLOW_LANDS_TICKS: u32 = TICK_HZ;
+/// How far from the one who swung it a swing leaves its mark, metres.
+const CHOP_M: f32 = 3.0;
+
 /// `a` is later than `b` on the wrapping tick clock.
 fn later(a: u32, b: u32) -> bool {
     (a.wrapping_sub(b) as i32) > 0
@@ -1450,6 +1470,7 @@ pub struct Survivor {
     follow_target: Option<u8>,
     /// What it makes of each teammate's health (`sense_hurt_mates`).
     mate_care: [MateCare; protocol::TEAM_MAX],
+    mate_blows: [MateBlow; MATE_BLOWS],
     /// The stranger a `follow:n<k>` goes after, by id (`Goal::FollowNear`).
     follow_near: Option<u32>,
     /// Strangers whose nametag its aim crossed within `NEAR_AIM_M`, and
@@ -1679,6 +1700,7 @@ impl Survivor {
             hand_target: 0,
             follow_target: None,
             mate_care: [MateCare::default(); protocol::TEAM_MAX],
+            mate_blows: [MateBlow::default(); MATE_BLOWS],
             follow_near: None,
             aimed: [(0, 0); crate::mind::NEAR_MAX],
             auth: Auth::default(),
@@ -2349,6 +2371,12 @@ impl Survivor {
             return self.crawl(core, &body, tick);
         }
         self.crawl_to = None;
+        // Gone with the crown: it stands, as a person's body is held there,
+        // and does not walk back down the steps.
+        if crate::agent::crown::took(core, &body) {
+            self.stats.phase = Phase::Waiting;
+            return Intent::IDLE;
+        }
         // Answers are taken only by a body that can act on them; one that
         // arrives while it is down waits in the ring and is judged fresh
         // or late when it is read. Mid-fight, or mid-op in a long skill, a
@@ -4441,15 +4469,7 @@ impl Survivor {
             }
             if let Some(mate) = track.filter(|t| t.visible && t.active() && !t.wounded) {
                 let mut struck: Option<u32> = None;
-                let mut by: Option<u32> = None;
-                let safe = sim_core::town::safe(&core.haven().town, mate.pos[0], mate.pos[2]);
                 for t in self.tracks.recent(tick, recall).filter(|t| t.visible) {
-                    if t.bare
-                        && !safe
-                        && combat::struck_at(t, &self.book, mate.pos, mate.crouched, tick)
-                    {
-                        by = Some(t.id);
-                    }
                     let d = (t.pos[0] - mate.pos[0]).hypot(t.pos[2] - mate.pos[2]);
                     let at = match t.species {
                         Species::Pig => None,
@@ -4461,9 +4481,6 @@ impl Survivor {
                             })),
                     };
                     struck = struck.max(at);
-                }
-                if let Some(id) = by {
-                    self.tracks.grudge(id, tick);
                 }
                 if let Some(at) = struck {
                     self.mark_hurt(m.id, at);
@@ -4483,6 +4500,72 @@ impl Survivor {
         self.senses.heal_mates = mask;
         self.senses.revive_mates = revive;
         self.senses.bag_mates = bags;
+    }
+
+    /// `swinger` swung just now: noted when they are bare and a teammate
+    /// stood where it reaches, as both stood then. In the town nothing lands.
+    fn mate_swung_at(&mut self, core: &ClientCore, swinger: u32, tick: u32) {
+        let Some(t) = self.tracks.get(swinger).filter(|t| t.visible && t.bare) else {
+            return;
+        };
+        if core.is_teammate(swinger) {
+            return;
+        }
+        let at_one = self.tracks.all().any(|m| {
+            m.visible
+                && m.active()
+                && core.is_teammate(m.id)
+                && !sim_core::town::safe(&core.haven().town, m.pos[0], m.pos[2])
+                && combat::struck_at(t, &self.book, m.pos, m.crouched, tick)
+        });
+        if !at_one {
+            return;
+        }
+        let mut row = 0;
+        for (i, b) in self.mate_blows.iter().enumerate() {
+            if b.id == swinger {
+                row = i;
+                break;
+            }
+            if later(self.mate_blows[row].at, b.at) {
+                row = i;
+            }
+        }
+        let b = &mut self.mate_blows[row];
+        let kept = b.id == swinger && tick.wrapping_sub(b.at) < GUARD_RECALL_SECS * TICK_HZ;
+        let blows = if kept { b.blows } else { 0 };
+        *b = MateBlow {
+            id: swinger,
+            at: tick,
+            open: true,
+            blows,
+        };
+    }
+
+    /// A swing left its mark at `at`: it was a chop, not a blow at a mate.
+    fn swing_was_a_chop(&mut self, at: [f32; 3]) {
+        let tracks = &self.tracks;
+        for b in self.mate_blows.iter_mut().filter(|b| b.open) {
+            let near = tracks
+                .get(b.id)
+                .is_some_and(|t| (t.pos[0] - at[0]).hypot(t.pos[2] - at[2]) <= CHOP_M);
+            b.open &= !near;
+        }
+    }
+
+    /// The second swing at a teammate that met nothing else is held against
+    /// whoever swung it ([`Tracks::grudge`]).
+    fn settle_mate_blows(&mut self, tick: u32) {
+        for b in &mut self.mate_blows {
+            if b.open && tick.wrapping_sub(b.at) >= BLOW_LANDS_TICKS {
+                b.open = false;
+                b.blows += 1;
+                if b.blows >= 2 {
+                    self.tracks.grudge(b.id, tick);
+                    *b = MateBlow::default();
+                }
+            }
+        }
     }
 
     /// Teammate `id`'s row of what it makes of them, a free one taken the
@@ -5890,8 +5973,8 @@ impl Survivor {
 
     /// The nearest stranger in sight within the team's base or near it is
     /// fought; true when there was one. A bare one ([`Combat::spares`]) is
-    /// one only fresh from a swing at the base itself: called home by its
-    /// blows, that is who struck them.
+    /// let be: whoever is at work on the base stops being one as it is
+    /// struck ([`Self::grudge_raiders`]).
     fn guard_shared(&mut self, core: &ClientCore, home: [f32; 2], tick: u32) -> bool {
         let mut stranger: Option<(f32, u32)> = None;
         for t in self.tracks.seen() {
@@ -5905,12 +5988,7 @@ impl Survivor {
                 continue;
             }
             let d = (t.pos[0] - home[0]).hypot(t.pos[2] - home[1]);
-            let raider = d <= supply::HOME_M
-                && [t.last_swing, t.last_shot]
-                    .into_iter()
-                    .flatten()
-                    .any(|at| tick.wrapping_sub(at) < combat::ALARM_TICKS);
-            if self.combat.spares(t) && !raider {
+            if self.combat.spares(t) {
                 continue;
             }
             if d <= supply::HOME_M + GUARD_M && stranger.is_none_or(|s| d < s.0) {
@@ -8735,6 +8813,7 @@ impl Survivor {
         }
         self.give_to = give_to.map(|(.., id)| id);
         self.senses.give_to = self.give_to.is_some();
+        self.settle_mate_blows(tick);
         self.sense_hurt_mates(core, &team, tick);
         self.note_aimed(body, &team, tick);
         self.sense_turn(core, body, &team, tick);
@@ -9474,6 +9553,7 @@ impl Survivor {
                 self.combat.swung(tick);
             }
             self.tracks.on_swing(swinger, tick);
+            self.mate_swung_at(core, swinger, tick);
         }
         while let Some(i) = core.pop_impact() {
             let at = [
@@ -9482,6 +9562,9 @@ impl Survivor {
                 i.qz as f32 * POS_XZ_Q,
             ];
             self.tracks.on_impact(at, tick);
+            if i.kind == sim_core::ranged::IMPACT_MELEE {
+                self.swing_was_a_chop(at);
+            }
             if i.kind == IMPACT_BLAST {
                 self.home.on_blast([at[0], at[2]], tick);
                 if self.near_shared((at[0], at[2])) {
@@ -11627,6 +11710,52 @@ mod tests {
         assert_eq!(bot.turn, Turn::Lapsed);
         bot.sense_turn(&core, &near, &team, t0 + 3 + society::STRAY_SECS * TICK_HZ);
         assert_eq!(bot.turn, Turn::Loyal);
+    }
+
+    /// A newcomer chopping the far side of a teammate's tree swings at the
+    /// teammate too, as far as eyes can tell; the mark in the bark says which
+    /// it was. Two swings that leave none are blows.
+    #[test]
+    fn a_newcomer_chopping_beside_a_teammate_is_not_striking_them() {
+        let (mut bot, _, _) = fixture();
+        let mut core = bot.core.take().unwrap();
+        let mut team = protocol::TeamView {
+            leader: 1,
+            count: 2,
+            ..protocol::TeamView::NONE
+        };
+        (team.members[0].id, team.members[1].id) = (1, 2);
+        let mut buf = [0u8; protocol::event::MAX_EVENT_MSG_BYTES];
+        let n = protocol::event::encode_event_team(&team, &mut buf).unwrap();
+        core.on_stream(&buf[..n]).unwrap();
+        assert!(core.is_teammate(2) && !core.is_teammate(3));
+        let content = content::Content::from_sources(&crate::agent::wiki::SOURCES).unwrap();
+        let catalog = crate::net::bake_all(&content).unwrap().catalog;
+        let rules = Rules::from_content(&content).unwrap();
+        bot.book.learn(&rules, &catalog);
+        let bat = content.items.iter().find(|i| i.name == "Bat").unwrap();
+        let bat = content.item_index(&bat.id).unwrap();
+        // Nose to nose across the trunk, well off THE GATE.
+        let town = core.haven().town;
+        let at = [town.x + 400.0, 0.0, town.z];
+        bot.tracks.stand(2, at, true);
+        bot.tracks.stand(3, [at[0], 0.0, at[2] - 1.5], true);
+        let t = bot.tracks.track_mut(3).unwrap();
+        (t.bare, t.yaw, t.held) = (true, yaw_toward(0.0, 1.0), Some(bat));
+        let swing = |bot: &mut Survivor, tick: u32, chop: bool| {
+            bot.tracks.on_swing(3, tick);
+            bot.mate_swung_at(&core, 3, tick);
+            if chop {
+                bot.swing_was_a_chop([at[0], 0.0, at[2] - 0.7]);
+            }
+            bot.settle_mate_blows(tick + BLOW_LANDS_TICKS);
+            bot.tracks.get(3).unwrap().bare
+        };
+        for k in 0..6 {
+            assert!(swing(&mut bot, 100 + 38 * k, true), "a chop was a blow");
+        }
+        assert!(swing(&mut bot, 400, false), "one swing is a slip");
+        assert!(!swing(&mut bot, 438, false), "the second went unanswered");
     }
 
     /// The catalog outgrew one u128 (127 rows filled it): ids on both

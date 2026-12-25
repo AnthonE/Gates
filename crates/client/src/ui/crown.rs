@@ -8,7 +8,7 @@
 use super::arc::Finale;
 use client_core::arc::ArcView;
 use sim_core::limits::TICK_HZ;
-use sim_core::works::{LAST_LEAD_TICKS, WORK_LIT};
+use sim_core::works::{LAST_LEAD_TICKS, TAKEN_TICKS, WORK_LIT};
 
 /// Metres over the pad its rings lie at while unfed, and hang at once fed.
 pub const RING_REST_M: f32 = 0.3;
@@ -26,7 +26,7 @@ const CLIMB_SEEN_S: f32 = 60.0;
 /// waits for an end that did not come before it lets go of the sky and of
 /// whoever it took.
 const LEAD_S: f32 = LAST_LEAD_TICKS as f32 / TICK_HZ as f32;
-const OVER_S: f32 = LEAD_S + 15.0;
+const OVER_S: f32 = TAKEN_TICKS as f32 / TICK_HZ as f32;
 /// How long after the hour a client may first look and still tell who was
 /// aboard: nobody climbs the last flight in less.
 pub const TAKEN_WITHIN_S: f32 = 8.0;
