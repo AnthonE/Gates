@@ -46,6 +46,7 @@ use client_core::core::ClientCore;
 use protocol::EntityState;
 use sim_core::bots::STARTER_STAND_M;
 use sim_core::bots::{op_addr, part_shape, BaseOp, BasePlan, Kit, OpAddr, Part, STARTER};
+use sim_core::boulder;
 use sim_core::build::{
     anchor, column_floor_y, level_y, row_of, BUILD_CELL_M, BUILD_REACH_M, LOC_DIAG_A, LOC_DIAG_B,
     LOC_EDGE_XLO, LOC_EDGE_ZLO, LOC_PLANE, LOC_RISER_ZLO, MAT_STONE, MAT_TWIG, REFUSE_B_CLAIM,
@@ -56,9 +57,10 @@ use sim_core::craft::{
     STATION_FURNACE, STATION_NONE, STATION_RADIUS_M, STATION_WORKBENCH1, STATION_WORKBENCH2,
 };
 use sim_core::deploy::{
-    arch_is_door, bench_tier, lockable, ACCESS_OP_ENTER, ACCESS_OP_SET_CODE, REFUSE_D_AUTH_FULL,
-    REFUSE_D_CLAIM, REFUSE_D_COST, REFUSE_D_HAS_LOCK, REFUSE_D_LOCKOUT, REFUSE_D_OVERLAP,
-    REFUSE_D_OWNER, REFUSE_D_REACH, REFUSE_D_SPOT, REFUSE_D_SUPPORT, REFUSE_D_TERRAIN,
+    arch_is_door, bench_tier, lockable, ACCESS_OP_ENTER, ACCESS_OP_SET_CODE, ARCH_HEARTH,
+    REFUSE_D_AUTH_FULL, REFUSE_D_CLAIM, REFUSE_D_COST, REFUSE_D_HAS_LOCK, REFUSE_D_LOCKOUT,
+    REFUSE_D_OVERLAP, REFUSE_D_OWNER, REFUSE_D_REACH, REFUSE_D_SPOT, REFUSE_D_SUPPORT,
+    REFUSE_D_TERRAIN,
 };
 use sim_core::limits::{
     CRAFT_COUNT_MAX, CRAFT_QUEUE, HOTBAR_SLOTS, INV_SLOTS, MAX_ITEM_DEFS, TICK_HZ,
@@ -1471,6 +1473,9 @@ impl Passage {
             return Pass::Go(Intent::IDLE);
         }
         let yaw = yaw_toward(target[0] - x, target[1] - z);
+        let up = way == Way::In
+            && self.at == FRONT_LEG
+            && crate::agent::doors::sill_over(core, seed, haven, body, door_addr(plan, FRONT));
         if let Some((until, side)) = self.dodge {
             if tick.wrapping_sub(until) > u32::MAX / 2 {
                 return Pass::Go(Intent::walk(side));
@@ -1501,7 +1506,7 @@ impl Passage {
             }
             _ => self.best = Some((left, tick)),
         }
-        Pass::Go(Intent::walk(yaw))
+        Pass::Go(crate::agent::doors::up_sill(Intent::walk(yaw), up))
     }
 
     /// Eyes on the door, then the press once they have settled on it and
@@ -1982,6 +1987,12 @@ pub enum Act {
         code: LockCode,
         intent: Intent,
     },
+    /// Take this piece of its own back down inside its window, for a full
+    /// refund (`encode_action_demolish`): only to break out ([`Breach`]).
+    Raze {
+        at: OpAddr,
+        intent: Intent,
+    },
     /// Take the deployable at this address back up (`encode_action_demolish`).
     Demolish {
         at: OpAddr,
@@ -2129,6 +2140,28 @@ pub struct BuildStats {
     pub adopted: u64,
 }
 
+/// The airlock's two outer walls, each with the spot inside it a body breaks
+/// it from and the way out through it, from the airlock's corner.
+type Outer = ((i8, i8, u8, u8), [f32; 2], [f32; 2]);
+const OUTER: [Outer; 2] = [
+    ((2, 1, 0, LOC_EDGE_XLO), [2.4, 1.5], [1.0, 0.0]),
+    ((1, 2, 0, LOC_EDGE_ZLO), [1.5, 2.4], [0.0, 1.0]),
+];
+/// Out through the gap is this far past the wall's inner spot, metres; and
+/// how long one break-out is given.
+const BREACH_OUT_M: f32 = 2.4;
+const BREACH_TICKS: u32 = 40 * TICK_HZ;
+
+/// Breaking out of its own base, its front door blocked for good: which of
+/// [`OUTER`] comes down, since when, and the last ask.
+#[derive(Clone, Copy, Debug)]
+struct Breach {
+    wall: usize,
+    since: u32,
+    aimed: Option<u32>,
+    sent: Option<u32>,
+}
+
 /// The base this body is building, and the op it is on. Outlives goals:
 /// the plot and what stands on it carry over from one build goal to the
 /// next, the op in hand does not.
@@ -2188,6 +2221,7 @@ pub struct Builder {
     /// Its doors take key locks: it lives alone, not in a guild whose
     /// crew comes in by the code.
     keyed: bool,
+    breach: Option<Breach>,
     pub stats: BuildStats,
 }
 
@@ -2236,6 +2270,7 @@ impl Builder {
                 take_out: false,
                 held_by: sim_core::works::NO_UNLOCK,
             },
+            breach: None,
             stats: BuildStats {
                 sites: 0,
                 abandoned: 0,
@@ -2261,9 +2296,10 @@ impl Builder {
     /// A new session: no plot until [`Self::find_home`] finds the one from
     /// before (or the body has none, and chooses one).
     pub fn reset(&mut self) {
-        let (stats, code, keyed) = (self.stats, self.code, self.keyed);
+        let (stats, code, keyed, bad) = (self.stats, self.code, self.keyed, self.bad);
         *self = Self::new();
         self.stats = stats;
+        self.bad = bad;
         self.code = code;
         self.keyed = keyed;
     }
@@ -2273,8 +2309,10 @@ impl Builder {
     /// cupboard's spot. Its bags are the one thing the island tells a body
     /// it owns. Without this a new session (every shift, every restart)
     /// walked away from its base, which it took for somebody else's, and
-    /// founded another that never got its roof.
+    /// founded another that never got its roof. Not a plot it gave up: its
+    /// bag still lies in a base it broke out of.
     pub fn find_home(
+        &self,
         core: &ClientCore,
         mut bags: impl Iterator<Item = (u16, u16, u8)>,
     ) -> Option<BasePlan> {
@@ -2286,7 +2324,9 @@ impl Builder {
             let cx = bx.checked_sub(u16::try_from(bag.1).ok()?)?;
             let cz = bz.checked_sub(u16::try_from(bag.2).ok()?)?;
             let plan = BasePlan::new(0, cx, cz);
-            (level == bag.3 && deploy_at(core, addr(&plan, &hearth)).is_some()).then_some(plan)
+            let given_up = self.bad.contains(&Some((cx, cz)));
+            (level == bag.3 && !given_up && deploy_at(core, addr(&plan, &hearth)).is_some())
+                .then_some(plan)
         })
     }
 
@@ -2310,9 +2350,12 @@ impl Builder {
         [cx, cx - 1.0].into_iter().find_map(|px| {
             let plan = BasePlan::new(0, px as u16, cz as u16);
             let c = corner(&plan);
-            (region_at([x - c[0], z - c[1]]) == Region::Room
-                && deploy_at(core, addr(&plan, &hearth)).is_some())
-            .then_some(plan)
+            // A cupboard, not whatever stands there: from the stair cell the
+            // box is where the plot one east would have its own.
+            let cupboard = deploy_rec(core, addr(&plan, &hearth))
+                .and_then(|r| deploy_def(core, r.row))
+                .is_some_and(|d| d.arch == ARCH_HEARTH);
+            (cupboard && region_at([x - c[0], z - c[1]]) == Region::Room).then_some(plan)
         })
     }
 
@@ -2349,6 +2392,7 @@ impl Builder {
         self.began = None;
         self.passage = Passage::IDLE;
         self.use_out = false;
+        self.breach = None;
     }
 
     /// The plot, once chosen.
@@ -3472,6 +3516,133 @@ impl Builder {
         self.stats.abandoned += 1;
     }
 
+    /// A wall of its own is coming down to let it out.
+    pub fn breaking_out(&self) -> bool {
+        self.breach.is_some()
+    }
+
+    /// Stands in its own front doorway: outside by the floor plan, and going
+    /// nowhere when something stands across it.
+    pub fn in_doorway(&self, body: &EntityState) -> bool {
+        self.plan.is_some_and(|plan| {
+            let c = corner(&plan);
+            let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
+            (-1.0..=0.0).contains(&(x - c[0])) && (0.0..=BUILD_CELL_M).contains(&(z - c[1]))
+        })
+    }
+
+    /// Break out of a base whose front door will not let it out (a rock
+    /// across it, say): to the airlock, one of its outer walls with open
+    /// ground behind taken back down, out through the gap, and the plot given
+    /// up. The inner door stays shut behind it. `Done` once outside.
+    #[allow(clippy::too_many_arguments)]
+    pub fn break_out(
+        &mut self,
+        core: &mut ClientCore,
+        seed: u64,
+        haven: &Haven,
+        body: &EntityState,
+        hands: &Hands,
+        route: &mut Route,
+        tick: u32,
+    ) -> Act {
+        let Some(plan) = self.plan else {
+            return Act::Fail(Why::NotFound);
+        };
+        let c = corner(&plan);
+        let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
+        let mut b = match self.breach {
+            Some(b) => b,
+            None => {
+                let clear = |&(_, at, out): &Outer| {
+                    [1.5, BREACH_OUT_M, 4.0].iter().all(|m| {
+                        let [px, pz] = at_corner(c, [at[0] + out[0] * m, at[1] + out[1] * m]);
+                        !boulder::covers(seed, haven, px, pz, 0.5)
+                    })
+                };
+                let Some(wall) = OUTER.iter().position(clear) else {
+                    return Act::Fail(Why::Stuck);
+                };
+                Breach {
+                    wall,
+                    since: tick,
+                    aimed: None,
+                    sent: None,
+                }
+            }
+        };
+        self.breach = Some(b);
+        if tick.wrapping_sub(b.since) >= BREACH_TICKS {
+            self.breach = None;
+            return Act::Fail(Why::Stuck);
+        }
+        let (part, stand, out) = OUTER[b.wall];
+        let wall = op_addr(
+            &plan,
+            BaseOp::Place(Part::Wall, part.0, part.1, part.2, part.3),
+        );
+        let go = |to: [f32; 2]| Intent::walk(yaw_toward(to[0] - x, to[1] - z));
+        if piece_at(core, wall).is_none() {
+            let gap = [
+                stand[0] + out[0] * BREACH_OUT_M,
+                stand[1] + out[1] * BREACH_OUT_M,
+            ];
+            let to = at_corner(c, gap);
+            if (to[0] - x).hypot(to[1] - z) > 0.5 {
+                return Act::Go(go(to));
+            }
+            self.breach = None;
+            self.abandon();
+            return Act::Done;
+        }
+        let spot = at_corner(c, stand);
+        let left = (spot[0] - x).hypot(spot[1] - z);
+        match self.region(body) {
+            Region::Room => {
+                let act = self.pass_to(core, seed, haven, body, hands, route, AIRLOCK_JOIN, tick);
+                if matches!(act, Act::Fail(_)) {
+                    self.breach = None;
+                }
+                return if act == Act::Done {
+                    Act::Go(Intent::IDLE)
+                } else {
+                    act
+                };
+            }
+            // Through the inner door first, and that shut behind.
+            Region::Airlock if self.passing() => {
+                let act = self.pass_to(core, seed, haven, body, hands, route, AIRLOCK_JOIN, tick);
+                if !matches!(act, Act::Fail(_) | Act::Done) {
+                    return act;
+                }
+            }
+            _ => {}
+        }
+        if left > 0.2 {
+            return Act::Go(go(spot));
+        }
+        // Eyes on the wall, then the ask a player's hammer makes.
+        let intent = Intent {
+            look: Look::Point([
+                spot[0] + out[0],
+                body.qy as f32 * sim_core::movement::POS_Y_Q + 1.2,
+                spot[1] + out[1],
+            ]),
+            ..Intent::IDLE
+        };
+        let aimed = *b.aimed.get_or_insert(tick);
+        let due = b
+            .sent
+            .is_none_or(|at| tick.wrapping_sub(at) >= VERDICT_TICKS);
+        if due && tick.wrapping_sub(aimed) >= HOLD_TICKS && hands.settled() {
+            b.sent = Some(tick);
+            self.breach = Some(b);
+            return Act::Raze { at: wall, intent };
+        }
+        self.breach = Some(b);
+        Act::Go(intent)
+    }
+
     /// Where its guild builds, if it belongs to one (`agent::society`).
     pub fn set_seat(&mut self, seat: Option<[f32; 2]>) {
         self.seat = seat;
@@ -3499,7 +3670,7 @@ impl Builder {
         wood: Option<[f32; 2]>,
         stone: Option<[f32; 2]>,
     ) -> Option<BasePlan> {
-        if let Some(plan) = Self::find_home(core, home.own_bags()) {
+        if let Some(plan) = self.find_home(core, home.own_bags()) {
             self.adopt(core, plan);
             return Some(plan);
         }
@@ -3512,6 +3683,7 @@ impl Builder {
                 || (0..=2).any(|dx| (0..=1).any(|dz| home.owns(cx + dx, cz + dz, 0, LOC_PLANE)))
                 || scatter_in(seed, table, haven, cx, cz)
                 || !yard_goes(seed, haven, cx, cz)
+                || rocks_in(seed, haven, cx, cz)
         };
         let (cx, cz) = self
             .seat
@@ -4333,9 +4505,70 @@ fn scatter_in(
     false
 }
 
+/// Does a rock formation (`sim_core::boulder`, which the scatter knows
+/// nothing of) stand on the base, its yard, or the cell of ground out of its
+/// front door? One across the doorway walls its founder in.
+fn rocks_in(seed: u64, haven: &Haven, cx: u16, cz: u16) -> bool {
+    let half = 2.0 * BUILD_CELL_M;
+    let (mx, mz) = (
+        (f32::from(cx) + 1.0) * BUILD_CELL_M,
+        (f32::from(cz) + 1.0) * BUILD_CELL_M,
+    );
+    let mut hit = false;
+    boulder::cells_near(mx, mz, half * std::f32::consts::SQRT_2, |bx, bz| {
+        hit = hit
+            || boulder::formation(seed, haven, bx, bz).iter().any(|b| {
+                let (dx, dz) = (
+                    ((b.x - mx).abs() - half).max(0.0),
+                    ((b.z - mz).abs() - half).max(0.0),
+                );
+                dx * dx + dz * dz < b.radius() * b.radius()
+            });
+    });
+    hit
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The boulders are their own field, which the scatter's rule never
+    /// reads: a founder built plot (904, 738) with one across its own front
+    /// door and could not get out. No plot it picks has a rock in the way
+    /// of its door, or a sill it cannot step back up to.
+    #[test]
+    fn a_plot_keeps_clear_of_boulders_and_high_sills() {
+        const SEED: u64 = 20260731;
+        let haven = terrain::haven(SEED);
+        let seen = Seen::new();
+        let pick = |x: f32, z: f32| {
+            site::pick_plot(SEED, &haven, &seen, [x, z], None, None, |cx, cz| {
+                rocks_in(SEED, &haven, cx, cz)
+            })
+        };
+        assert!(rocks_in(SEED, &haven, 904, 738));
+        assert_ne!(pick(2712.0, 2215.0), Some((904, 738)));
+        let mut found = 0;
+        for i in 0..20 {
+            for j in 0..20 {
+                let (x, z) = (640.0 + i as f32 * 146.0, 640.0 + j as f32 * 146.0);
+                let Some((cx, cz)) = pick(x, z) else {
+                    continue;
+                };
+                found += 1;
+                let (dx, dz) = (
+                    (f32::from(cx) + 1.0) * BUILD_CELL_M + site::DOOR_OUT_M[0],
+                    (f32::from(cz) + 1.0) * BUILD_CELL_M + site::DOOR_OUT_M[1],
+                );
+                assert!(
+                    !boulder::covers(SEED, &haven, dx, dz, 0.6),
+                    "a rock at the door of ({cx}, {cz})"
+                );
+                assert!(site::front_sill(SEED, &haven, cx, cz) <= site::SILL_MAX_M);
+            }
+        }
+        assert!(found > 200, "{found} plots found over the island");
+    }
 
     #[test]
     #[allow(clippy::needless_range_loop)]
@@ -4517,11 +4750,11 @@ mod tests {
             }
         }
         let out_in_the_open = (140, 140, 0);
-        assert!(Builder::find_home(&core, [out_in_the_open].into_iter()).is_none());
-        let in_the_airlock = (101, 101, 0);
-        let found = Builder::find_home(&core, [out_in_the_open, in_the_airlock].into_iter());
-        assert_eq!(found.map(|p| (p.cx, p.cz)), Some((100, 100)));
         let mut b = Builder::new();
+        assert!(b.find_home(&core, [out_in_the_open].into_iter()).is_none());
+        let in_the_airlock = (101, 101, 0);
+        let found = b.find_home(&core, [out_in_the_open, in_the_airlock].into_iter());
+        assert_eq!(found.map(|p| (p.cx, p.cz)), Some((100, 100)));
         b.adopt(&core, found.unwrap());
         b.survey_now(&core, &Ledger::EMPTY);
         assert!(b.survey().hearth, "its cupboard, its own again");
@@ -4530,6 +4763,11 @@ mod tests {
         // the roof.
         assert_eq!(b.survey().milestone, Milestone::Doors);
         assert_eq!(b.stats.adopted, 1);
+        // Given up, it is not its home again, in this session or the next.
+        b.abandon();
+        assert!(b.find_home(&core, [in_the_airlock].into_iter()).is_none());
+        b.reset();
+        assert!(b.find_home(&core, [in_the_airlock].into_iter()).is_none());
     }
 
     /// Each need carries the parts of its own count, taken in the same

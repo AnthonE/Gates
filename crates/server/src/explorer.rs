@@ -234,6 +234,9 @@ pub const STATION_RETRY_TICKS: u32 = 60 * TICK_HZ;
 pub const CRAFT_WALK_SECS: u32 = 180;
 /// On the stand spot: this near it.
 const STAND_ON_M: f32 = 0.5;
+/// Walks out of its own base that got nowhere, in a row, before it takes a
+/// wall down to get out.
+const WALLED_IN: u8 = 3;
 /// After a build goal could not reach its work (a spot nothing routes to,
 /// a passage that will not open) or failed as it began, this long before
 /// the next.
@@ -1282,6 +1285,8 @@ pub struct Survivor {
     /// goals walk their own way out instead, or every goal after it fails
     /// on the same spot two seconds in (Doctor Wood, wipe 7, for hours).
     leave_stuck: Option<u32>,
+    /// Walks out of its own base in a row that got nowhere.
+    walled_in: u8,
     /// When a walk to its stations last came to nothing.
     station_failed: Option<u32>,
     /// Where the body stood this frame.
@@ -1323,6 +1328,8 @@ pub struct Survivor {
     leave: Leave,
     pub delivered: u64,
     pub took: u64,
+    /// Units given to its founder by hand (`agent::society`).
+    pub handed: u64,
     deliver_failed: Option<u32>,
     /// A supply run last found the team's boxes full, then: no run for a
     /// while ([`supply::BOX_FULL_RETRY_TICKS`]).
@@ -1575,6 +1582,7 @@ impl Survivor {
             home_stuck: None,
             woke: None,
             leave_stuck: None,
+            walled_in: 0,
             station_failed: None,
             here: [0.0; 2],
             failures: Failures::default(),
@@ -1597,6 +1605,7 @@ impl Survivor {
             wants_len: 0,
             leave: Leave::default(),
             delivered: 0,
+            handed: 0,
             took: 0,
             deliver_failed: None,
             box_full: None,
@@ -1865,6 +1874,15 @@ impl Survivor {
             if runs >= 2 && tick.wrapping_sub(at) < FLOP_RETRY_TICKS {
                 s.hold(goal);
             }
+        }
+        // A trip home stays on the list till it is over. The pack emptied or
+        // the door near, what offered it no longer holds, and a body whose
+        // policy went on to something else was left behind its crew's doors.
+        if let Some(a) = self
+            .goal
+            .filter(|a| a.delivering || matches!(a.goal, Goal::Deliver | Goal::GoHome))
+        {
+            s.offer(a.goal);
         }
         s.current = self.goal.map(|a| Report {
             goal: a.goal,
@@ -3151,7 +3169,13 @@ impl Survivor {
                 Step::Arrived | Step::Blocked => {}
             }
         }
-        if walks && (self.builder.passing() || self.builder.must_exit(core, body)) {
+        let shut_in = self.walled_in >= WALLED_IN && self.builder.in_doorway(body);
+        if walks
+            && (self.builder.passing()
+                || self.builder.breaking_out()
+                || self.builder.must_exit(core, body)
+                || shut_in)
+        {
             if let Some(intent) = self.leave(core, body, tick) {
                 return intent;
             }
@@ -3458,7 +3482,7 @@ impl Survivor {
             self.end_goal(tick, Outcome::Failed(Why::NotFound));
             return Intent::IDLE;
         };
-        match gate::walk(core, body, &mut self.route, to, GO_STOP_M, tick) {
+        match gate::walk(core, body, &mut self.route, to, GO_STOP_M, false, tick) {
             Some(Ok(intent)) => {
                 self.stats.phase = Phase::Approaching;
                 intent
@@ -3494,7 +3518,7 @@ impl Survivor {
                 to
             }
         };
-        match gate::walk(core, body, &mut self.route, to, WALK_STOP_M, tick) {
+        match gate::walk(core, body, &mut self.route, to, WALK_STOP_M, false, tick) {
             Some(Ok(intent)) => {
                 self.stats.phase = Phase::Approaching;
                 intent
@@ -3516,8 +3540,9 @@ impl Survivor {
     ///
     /// A society's meet (`agent::society`) is its crew coming together
     /// there: the founder waits until a crewmate is in reach of its invite
-    /// or the whole crew is on its team; a crewmate walks up to its founder
-    /// once it sees them, and is done when the invite comes.
+    /// or the whole crew is on its team, walking up to one it sees; a
+    /// crewmate walks up to its founder once it sees them, and is done when
+    /// the invite comes.
     ///
     /// A host's (`agent::greet`) is the wait for a newcomer.
     fn meet(&mut self, core: &mut ClientCore, body: &EntityState, tick: u32) -> Intent {
@@ -3532,36 +3557,46 @@ impl Survivor {
                 self.end_goal(tick, Outcome::Done);
                 return Intent::IDLE;
             }
-            if !soc.founder() {
-                let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
+            let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
+            let to = if soc.founder() {
+                // A crewmate off its team in sight: up to them, wherever
+                // that is. Its waiting over, there is no going back to THE
+                // GATE for the rest.
+                let near = self.crew_near.map(|(_, at, _)| at);
+                if near.is_none() && !sense.founding {
+                    self.end_goal(tick, Outcome::Done);
+                    return Intent::IDLE;
+                }
+                near
+            } else {
                 // Its founder: in sight, else where its founder last said
                 // it is (a crewmate come late finds the crew at work).
-                let founder = self
-                    .tracks
+                self.tracks
                     .get(self.kin.founder())
                     .filter(|t| t.visible && t.active())
                     .map(|t| [t.pos[0], t.pos[2]])
                     .filter(|at| (at[0] - x).hypot(at[1] - z) <= society::GATHER_M)
-                    .or_else(|| soc.board.and_then(|b| b.founder(soc.crew_no)));
-                if let Some(at) = founder {
-                    self.stats.phase = Phase::Approaching;
-                    return match self
-                        .route
-                        .to(core, body, at, society::GATHER_STOP_M, false, tick)
-                    {
-                        step @ Step::Walk { yaw, .. } => step.walk().unwrap_or(Intent::walk(yaw)),
-                        // No plan yet this frame: straight at them meanwhile,
-                        // as the walk to THE GATE does.
-                        Step::Wait => Intent::walk(yaw_toward(at[0] - x, at[1] - z)),
-                        Step::Arrived | Step::Blocked => {
-                            let y = body.qy as f32 * POS_Y_Q + tracks::eye_m(false);
-                            Intent {
-                                look: Look::Point([at[0], y, at[1]]),
-                                ..Intent::IDLE
-                            }
+                    .or_else(|| soc.board.and_then(|b| b.founder(soc.crew_no)))
+            };
+            if let Some(at) = to {
+                self.stats.phase = Phase::Approaching;
+                let hurry = (at[0] - x).hypot(at[1] - z) > society::GATHER_HURRY_M;
+                return match self
+                    .route
+                    .to(core, body, at, society::GATHER_STOP_M, hurry, tick)
+                {
+                    step @ Step::Walk { yaw, .. } => step.walk().unwrap_or(Intent::walk(yaw)),
+                    // No plan yet this frame: straight at them meanwhile,
+                    // as the walk to THE GATE does.
+                    Step::Wait => Intent::walk(yaw_toward(at[0] - x, at[1] - z)),
+                    Step::Arrived | Step::Blocked => {
+                        let y = body.qy as f32 * POS_Y_Q + tracks::eye_m(false);
+                        Intent {
+                            look: Look::Point([at[0], y, at[1]]),
+                            ..Intent::IDLE
                         }
-                    };
-                }
+                    }
+                };
             }
         } else if self.greet.host() && self.friend.is_none() {
             // A host waits for whoever comes, until somebody is on its team
@@ -3578,7 +3613,13 @@ impl Survivor {
                 return Intent::IDLE;
             }
         }
-        match crate::agent::gate::approach(core, body, &mut self.route, MEET_STOP_M, tick) {
+        // The crew comes together at a run: the beach is a mile and more
+        // from THE GATE, and at a walk the founder has gone before the rest
+        // are there.
+        let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
+        let hurry =
+            gate::gate(core).is_some_and(|g| (g[0] - x).hypot(g[1] - z) > society::GATHER_HURRY_M);
+        match gate::approach(core, body, &mut self.route, MEET_STOP_M, hurry, tick) {
             Some(Ok(intent)) => {
                 self.stats.phase = Phase::Approaching;
                 intent
@@ -3860,9 +3901,10 @@ impl Survivor {
         };
         // The walk to THE GATE: a founder while some of its crew is not on
         // its team and it is still founding (later a crewmate walks to
-        // where it says it is), a crewmate until its founder's invite comes.
+        // where it says it is, and it turns to meet the one it sees come),
+        // a crewmate until its founder's invite comes.
         self.senses.society_meet = if soc.founder() {
-            missing > 0 && founding
+            room && missing > 0 && (founding || crew_near.is_some())
         } else {
             !founded && !invited_me
         };
@@ -4696,6 +4738,9 @@ impl Survivor {
                 self.hand.sent = None;
                 self.hand.tries = 0;
                 self.hand.given += u32::from(before - now);
+                if base {
+                    self.handed += u64::from(before - now);
+                }
                 if let Some(a) = self.goal.as_mut() {
                     a.gained = a.gained.saturating_add(u32::from(before - now));
                 }
@@ -6253,22 +6298,25 @@ impl Survivor {
             return self.station_over(tick, Why::NoRecipe);
         };
         let (seed, _) = core.island();
-        if self.builder.walled(core) && self.builder.region(body) != Region::Room {
-            let act = self.builder.pass(
+        // Its own walls: the door walk's points, all the way to the stand
+        // spot. The route's metre grid finds no way about a core full of
+        // furniture, and a craft from beside the box failed at once (#579).
+        if self.builder.walled(core) {
+            let act = self.builder.pass_to(
                 core,
                 seed,
                 &haven,
                 body,
                 &self.hands,
                 &mut self.route,
-                Way::In,
+                0,
                 tick,
             );
-            match act {
-                Act::Done => {}
-                Act::Fail(why) => return self.station_over(tick, why),
-                act => return self.act(act, tick),
-            }
+            return match act {
+                Act::Done => self.station_over(tick, Why::StationOutOfReach),
+                Act::Fail(why) => self.station_over(tick, why),
+                act => self.act(act, tick),
+            };
         }
         let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
         match self.route.to(core, body, stand, 1.0, false, tick) {
@@ -8220,23 +8268,37 @@ impl Survivor {
         }
         let haven = self.haven?;
         let (seed, _) = core.island();
-        let act = self.builder.pass(
-            core,
-            seed,
-            &haven,
-            body,
-            &self.hands,
-            &mut self.route,
-            Way::Out,
-            tick,
-        );
+        // Time after time no way out by the door: out through a wall, and
+        // the base is somebody else's trouble.
+        let breaking = self.walled_in >= WALLED_IN || self.builder.breaking_out();
+        let act = if breaking {
+            self.builder
+                .break_out(core, seed, &haven, body, &self.hands, &mut self.route, tick)
+        } else {
+            self.builder.pass(
+                core,
+                seed,
+                &haven,
+                body,
+                &self.hands,
+                &mut self.route,
+                Way::Out,
+                tick,
+            )
+        };
         match act {
-            Act::Done => None,
+            Act::Done => {
+                self.walled_in = 0;
+                None
+            }
             act => {
                 // No way out, or one walked and got nowhere on: held a
                 // while, as a door that would not open is not.
                 if matches!(act, Act::Fail(Why::Stuck | Why::NoPath)) {
                     self.leave_stuck = Some(tick);
+                    // A break-out that came to nothing (the walls too old to
+                    // take down) goes back to trying the door.
+                    self.walled_in = if breaking { 0 } else { self.walled_in + 1 };
                 }
                 self.stats.phase = Phase::Leaving;
                 Some(self.act(act, tick))
@@ -8281,6 +8343,9 @@ impl Survivor {
             Act::Access { at, op, code, .. } => self.queue(|buf| {
                 protocol::encode_action_access(at.cx, at.cz, at.level, at.loc, op, code.wire(), buf)
             }),
+            Act::Raze { at, .. } => self.queue(|buf| {
+                protocol::encode_action_demolish(false, at.cx, at.cz, at.level, at.loc, buf)
+            }),
             Act::Demolish { at, .. } => self.queue(|buf| {
                 protocol::encode_action_demolish(true, at.cx, at.cz, at.level, at.loc, buf)
             }),
@@ -8307,6 +8372,7 @@ impl Survivor {
             | Act::Upgrade { intent, .. }
             | Act::Use { intent, .. }
             | Act::Access { intent, .. }
+            | Act::Raze { intent, .. }
             | Act::Demolish { intent, .. } => intent,
             _ => Intent::IDLE,
         }
@@ -8634,9 +8700,8 @@ impl Survivor {
                         .then(|| Builder::find_home_around(core, body))
                         .flatten()
                 };
-                if let Some(plan) =
-                    Builder::find_home(core, self.home.own_bags()).or_else(woke_home)
-                {
+                let own = self.builder.find_home(core, self.home.own_bags());
+                if let Some(plan) = own.or_else(woke_home) {
                     self.builder.adopt(core, plan);
                 }
             }
@@ -9670,6 +9735,7 @@ impl BotDriver for Survivor {
         self.builder.reset();
         self.woke = None;
         self.leave_stuck = None;
+        self.walled_in = 0;
         self.builder.set_code(self.lock.code(welcome.seed));
         self.bag_job = BagJob::default();
         self.bag_leg = BagLeg::Here;

@@ -140,19 +140,20 @@ pub fn gate(core: &ClientCore) -> Option<[f32; 2]> {
 }
 
 /// Walk to THE GATE, stopping within `stop` of its first stall: where an
-/// agent waits for its friend (`Goal::Meet`). `None` once there; a town
-/// that is down is somewhere it cannot go.
+/// agent waits for its friend (`Goal::Meet`), at a run if it is to `hurry`.
+/// `None` once there; a town that is down is somewhere it cannot go.
 pub fn approach(
     core: &mut ClientCore,
     body: &EntityState,
     route: &mut Route,
     stop: f32,
+    hurry: bool,
     tick: u32,
 ) -> Option<Result<Intent, Why>> {
     let Some(to) = gate(core) else {
         return Some(Err(Why::NotFound));
     };
-    walk(core, body, route, to, stop, tick)
+    walk(core, body, route, to, stop, hurry, tick)
 }
 
 /// THE GATE as a travel goal names it (`Goal::Go`).
@@ -173,20 +174,22 @@ pub fn place(core: &ClientCore, name: &str) -> Option<[f32; 2]> {
     crate::agent::lore::dial_at(core, m, middle).map(|p| [p[0], p[2]])
 }
 
-/// Walk to `to`, stopping within `stop`. `None` once there.
+/// Walk to `to`, at a run if it is to `hurry`, stopping within `stop`.
+/// `None` once there.
 pub fn walk(
     core: &mut ClientCore,
     body: &EntityState,
     route: &mut Route,
     to: [f32; 2],
     stop: f32,
+    hurry: bool,
     tick: u32,
 ) -> Option<Result<Intent, Why>> {
     let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
     if (to[0] - x).hypot(to[1] - z) <= stop {
         return None;
     }
-    Some(match route.to(core, body, to, stop - 0.2, false, tick) {
+    Some(match route.to(core, body, to, stop - 0.2, hurry, tick) {
         step @ Step::Walk { .. } => Ok(step.walk().unwrap_or(Intent::IDLE)),
         Step::Wait | Step::Arrived => Ok(Intent::walk(yaw_toward(to[0] - x, to[1] - z))),
         Step::Blocked => Err(route.blocked_why()),
@@ -274,7 +277,15 @@ impl TradeJob {
         else {
             return Visit::Fail(Why::NotFound);
         };
-        match walk(core, body, route, at, VEND_REACH_M - STAND_SLACK_M, tick) {
+        match walk(
+            core,
+            body,
+            route,
+            at,
+            VEND_REACH_M - STAND_SLACK_M,
+            false,
+            tick,
+        ) {
             Some(Ok(intent)) => Visit::Go(intent),
             Some(Err(why)) => Visit::Fail(why),
             None => Visit::Vend { offer, times },
@@ -422,6 +433,7 @@ impl WorkJob {
             route,
             [at[0], at[2]],
             WORK_REACH_M - STAND_SLACK_M,
+            false,
             tick,
         ) {
             Some(Ok(intent)) => Visit::Go(intent),

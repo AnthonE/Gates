@@ -6,7 +6,8 @@
 //! door for what stands round it, so the last steps are walked, stepping
 //! round what is in the way.
 //!
-//! Which door: the nearest one near where it is going, when the route says
+//! Which door: from outside, one that opens on open ground ([`way_in`]);
+//! further in, the nearest one near where it is going, when the route says
 //! there is no way there ([`nearest_door`]); the nearest one after a
 //! teammate on the other side of a wall ([`walled_between`],
 //! [`Leave::after`]); and out of a teammate's base before a walk into the
@@ -31,6 +32,7 @@ use sim_core::collide::ColIndex;
 use sim_core::deploy::{
     ARCH_DOOR, ARCH_GARAGE_DOOR, REFUSE_D_AUTH_FULL, REFUSE_D_LOCKOUT, REFUSE_D_OWNER,
 };
+use sim_core::input::BTN_JUMP;
 use sim_core::limits::TICK_HZ;
 use sim_core::movement::{POS_XZ_Q, POS_Y_Q};
 use sim_core::terrain::Haven;
@@ -62,6 +64,9 @@ pub const HOP_STAGE_TICKS: u32 = 15 * TICK_HZ;
 /// Closer than its best by this much is progress on the walk up, which
 /// restarts that stage's clock.
 const HOP_PROGRESS_M: f32 = 0.5;
+/// A door opens on open ground when nothing built stands this far straight
+/// out from it: past an airlock's far wall.
+const OPEN_GROUND_M: f32 = 4.0;
 /// Doors one delivery goes through on the way in, at most.
 pub const MAX_DOORS: usize = 4;
 /// Presses that came to nothing before the delivery gives up.
@@ -143,6 +148,37 @@ fn doorway(cols: &ColIndex, at: OpAddr) -> ([f32; 2], [f32; 2]) {
         [0.0, 1.0]
     };
     ([ax, az], n)
+}
+
+/// Does the doorway's floor stand over the feet by more than they step up?
+/// The way in is a jump then: a plot that falls away toward the door has a
+/// sill a body can drop out of and not walk back over.
+pub fn sill_over(
+    core: &ClientCore,
+    seed: u64,
+    haven: &Haven,
+    body: &EntityState,
+    at: OpAddr,
+) -> bool {
+    let cols = core.pieces.cols();
+    let floor = match sim_core::deploy::posed_insert(cols, at.cx, at.cz, at.level, at.loc) {
+        Some(p) => p.floor_y,
+        None => {
+            let plate = cols.plate(at.cx, at.cz).unwrap_or(0);
+            sim_core::build::column_floor_y(seed, haven, at.cx, at.cz, plate)
+                + sim_core::build::level_y(at.level)
+        }
+    };
+    floor - body.qy as f32 * POS_Y_Q > crate::agent::site::SILL_MAX_M
+}
+
+/// A walk up to and through a doorway, jumping when its sill is `over` the
+/// feet.
+pub fn up_sill(mut walk: Intent, over: bool) -> Intent {
+    if over {
+        walk.buttons |= BTN_JUMP;
+    }
+    walk
 }
 
 impl Hop {
@@ -481,7 +517,8 @@ impl Doors {
                     } else {
                         h.on_line(-2.0 * HOP_PAST_M)
                     };
-                    Through::Go(h.straight_to(to, x, z, tick))
+                    let up = past < 0.0 && sill_over(core, seed, haven, body, door);
+                    Through::Go(up_sill(h.straight_to(to, x, z, tick), up))
                 }
             }
             Stage::Shut => match (door_open(core, door), h.sent) {
@@ -542,6 +579,87 @@ pub fn nearest_door(
         }
     }
     best.map(|b| b.1)
+}
+
+/// From outside a base, the way in to `goal` behind its walls: the nearest
+/// door near it that opens on open ground. Asked before any walk at the goal
+/// itself, which ends at the wall nearest it (the route's metre grid cannot
+/// tell the wall's two sides apart there) and wears itself out on it. `None`
+/// with nothing in the way, or no such door.
+pub fn way_in(
+    core: &ClientCore,
+    goal: [f32; 2],
+    skip: &[Option<OpAddr>],
+    x: f32,
+    z: f32,
+) -> Option<OpAddr> {
+    if !walled_between(core, [x, z], goal) {
+        return None;
+    }
+    // Only so many doors stand near one goal: each that opens inward is
+    // passed over for the next.
+    let mut skips = [None; 4 * MAX_DOORS];
+    let n = skip.len().min(2 * MAX_DOORS);
+    skips[..n].copy_from_slice(&skip[..n]);
+    for slot in n..skips.len() {
+        let door = nearest_door(core, goal, HOP_M, 0, &skips, x, z)?;
+        let (mid, normal) = doorway(core.pieces.cols(), door);
+        if opens_out(core, mid, facing(mid, normal, goal, -1.0)) {
+            return Some(door);
+        }
+        skips[slot] = Some(door);
+    }
+    None
+}
+
+/// The doorway's normal, pointing to `to`'s side of it, or for `way` -1 to
+/// the other.
+fn facing(mid: [f32; 2], normal: [f32; 2], to: [f32; 2], way: f32) -> [f32; 2] {
+    let side = (to[0] - mid[0]) * normal[0] + (to[1] - mid[1]) * normal[1];
+    let k = if side >= 0.0 { way } else { -way };
+    [normal[0] * k, normal[1] * k]
+}
+
+/// Nothing built stands straight out from the doorway at `mid`, `dir` ways.
+fn opens_out(core: &ClientCore, mid: [f32; 2], dir: [f32; 2]) -> bool {
+    let at = |m: f32| [mid[0] + dir[0] * m, mid[1] + dir[1] * m];
+    !walled_between(core, at(HOP_STAND_M), at(OPEN_GROUND_M))
+}
+
+/// From inside a base, the way out: of the doors within `within` it can walk
+/// up to and has not been through, one that opens on open ground, else the
+/// nearest. The nearest alone took a body in an airlock back into the room
+/// it had come out of, and there it stayed.
+fn way_out(
+    core: &ClientCore,
+    skip: &[Option<OpAddr>; MAX_DOORS],
+    within: f32,
+    x: f32,
+    z: f32,
+) -> Option<OpAddr> {
+    let mut skips = [None; 4 * MAX_DOORS];
+    skips[..MAX_DOORS].copy_from_slice(skip);
+    let mut best = None;
+    for slot in MAX_DOORS..skips.len() {
+        let Some(door) = nearest_door(core, [x, z], within, 0, &skips, x, z) else {
+            break;
+        };
+        skips[slot] = Some(door);
+        let (mid, normal) = doorway(core.pieces.cols(), door);
+        let near = facing(mid, normal, [x, z], 1.0);
+        let stand = [
+            mid[0] + near[0] * HOP_STAND_M,
+            mid[1] + near[1] * HOP_STAND_M,
+        ];
+        if walled_between(core, [x, z], stand) {
+            continue;
+        }
+        if opens_out(core, mid, [-near[0], -near[1]]) {
+            return Some(door);
+        }
+        best = best.or(Some(door));
+    }
+    best.or_else(|| nearest_door(core, [x, z], within, 0, skip, x, z))
 }
 
 /// Doors whose doorways stand within `within` of `around`, on any storey:
@@ -727,7 +845,7 @@ impl Leave {
         if usize::from(self.n) >= MAX_DOORS {
             return false;
         }
-        match nearest_door(core, [x, z], within, 0, &self.passed, x, z) {
+        match way_out(core, &self.passed, within, x, z) {
             Some(door) => {
                 self.doors.begin(door, core.pieces.cols(), x, z, tick);
                 true
@@ -798,6 +916,9 @@ impl Leave {
                 self.failed = Some((tick, at, why));
                 self.doors.clear();
                 self.held = Some(tick);
+                // The next try may need a door this one went through.
+                self.passed = [None; MAX_DOORS];
+                self.n = 0;
                 None
             }
             step => Some(step),
@@ -835,6 +956,8 @@ impl Leave {
         }
         if !self.through_nearest(core, body, LEAVE_M, tick) {
             self.held = Some(tick);
+            self.passed = [None; MAX_DOORS];
+            self.n = 0;
             return None;
         }
         self.going(core, seed, haven, body, hands, route, code, tick)

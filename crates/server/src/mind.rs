@@ -95,6 +95,13 @@ pub const SCRIPTED_HOST_FED_PCT: u32 = 40;
 /// The scripted policy's "running low" line for food and water, percent of
 /// the meter. Also the default for when a model is told a meter is low.
 pub const SCRIPTED_LOW_METER_PCT: u32 = 40;
+/// Under this share of food or water a crewmate stops looking for its crew
+/// and looks for food: some minutes from starving. A body wakes on the beach
+/// at 15 %, and the walk to its crew passes bushes.
+pub const STARVING_PCT: u32 = 5;
+/// A guard carrying this much of what the base is built of puts it in the
+/// crew's boxes before it walks its ring.
+pub const GUARD_STOW_AT: u32 = 500;
 /// Food and water a body sets out for THE GATE with, at least (per cent).
 pub const SCRIPTED_TRIP_METER_PCT: u32 = 55;
 /// The scripted policy runs from a fight below this share of health (the
@@ -3660,23 +3667,55 @@ pub fn crew_forming(s: &Summary) -> bool {
 /// invites a crewmate in reach, else waits at THE GATE while some of the
 /// crew is not on its team; a crewmate off its founder's team goes there
 /// to be invited. Saying yes is `join_team`, which is only offered for a
-/// crewmate's invite.
+/// crewmate's invite. Starving with none of the crew in sight, a body looks
+/// for food first: crews stood at their founder's wall until the hunger
+/// killed them.
 fn founding(s: &Summary) -> Option<(Goal, &'static str)> {
     let soc = &s.society;
     if !soc.set {
         return None;
     }
-    if soc.role == Role::Founder {
-        if soc.crew_reachable && s.offers(Goal::Invite) {
-            return Some((Goal::Invite, "society: a crewmate is here, inviting them"));
-        }
-        if soc.crew_missing > 0 && s.offers(Goal::Meet) {
-            return Some((Goal::Meet, "society: waiting for the crew at THE GATE"));
-        }
-    } else if !soc.founded && s.offers(Goal::Meet) {
-        return Some((Goal::Meet, "society: to my founder at THE GATE"));
+    let founder = soc.role == Role::Founder;
+    if founder && soc.crew_reachable && s.offers(Goal::Invite) {
+        return Some((Goal::Invite, "society: a crewmate is here, inviting them"));
     }
-    None
+    let apart = if founder {
+        soc.crew_missing > 0
+    } else {
+        !soc.founded
+    };
+    if !apart || !s.offers(Goal::Meet) {
+        return None;
+    }
+    let least = pct(s.food, s.food_max).min(pct(s.water, s.water_max));
+    if least < STARVING_PCT && soc.crew_near.count == 0 {
+        if let Some(food) = forage(s) {
+            return Some(food);
+        }
+    }
+    let why = if founder {
+        "society: waiting for the crew at THE GATE"
+    } else {
+        "society: to my founder at THE GATE"
+    };
+    Some((Goal::Meet, why))
+}
+
+/// Starving, nothing edible in the pack and no bush in view (the playbook
+/// asks those first): an animal it can see, else a search for bushes, and
+/// one that found none goes farther afield.
+fn forage(s: &Summary) -> Option<(Goal, &'static str)> {
+    let bare = s
+        .last
+        .is_some_and(|r| r.goal == Goal::Forage && r.outcome == Outcome::Failed(Why::NotFound));
+    [
+        (Goal::Hunt, s.animals.count > 0),
+        (Goal::Forage, !bare),
+        (Goal::Explore, true),
+    ]
+    .into_iter()
+    .find(|&(g, go)| go && s.offers(g))
+    .map(|(g, _)| (g, "society: starving, food before the crew"))
 }
 
 /// A crewmate's job (`agent::society::Role`) once it lives in the crew's
@@ -3727,8 +3766,24 @@ fn society_work(s: &Summary) -> Option<(Goal, &'static str)> {
         ));
     }
     let named = |n: &str| Name::new(n.as_bytes());
+    let held = |name: &str| -> u32 {
+        s.home_holds()
+            .iter()
+            .filter(|(n, _)| n.as_str() == name)
+            .map(|(_, c)| *c)
+            .sum()
+    };
     match soc.role {
         Role::Guard => {
+            // What it walked in with goes in the boxes, not round the ring
+            // with it for the rest of the day.
+            let raw: u32 = crate::agent::society::HAND_ITEMS
+                .iter()
+                .map(|n| s.count_of(n))
+                .sum();
+            if raw >= GUARD_STOW_AT && !s.team.home_full && s.offers(Goal::Deliver) {
+                return Some((Goal::Deliver, "society: my pack into the crew's boxes"));
+            }
             if soc.intruders.count > 0 && s.offers(Goal::Patrol) {
                 return Some((Goal::Patrol, "society: an intruder at home"));
             }
@@ -3764,6 +3819,14 @@ fn society_work(s: &Summary) -> Option<(Goal, &'static str)> {
             if s.count_of("Junk") >= RUNNER_BANK_AT && s.offers(Goal::Deliver) {
                 return Some((Goal::Deliver, "society: the takings to the crew's boxes"));
             }
+            // What the boxes are short of is no surplus: a load of it goes
+            // home before any is sold.
+            let short = FARM_AIMS[..2]
+                .iter()
+                .any(|&(n, aim)| s.count_of(n) >= RUNNER_SELL_AT && held(n) < aim);
+            if short && !s.team.home_full && s.offers(Goal::Deliver) {
+                return Some((Goal::Deliver, "society: the crew's boxes are short of this"));
+            }
             // With the crew's shop standing its stuff sells there, through
             // the founder's hands (above); before then, at THE GATE.
             for name in ["Wood", "Stone"] {
@@ -3788,13 +3851,6 @@ fn society_work(s: &Summary) -> Option<(Goal, &'static str)> {
             None
         }
         Role::Farmer => {
-            let held = |name: &str| -> u32 {
-                s.home_holds()
-                    .iter()
-                    .filter(|(n, _)| n.as_str() == name)
-                    .map(|(_, c)| *c)
-                    .sum()
-            };
             let mut runs = [
                 (Goal::SupplyWood, 0),
                 (Goal::SupplyStone, 0),
@@ -5674,6 +5730,17 @@ mod tests {
         s.society.role = Role::Farmer;
         s.society.crew_reachable = false;
         assert_eq!(pick(&mut scripted, &s), Goal::Meet);
+        // Hungry it walks on, past bushes; starving it stops to look for
+        // food, unless one of its crew is right there.
+        s.food = 15;
+        assert_eq!(pick(&mut scripted, &s), Goal::Meet);
+        s.food = 2;
+        s.offer(Goal::Forage);
+        assert_eq!(pick(&mut scripted, &s), Goal::Forage);
+        s.society.crew_near.add(10.0, 0);
+        assert_eq!(pick(&mut scripted, &s), Goal::Meet);
+        s.society.crew_near = Sighting::NONE;
+        s.food = 100;
         s.society.founded = true;
         assert_eq!(pick(&mut scripted, &s), Goal::Explore, "on the team");
 
@@ -5732,6 +5799,32 @@ mod tests {
         assert_eq!(pick(&mut scripted, &s), Goal::Follow, "a guard runs to it");
         s.team.mate_attacked = false;
         assert_eq!(pick(&mut scripted, &s), Goal::Patrol);
+        // What a guard walked in with goes in the boxes first, while they
+        // have room; and a runner's load is no surplus while they are short
+        // of it.
+        s.offer(Goal::Deliver);
+        assert_eq!(pick(&mut scripted, &s), Goal::Patrol, "nothing to stow");
+        // Starving with its crew formed, it goes home to the food there, and
+        // its mind keeps its turns.
+        (s.food, s.team.home_has_needs) = (2, true);
+        assert_eq!(pick(&mut scripted, &s), Goal::Deliver);
+        assert!(!crew_forming(&s));
+        (s.food, s.team.home_has_needs) = (100, false);
+        s.items[0] = (Name::new(b"Stone").unwrap(), RUNNER_SELL_AT);
+        s.items_len = 1;
+        assert_eq!(pick(&mut scripted, &s), Goal::Deliver);
+        s.team.home_full = true;
+        assert_eq!(pick(&mut scripted, &s), Goal::Patrol);
+        s.team.home_full = false;
+        s.society.role = Role::Runner;
+        s.offer(Goal::Sell(Name::new(b"Stone").unwrap()));
+        assert_eq!(pick(&mut scripted, &s), Goal::Deliver);
+        s.home_holds[1].1 = 5000;
+        assert_eq!(
+            pick(&mut scripted, &s),
+            Goal::Sell(Name::new(b"Stone").unwrap())
+        );
+        (s.items_len, s.options_len) = (0, s.options_len - 2);
 
         // A founder leads: a teammate far off is not followed.
         s.society.role = Role::Founder;
