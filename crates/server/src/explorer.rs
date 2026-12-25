@@ -8329,6 +8329,43 @@ impl Survivor {
         for _ in 0..cells {
             self.scan_cell(core, body, &haven, tick, gate_open);
         }
+        // Its team (wire v108): nobody's quarry. Before the count of who is
+        // about: an invite's own frame is the look its mind is told on.
+        let team = *core.team();
+        self.tracks.befriend(&team);
+        // Its society: who its crew and guild are on this island, by their
+        // nametags; never a quarry, whatever team they are on.
+        if let Some(soc) = self.society {
+            self.kin.refresh(&soc, core, tick);
+            for id in self.kin.ids() {
+                self.tracks.spare(id);
+            }
+        }
+        // Its friend (`--friend`): who the shard says has that wallet now.
+        // A new id (they came back) starts their clock again.
+        if let Some(address) = self.friend {
+            let id = core.tag_of_address(&address).map_or(0, |t| t.id);
+            if id != self.friend_id {
+                self.friend_id = id;
+                self.friend_since = tick;
+            }
+            self.tracks.spare(id);
+        }
+        // Whoever is asking it onto their team, face to face, is not a
+        // threat for asking: spared while the invite waits. Not a truce:
+        // seen swinging or shooting lately, they are sized up like anyone.
+        if team.count == 0 && team.invite != 0 {
+            let recall = THREAT_RECALL_SECS * TICK_HZ;
+            let peaceful = self.tracks.get(team.invite).is_none_or(|t| {
+                [t.last_swing, t.last_shot]
+                    .into_iter()
+                    .flatten()
+                    .all(|when| tick.wrapping_sub(when) >= recall)
+            });
+            if peaceful {
+                self.tracks.spare(team.invite);
+            }
+        }
         let mut bodies = [Sighting::default(); 2];
         let mut humans = Sighting::default();
         // The nearest bodies that could hurt this one, as a player would
@@ -8384,33 +8421,8 @@ impl Survivor {
                     Species::Wolf => true,
                     Species::Player => !sim_core::town::safe(&town, t.pos[0], t.pos[2]),
                 });
-        // Its team (wire v108): nobody's quarry, and a stranger swinging or
-        // shooting near one of them is who `follow` goes for.
-        let team = *core.team();
-        self.tracks.befriend(&team);
-        // Its society: who its crew and guild are on this island, by their
-        // nametags; never a quarry, whatever team they are on.
-        if let Some(soc) = self.society {
-            self.kin.refresh(&soc, core, tick);
-            for id in self.kin.ids() {
-                self.tracks.spare(id);
-            }
-        }
-        // Whoever is asking it onto their team, face to face, is not a
-        // threat for asking: spared while the invite waits. Not a truce:
-        // seen swinging or shooting lately, they are sized up like anyone.
-        if team.count == 0 && team.invite != 0 {
-            let recall = THREAT_RECALL_SECS * TICK_HZ;
-            let peaceful = self.tracks.get(team.invite).is_none_or(|t| {
-                [t.last_swing, t.last_shot]
-                    .into_iter()
-                    .flatten()
-                    .all(|when| tick.wrapping_sub(when) >= recall)
-            });
-            if peaceful {
-                self.tracks.spare(team.invite);
-            }
-        }
+        // A stranger swinging or shooting near a teammate is who `follow`
+        // goes for.
         let mut guard: Option<(f32, u32)> = None;
         let recall = GUARD_RECALL_SECS * TICK_HZ;
         for m in team.members() {
@@ -8450,16 +8462,6 @@ impl Survivor {
         // with room. The nearest, as a player's N would pick.
         let room = team.count == 0
             || (team.leader == core.player_id && usize::from(team.count) < protocol::TEAM_MAX);
-        // Its friend (`--friend`): who the shard says has that wallet now.
-        // A new id (they came back) starts their clock again.
-        if let Some(address) = self.friend {
-            let id = core.tag_of_address(&address).map_or(0, |t| t.id);
-            if id != self.friend_id {
-                self.friend_id = id;
-                self.friend_since = tick;
-            }
-            self.tracks.spare(id);
-        }
         let mut invitee: Option<(f32, u32)> = None;
         // A society invites its own crew and guild, never a passer-by.
         if let (true, Some(own)) = (room && self.society.is_none(), self.tracks.own()) {
