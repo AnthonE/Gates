@@ -410,7 +410,8 @@ const RELAY: &[Part] = &[
 ];
 const RELAY_CRATES: &[Anchor] = &[
     (-4.0, -5.0, Occupant::CrateSlot),
-    (7.5, -6.0, Occupant::Vault),
+    // Clear of the fence on both sides of its corner.
+    (7.4, -6.0, Occupant::Vault),
 ];
 
 /// The boxes of a kind.

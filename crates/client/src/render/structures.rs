@@ -3312,7 +3312,11 @@ pub fn stream(
         // path, and a carcass is a rare event, not a frame's work.
         let fel = bag.species().and_then(|s| {
             let sp = super::beasts::fel_species_of_kind(s)?;
-            let tier = super::beasts::tier_of(&core.arc);
+            let tier = if s == sim_core::mob::MOB_STRAY {
+                super::stray::TIER
+            } else {
+                super::beasts::tier_of(&core.arc)
+            };
             Some(super::mobs::model(
                 &assets,
                 super::beasts::BEAST_CARCASS_GLB[sp][tier],
@@ -3328,16 +3332,27 @@ pub fn stream(
         let entity = match carcass {
             Some((mesh, mat)) => {
                 let turn = (bag.id.wrapping_mul(2_654_435_761) >> 8) as f32 / (1u32 << 24) as f32;
-                commands
-                    .spawn((
-                        super::WorldEntity,
-                        Mesh3d(mesh.clone()),
-                        MeshMaterial3d(mat.clone()),
-                        Transform::from_translation(feet)
-                            .with_rotation(Quat::from_rotation_y(turn * std::f32::consts::TAU)),
-                        super::foliage::PressesGrass { len_m: 0.0 },
-                    ))
-                    .id()
+                let stray = bag.species() == Some(sim_core::mob::MOB_STRAY);
+                let scale = if stray {
+                    super::stray::CARCASS_SCALE
+                } else {
+                    Vec3::ONE
+                };
+                let mut e = commands.spawn((
+                    super::WorldEntity,
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(mat.clone()),
+                    Transform::from_translation(feet)
+                        .with_rotation(Quat::from_rotation_y(turn * std::f32::consts::TAU))
+                        .with_scale(scale),
+                    super::foliage::PressesGrass { len_m: 0.0 },
+                ));
+                if stray {
+                    e.insert(super::stray::Stray);
+                } else if bag.species() == Some(sim_core::mob::MOB_CARRIER) {
+                    e.insert(super::carrier::Fallen);
+                }
+                e.id()
             }
             None => commands
                 .spawn((

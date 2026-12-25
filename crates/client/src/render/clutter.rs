@@ -128,7 +128,13 @@ pub const FERN_ATLAS: &str = "textures/fern_card_albedo.png";
 /// of them again would be a second opinion fighting the first
 /// (`props.rs`'s `photo` states the law). What the card takes instead is a
 /// per-instance mean-1 grey, which is rule 7's variation and not a colour.
-const PEBBLE_C: u32 = 0x8a8880;
+/// Dark and a little warm: a stone lies on dirt darker than itself, and at
+/// twice this it drew as a white dot. **(knob)**
+const PEBBLE_C: u32 = 0x67625a;
+/// The share of the ground's pebbles that are drawn. The sim lays one per
+/// 0.64 m cell so no ground is bare; drawn whole, that is a grid of dots.
+/// **(knob)**
+const PEBBLE_KEEP: f32 = 0.45;
 /// A pebble in the desert: pale sandstone, where the beach's is grey
 /// granite. Mixed in by the ground's aridity (`terrain::aridity`). It was an
 /// orange-brown that dotted the pale sand like a rash. **(knob)**
@@ -156,7 +162,7 @@ const TWIG_C: u32 = 0x5a4630;
 const SHARD_C: u32 = 0x7d7a73;
 /// A stone lying in the turf: pale, weathered — the reference game's
 /// meadows are dotted with them, and they read at any distance a tuft does.
-const STONE_C: u32 = 0xa9a59c;
+const STONE_C: u32 = 0x8f8a80;
 
 /// A sprig of grass through the forest litter: a tuft's card, shorter.
 pub const SPRIG_H: f32 = TUFT_H * 0.75;
@@ -549,6 +555,7 @@ fn stone_lin(s: &mut Soup, at: Vec3, yaw: f32, size: Vec3, base: [f32; 3], seed:
 /// A sand pebble on arid ground: the `Clutter::Pebble` arm of `element`, its
 /// grey warmed toward sandstone by `arid`.
 fn desert_pebble(s: &mut Soup, e: &ClutterElem, arid: f32) {
+    let size = pebble_size(e);
     let (g, d) = (linear(PEBBLE_C), linear(DESERT_PEBBLE_C));
     let c = [
         g[0] + (d[0] - g[0]) * arid,
@@ -559,10 +566,26 @@ fn desert_pebble(s: &mut Soup, e: &ClutterElem, arid: f32) {
         s,
         Vec3::new(e.x, e.y, e.z),
         e.yaw as f32 / 256.0 * std::f32::consts::TAU,
-        Vec3::new(0.06, 0.028, 0.05) * e.scale,
+        size,
         c,
         seed_of(e),
     );
+}
+
+/// A pebble's half-extents: most of them small, a few half as big again.
+fn pebble_size(e: &ClutterElem) -> Vec3 {
+    let seed = seed_of(e);
+    let k = 0.5 + 1.1 * hash01(seed, 71) * hash01(seed, 72);
+    Vec3::new(0.06, 0.028, 0.05) * e.scale * k
+}
+
+/// Whether (`x`, `z`), its ground at `y`, is paved: the coast road's
+/// carriageway, or a floor laid flush with the ground (the town's yard, a
+/// depot's). No stone lies about on it.
+fn paved(haven: &terrain::Haven, x: f32, z: f32, y: f32) -> bool {
+    terrain::ring_band(&haven.ring, x, z) == terrain::RoadBand::Carriageway
+        || sim_core::town::ground(&haven.town, x, z, y, 0.0) > sim_core::collide::NO_SURFACE
+        || sim_core::depot::ground(haven, x, z, y, 0.0) > sim_core::collide::NO_SURFACE
 }
 
 /// The size and colour a stone-shaped kind is drawn at: `element`'s pebble and
@@ -570,7 +593,7 @@ fn desert_pebble(s: &mut Soup, e: &ClutterElem, arid: f32) {
 /// numbers.
 fn stone_of(e: &ClutterElem) -> Option<(Vec3, u32)> {
     match e.kind {
-        Clutter::Pebble => Some((Vec3::new(0.06, 0.028, 0.05) * e.scale, PEBBLE_C)),
+        Clutter::Pebble => Some((pebble_size(e), PEBBLE_C)),
         // A stone in the grass: a pebble's shape at two to five times its
         // size, most of them small. 1.3× since 2026-10-17 (operator: "all
         // rocks bigger"), and still under a shin: nothing collides with it.
@@ -1075,6 +1098,11 @@ fn build_tile(
     let mut n_cards = 0usize;
     let mut n_ferns = 0usize;
     for e in buf.iter().take(n) {
+        if matches!(e.kind, Clutter::Pebble | Clutter::Stone | Clutter::Shard)
+            && paved(&haven, e.x, e.z, e.y)
+        {
+            continue;
+        }
         // The Verdigris: dead ground is bare, and its stones are
         // glass. Outside its reach this is one compare.
         let fel = super::blight::live_fel_memo(live, &mut lat, seed, e.x, e.z, e.y);
@@ -1182,6 +1210,9 @@ fn build_tile(
             }
             n_solid += 1;
             desert_pebble(&mut solid, e, arid);
+            continue;
+        }
+        if e.kind == Clutter::Pebble && hash01(seed_of(e), 73) > PEBBLE_KEEP {
             continue;
         }
         if e.kind == Clutter::Shard

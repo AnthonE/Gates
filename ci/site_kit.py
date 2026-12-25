@@ -3884,7 +3884,7 @@ LOOK_SURFACES = {
     "obsidian": ("stone", 1 / 3, 0.0, 0.42), "concrete": ("concrete", 1 / 3, 0.0, 1.0),
     "timber": ("wood", 1.0, 0.0, 0.88), "yard": ("gravel", 1.0, 0.0, 1.0),
     "steel": ("metal", 0.55, 0.0, 1.0), "sheet": ("metal", 0.55, 0.0, 1.0),
-    "cargo": ("metal", 0.55, 0.0, 1.0), "gilt": ("metal", 0.55, 0.9, 0.38),
+    "cargo": ("metal", 0.55, 0.0, 1.0), "gilt": ("ashlar", 0.55, 0.57, 0.32),
     "canvas": ("concrete", 1 / 3, 0.0, 1.0), "lapis": (None, 1.0, 0.0, 0.6),
     "bulb": (None, 1.0, 0.0, 0.6), "leaf": ("grass", 2.0, 0.0, 0.9),
     "paint": ("concrete", 1 / 3, 0.0, 0.7), "ivy": (None, 1.0, 0.0, 0.85),
@@ -3929,12 +3929,12 @@ def look(args):
             mix.blend_type = "MULTIPLY"
             mix.inputs["Factor"].default_value = 1.0
             src = alb.outputs["Color"]
-            if role == "obsidian":
+            if role in ("obsidian", "gilt"):
                 src = None
             if src is not None:
                 nt.links.new(src, mix.inputs[6])
             else:
-                mix.inputs[6].default_value = (0.13, 0.13, 0.15, 1)
+                mix.inputs[6].default_value = (1.0, 0.79, 0.45, 1) if role == "gilt" else (0.13, 0.13, 0.15, 1)
             nt.links.new(vc.outputs["Color"], mix.inputs[7])
             nt.links.new(mix.outputs[2], bsdf.inputs["Base Color"])
             nrm = nt.nodes.new("ShaderNodeTexImage")
@@ -3944,8 +3944,6 @@ def look(args):
             nm = nt.nodes.new("ShaderNodeNormalMap")
             nt.links.new(nrm.outputs["Color"], nm.inputs["Color"])
             nt.links.new(nm.outputs["Normal"], bsdf.inputs["Normal"])
-            if role == "gilt":
-                bsdf.inputs["Base Color"].default_value = (1.0, 0.6, 0.15, 1)
         else:
             nt.links.new(vc.outputs["Color"], bsdf.inputs["Base Color"])
             bsdf.inputs["Emission Color"].default_value = (0.6, 1.4, 4.0, 1) if role == "lapis" else (6, 4.5, 2.2, 1)

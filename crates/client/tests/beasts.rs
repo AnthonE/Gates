@@ -50,6 +50,55 @@ fn bounds(j: &serde_json::Value) -> ([f64; 3], [f64; 3]) {
     (v("min"), v("max"))
 }
 
+/// The first primitive's vertices, glTF frame.
+fn vertices(rel: &str) -> Vec<[f32; 3]> {
+    let j = glb_json(rel);
+    let raw = std::fs::read(asset_path(rel)).unwrap();
+    let json = u32::from_le_bytes(raw[12..16].try_into().unwrap()) as usize;
+    let bin = &raw[20 + json + 8..];
+    let n = |v: &serde_json::Value| v.as_u64().unwrap_or(0) as usize;
+    let a = &j["accessors"][n(&j["meshes"][0]["primitives"][0]["attributes"]["POSITION"])];
+    let view = &j["bufferViews"][n(&a["bufferView"])];
+    let at = n(&view["byteOffset"]) + n(&a["byteOffset"]);
+    let step = n(&view["byteStride"]).max(12);
+    (0..n(&a["count"]))
+        .map(|i| {
+            std::array::from_fn(|k| {
+                let o = at + i * step + k * 4;
+                f32::from_le_bytes(bin[o..o + 4].try_into().unwrap())
+            })
+        })
+        .collect()
+}
+
+/// A carrier's load sits on the back of every tier's stag, and a stray's
+/// eyes are set in the skull of the wolf it wears: both are numbers read off
+/// models somebody can re-make.
+#[test]
+fn the_load_sits_on_the_stag_and_the_eyes_in_the_wolf() {
+    use client::render::{carrier, stray};
+    for (glb, y) in BEAST_GLB[FEL_STAG].iter().zip(carrier::BACK_Y) {
+        let back = vertices(glb)
+            .iter()
+            .filter(|v| v[0].abs() < 0.06 && (v[2] - carrier::SADDLE_Z).abs() < 0.2)
+            .map(|v| v[1])
+            .fold(0.0, f32::max);
+        assert!(
+            (back - y).abs() < 0.04,
+            "{glb}: back at {back}, load at {y}"
+        );
+    }
+    let e = stray::EYE_AT;
+    let near = vertices(BEAST_GLB[FEL_WOLF][stray::TIER])
+        .iter()
+        .map(|v| {
+            let d = [v[0].abs() - e.x, v[1] - e.y, v[2] - e.z];
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+        })
+        .fold(f32::MAX, f32::min);
+    assert!(near < stray::EYE_R_M * 2.0, "{near} m off the skull");
+}
+
 fn arc(states: &[(u8, u8)]) -> ArcView {
     let mut a = ArcView {
         count: states.len() as u8,

@@ -10360,7 +10360,7 @@ pub const OCCUPANT_R_M: [f32; 32] = [
     SAGUARO_R_M,   // Cactus — broad phase; the trunk and SAGUARO_ARM_BOXES are the volume
     0.0,           // WildCorn — passable, like hemp
     0.0,           // WildPumpkin
-    VAULT_R_M,     // Vault — the block's half-diagonal
+    VAULT_R_M,     // Vault — broad phase; VAULT_BOXES is the volume
 ];
 
 /// How high above the slot's own ground each occupant blocks, meters, at a
@@ -10528,14 +10528,15 @@ pub const fn occupant_volume(o: Occupant) -> (f32, f32) {
     }
 }
 
-/// A sealed vault's block: 1.6 m wide, 0.9 m deep, 1.8 m tall, drawn and
-/// collided as its half-diagonal's cylinder (`Occupant::Vault`).
-pub const VAULT_HALF_M: [f32; 3] = [0.8, 0.9, 0.45];
-pub const VAULT_R_M: f32 = 0.9179;
-pub const VAULT_TOP_M: f32 = 1.8;
-const _: () = assert!(
-    VAULT_R_M * VAULT_R_M >= VAULT_HALF_M[0] * VAULT_HALF_M[0] + VAULT_HALF_M[2] * VAULT_HALF_M[2]
-);
+/// A sealed vault (`Occupant::Vault`), on `SHELTER_BOXES`' terms: one block
+/// round a doorway a person walks through, 2.4 m wide, 2.8 m tall and 1.2 m
+/// deep, its door in the +Z face. Solid with the door open or shut: what is
+/// inside is reached from the threshold.
+pub const VAULT_BOXES: [[f32; 6]; 1] = [[0.0, 1.4, 0.0, 2.4, 2.8, 1.2]];
+/// Bounding radius of `VAULT_BOXES`: the block's corner, rounded up.
+pub const VAULT_R_M: f32 = 1.3417;
+/// The block's top.
+pub const VAULT_TOP_M: f32 = 2.8;
 
 /// How far a rock or an ore node stands below the ground at its slot on a
 /// slope: the ground's fall across its footprint, so its downhill edge meets
@@ -10665,6 +10666,9 @@ const _: () = {
     // Every box rests on the ground or on another box: nothing floats.
     assert!(CAR_WRECK_BOXES[0][1] - CAR_WRECK_BOXES[0][4] * 0.5 == 0.0);
     assert!(ROAD_SIGN_BOXES[0][1] - ROAD_SIGN_BOXES[0][4] * 0.5 == 0.0);
+    assert!(boxes_corner_fits(&VAULT_BOXES, VAULT_R_M));
+    assert!(boxes_peak(&VAULT_BOXES) == VAULT_TOP_M);
+    assert!(VAULT_BOXES[0][1] - VAULT_BOXES[0][4] * 0.5 == 0.0);
     // The car is parked along the road, so its half-width (with the yaw
     // jitter) is what has to clear the carriageway, not its length.
     assert!(CAR_WRECK_BOXES[0][3] * 0.5 < JUNK_CAR_CLEAR_M);
@@ -10798,7 +10802,7 @@ pub fn slot_blocks(
             capsule_r,
             capsule_h,
         ),
-        // No floor row in either: `usize::MAX` skips nothing.
+        // No floor row in these three: `usize::MAX` skips nothing.
         Occupant::RoadSign => boxes_block(
             slot,
             &ROAD_SIGN_BOXES,
@@ -10812,6 +10816,16 @@ pub fn slot_blocks(
         Occupant::CarWreck => boxes_block(
             slot,
             &CAR_WRECK_BOXES,
+            usize::MAX,
+            dx,
+            dz,
+            feet_y,
+            capsule_r,
+            capsule_h,
+        ),
+        Occupant::Vault => boxes_block(
+            slot,
+            &VAULT_BOXES,
             usize::MAX,
             dx,
             dz,
@@ -10872,6 +10886,7 @@ pub fn slot_ground(slot: &Slot, x: f32, z: f32, feet_y: f32, capsule_r: f32) -> 
         }
         Occupant::RoadSign => boxes_ground(slot, &ROAD_SIGN_BOXES, dx, dz, lid, capsule_r),
         Occupant::CarWreck => boxes_ground(slot, &CAR_WRECK_BOXES, dx, dz, lid, capsule_r),
+        Occupant::Vault => boxes_ground(slot, &VAULT_BOXES, dx, dz, lid, capsule_r),
         _ => {
             let reach = r * slot.scale + capsule_r;
             if dx * dx + dz * dz >= reach * reach {

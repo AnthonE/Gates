@@ -1046,6 +1046,7 @@ impl Occupants<'_> {
                         | Occupant::WaystationCanopy
                         | Occupant::RoadSign
                         | Occupant::CarWreck
+                        | Occupant::Vault
                 ) || !terrain::slot_blocks(
                     &slot,
                     x,

@@ -25,6 +25,7 @@
 use std::time::Duration;
 
 use bevy::gltf::Gltf;
+use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::prelude::*;
 use client_core::arc::ArcView;
 use sim_core::mob;
@@ -283,6 +284,9 @@ pub struct Beasts {
     /// A turned animal has been seen (`mobs::stream`), so the top tier is
     /// wanted whatever the island's: fetched only once one turns.
     pub want_top: bool,
+    /// A stray has been seen: it wears the wolf's plain model whatever the
+    /// island's tier (`stray::TIER`).
+    pub want_plain_wolf: bool,
 }
 
 impl Beasts {
@@ -319,10 +323,16 @@ pub fn build(
         rigs,
         reported,
         want_top,
+        want_plain_wolf,
     } = &mut *beasts;
     let top = if *want_top { TIERS - 1 } else { tier };
     for (sp, row) in rigs.iter_mut().enumerate() {
-        for t in [tier, top] {
+        let plain = if *want_plain_wolf && sp == FEL_WOLF {
+            super::stray::TIER
+        } else {
+            tier
+        };
+        for t in [tier, top, plain] {
             let rig = &mut row[t];
             if rig.gltf.is_none() {
                 rig.gltf = Some(assets.load(BEAST_GLB[sp][t]));
@@ -465,6 +475,25 @@ pub fn bind(
     }
 }
 
+/// `at`, a place in the animal's own frame at rest (feet at 0, +Z forward),
+/// as a transform under `bone`: what hangs there rides the bone. `None`
+/// until the scene's skin is in.
+pub fn rest_in_bone(
+    root: Entity,
+    bone: Entity,
+    at: Transform,
+    children: &Query<&Children>,
+    skins: &Query<&SkinnedMesh>,
+    poses: &Assets<SkinnedMeshInverseBindposes>,
+) -> Option<Transform> {
+    children.iter_descendants(root).find_map(|e| {
+        let skin = skins.get(e).ok()?;
+        let i = skin.joints.iter().position(|j| *j == bone)?;
+        let inverse = poses.get(&skin.inverse_bindposes)?.get(i)?;
+        Some(Transform::from_matrix(*inverse * at.to_matrix()))
+    })
+}
+
 /// A stable phase in `[0, 1)` per animal, so a herd standing still does not
 /// breathe in unison (`anim::desync`).
 fn desync(e: Entity) -> f32 {
@@ -476,7 +505,7 @@ fn desync(e: Entity) -> f32 {
 /// rate that plants its feet.
 pub fn drive(
     beasts: Res<Beasts>,
-    animals: Query<(&Gait, &Skinned), With<Animal>>,
+    animals: Query<(&Gait, &Skinned, Has<super::stray::Stray>), With<Animal>>,
     mut players: Query<(
         &mut BeastPlayer,
         &mut AnimationPlayer,
@@ -484,7 +513,7 @@ pub fn drive(
     )>,
 ) {
     for (mut bp, mut player, mut transitions) in &mut players {
-        let Ok((gait, s)) = animals.get(bp.root) else {
+        let Ok((gait, s, stray)) = animals.get(bp.root) else {
             continue;
         };
         let rig = &beasts.rigs[s.species][s.tier];
@@ -518,7 +547,11 @@ pub fn drive(
             }
             bp.clip = Some(want);
         }
-        let rate = rate_of(want, gait.speed, mps);
+        let rate = if stray && want == BeastClip::Idle {
+            super::stray::STILL_RATE
+        } else {
+            rate_of(want, gait.speed, mps)
+        };
         if let Some(a) = player.animation_mut(rig.nodes[want.slot()]) {
             a.set_speed(rate);
         }

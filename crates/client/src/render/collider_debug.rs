@@ -112,13 +112,13 @@ pub fn draw(
             if r <= 0.0 {
                 continue;
             }
-            // The two box-shaped occupants publish a BROAD-PHASE radius, not
-            // their volume (`OCCUPANT_R_M` rows 10 and 12), so the ring drawn
+            // The box-shaped occupants publish a BROAD-PHASE radius, not
+            // their volume (`OCCUPANT_R_M`), so the ring drawn
             // for them is honestly wider than what stops a body. Dimmer, so
             // the difference is visible rather than misread as a fat collider.
             let broad = matches!(
                 slot.occupant,
-                Occupant::HavenShelter | Occupant::WaystationCanopy
+                Occupant::HavenShelter | Occupant::WaystationCanopy | Occupant::Vault
             );
             let color = if broad {
                 Color::srgba(0.9, 0.75, 0.2, 0.35)
