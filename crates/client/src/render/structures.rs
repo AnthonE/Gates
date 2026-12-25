@@ -2468,10 +2468,12 @@ pub fn open_shutters_mesh() -> Mesh {
 /// How much of a double door's thickness its leaves' boards are; the battens
 /// and ribs stand out to the rest of it.
 const DOUBLE_LEAF_FRAC: f32 = 0.6;
+/// Their boards' brightness against the wall of the same stuff, linear.
+const DOUBLE_DOOR_GAIN: f32 = 0.5;
 
 /// Double doors, both leaves in one mesh, centred like [`insert_mesh`]: boards
-/// under three battens in wood, a sheet in a ribbed frame in metal, a pull on
-/// each. Open, each leaf stands against its own post's face and lies into the
+/// or a sheet between two uprights, under three battens in wood and ribs in
+/// metal, a pull on each. Open, each leaf stands against its own post's face and lies into the
 /// cell on the +x side, where an open door does.
 pub fn double_door_mesh(metal: bool, open: bool) -> Mesh {
     let [t, h, span] = DEPLOY[sim_core::deploy::ARCH_DOUBLE_DOOR as usize].0;
@@ -2486,12 +2488,12 @@ pub fn double_door_mesh(metal: bool, open: bool) -> Mesh {
         let deep = if tall > wide { t } else { t - 0.008 };
         leaf.push((Vec3::new(deep, tall, wide), Vec3::new(0.0, y, z)));
     };
+    for z in [0.05, w - 0.05] {
+        bar(0.0, z, h, 0.1);
+    }
     if metal {
         for y in [-h * 0.5 + 0.05, 0.0, h * 0.5 - 0.05] {
             bar(y, w * 0.5, 0.1, w);
-        }
-        for z in [0.05, w - 0.05] {
-            bar(0.0, z, h, 0.1);
         }
         for y in [-h * 0.25, h * 0.25] {
             bar(y, w * 0.5, 0.05, w - 0.2);
@@ -2704,6 +2706,17 @@ pub fn build_kit(
             meshes.add(Cuboid::new(w, h, d))
         }
     });
+    // The walls' own wood and sheet a shade down, so the doors stand out of
+    // the frame they hang in rather than reading as more of its wall.
+    let [double_door_wood, double_door_metal] = [MAT_WOOD, MAT_METAL].map(|m| {
+        let mut mat = materials
+            .get(&tier[m as usize][0][0])
+            .cloned()
+            .unwrap_or_default();
+        let c = mat.base_color.to_linear() * DOUBLE_DOOR_GAIN;
+        mat.base_color = Color::linear_rgb(c.red, c.green, c.blue);
+        materials.add(mat)
+    });
     let deploy_mat = std::array::from_fn(|i| match DEPLOY_ASSET[i] {
         None if i as u8 == ARCH_WINDOW_GLASS => materials.add(StandardMaterial {
             base_color: Color::WHITE.with_alpha(WINDOW_GLASS_ALPHA),
@@ -2714,7 +2727,7 @@ pub fn build_kit(
         None if matches!(i as u8, ARCH_WINDOW_BARS | ARCH_GARAGE_DOOR) => {
             tier[MAT_METAL as usize][0][0].clone()
         }
-        None if i as u8 == ARCH_DOUBLE_DOOR => tier[MAT_WOOD as usize][0][0].clone(),
+        None if i as u8 == ARCH_DOUBLE_DOOR => double_door_wood.clone(),
         Some(path) => assets.load(
             GltfAssetLabel::Material {
                 index: 0,
@@ -2732,7 +2745,6 @@ pub fn build_kit(
             })
         }
     });
-    let double_door_metal = tier[MAT_METAL as usize][0][0].clone();
     // The piece meshes, from the shared table and nowhere else. Dedup is by
     // exact (kind, size) — the sizes that repeat are the same expressions
     // evaluated twice, so `==` is the right comparison and a near-miss
