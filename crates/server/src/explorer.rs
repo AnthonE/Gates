@@ -2516,8 +2516,13 @@ impl Survivor {
         };
         let intent = self.unwedge(intent, &body, tick);
         // A stranger near is kept in view while the goal runs, and no
-        // swing goes where the eyes are not.
-        let intent = match self.combat.watch(&self.tracks, &self.book, me, tick) {
+        // swing goes where the eyes are not. Nor does a press: the frame a
+        // door is opened on looks at the door.
+        let watched = match self.outbox {
+            None => self.combat.watch(&self.tracks, &self.book, me, tick),
+            Some(_) => None,
+        };
+        let intent = match watched {
             Some(look) => Intent {
                 look,
                 buttons: intent.buttons & !BTN_PRIMARY,
