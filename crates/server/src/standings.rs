@@ -2192,7 +2192,7 @@ mod tests {
             fed: vec![(BOT.into(), 40, "BOT".into())],
         });
         s.save_now().unwrap();
-        let mut s = open(1);
+        let s = open(1);
         assert_eq!(s.crown.as_ref().map(|c| c.took.len()), Some(3));
         s.save_now().unwrap();
         let closed = close_wipe(&base, 1, &Prizes::default(), &Exits::default()).unwrap();

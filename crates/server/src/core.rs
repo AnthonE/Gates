@@ -12229,6 +12229,65 @@ mod tests {
         core
     }
 
+    /// `/hall blank` through the chat lane: a stranger's changes nothing, and
+    /// an admin's takes the name off the stone at once.
+    #[test]
+    fn an_admin_blanks_a_name_on_the_stone() {
+        const ADMIN: &str = "0x00112233445566778899aabbccddeeff00112233";
+        const OTHER: &str = "0xffeeddccbbaa99887766554433221100ffeeddcc";
+        let dir = std::env::temp_dir().join(format!("gates-blank-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = dir.join("world.bin");
+        let hall = format!("crown\t1\t1\t2\ntook\t1\t{OTHER}\tRude Bob\ntook\t1\t{ADMIN}\tHAZEL\n");
+        std::fs::write(crate::standings::hall_path(&base), hall).unwrap();
+        let stats = std::sync::Arc::new(ShardStats::default());
+        let mut core = ShardCore::new(SEED);
+        core.standings = crate::standings::Standings::open(
+            Default::default(),
+            Default::default(),
+            Some(&base),
+            2,
+        );
+        core.tell_last_crown();
+        assert_eq!(core.arc_text.last_crown, "RUDEBOB HAZEL");
+        core.install_admins(crate::admin::Admins::parse(ADMIN).unwrap());
+        for (slot, key) in [ADMIN, OTHER].into_iter().enumerate() {
+            let id = protocol::player_id(1, slot);
+            let key = PlayerKey::new(key.as_bytes());
+            assert!(core.connect_as(slot, id, key, None).is_some());
+        }
+        core.tick_bare(&stats, |_, _, _| true);
+        let (tx, _rx) = rtrb::RingBuffer::new(64);
+        let mut log = crate::anomaly::Sink::new(tx, stats.clone());
+        for (slot, after) in [(1, "RUDEBOB HAZEL"), (0, "HAZEL AND 1 MORE")] {
+            core.push_chat(
+                slot,
+                ChatMsg {
+                    channel: protocol::Channel::Global,
+                    text: protocol::ChatText::sanitize(b"/hall blank rude bob").unwrap(),
+                },
+            );
+            let mut save_now = false;
+            let mut ops = Ops {
+                log: &mut log,
+                admin_tx: None,
+                admin_answers: None,
+                save_now: &mut save_now,
+            };
+            let mut said = String::new();
+            core.tick(&stats, &mut ops, |lane, _, bytes| {
+                if let (Lane::Event, Ok(EventMsg::Chat { text, .. })) = (lane, decode_event(bytes))
+                {
+                    said.push_str(&String::from_utf8_lossy(text.as_bytes()));
+                }
+                true
+            });
+            assert_eq!(core.arc_text.last_crown, after);
+            assert_eq!(said.contains("rude bob blanked in 1 place"), slot == 0);
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// `/suspects`: an admin hears the window's flags a line each, newest
     /// first, or that there are none, and the act is logged; a stranger hears
     /// nothing and the refusal is logged, as for `/kick`.
