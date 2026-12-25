@@ -6046,7 +6046,15 @@ fn nothing_a_kiosk_sells_is_worth_more_than_it_cost() {
         );
     }
     assert!(sold > 0);
-    // The table the shard reads, hundredths a unit: 12 JUNK for 50 fuel.
-    let fuel = c.item_index("item.lowgrade").expect("fuel") as usize;
-    assert_eq!(c.bake_worth()[fuel], 8);
+    // And in the table the shard reads, hundredths a unit.
+    let table = c.bake_worth();
+    let baked = |id: &str| table[c.item_index(id).expect("an item") as usize];
+    for o in c.vendors.iter().flat_map(|v| &v.offer) {
+        if o.pay == "item.junk" {
+            let got = u32::from(o.get_n) * baked(&o.get);
+            let paid = u32::from(o.pay_n) * baked("item.junk");
+            assert!(got <= paid, "{} scores {got} for {paid} baked", o.get);
+        }
+    }
+    assert_eq!(baked("item.lowgrade"), 7, "12 JUNK for 50");
 }

@@ -114,7 +114,7 @@ fn worth_at(c: &Content, item: &str, depth: u32) -> f64 {
 /// The cheapest a kiosk sells one `item` for, in what the JUNK is worth;
 /// `None` for what no kiosk sells. An offer behind an unlock counts: the
 /// boards are read at the wipe, when it is long open.
-fn kiosk_price(c: &Content, item: &str) -> Option<f64> {
+pub(crate) fn kiosk_price(c: &Content, item: &str) -> Option<f64> {
     const JUNK: &str = "item.junk";
     c.vendors
         .iter()

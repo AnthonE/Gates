@@ -72,7 +72,10 @@ pub fn check_island(seed: u64, haven: &Haven) -> Result<u32, String> {
     let (y, x, z) = highest_ground(seed);
     if y + HEADROOM_M > WIRE_TOP_M {
         return Err(format!(
-            "island refused: seed {seed} peaks at {y:.1} m, at ({x:.0}, {z:.0}). A base              built on it reaches {:.1} m, and the wire carries a player no higher than              {WIRE_TOP_M:.1} m: up there they would get no snapshots. Pick a seed whose              highest ground is under {:.1} m.",
+            "island refused: seed {seed} peaks at {y:.1} m, at ({x:.0}, {z:.0}). A base \
+             built on it reaches {:.1} m, and the wire carries a player no higher than \
+             {WIRE_TOP_M:.1} m: up there they would get no snapshots. Pick a seed whose \
+             highest ground is under {:.1} m.",
             y + HEADROOM_M,
             WIRE_TOP_M - HEADROOM_M,
         ));

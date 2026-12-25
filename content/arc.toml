@@ -293,8 +293,8 @@ lines = [
 [[speaker.topic]]
 title = "THE GATE"
 lines = [
-    { when = "sealed:work.gate", text = "You walk under it every day. The ring over the street was whole once, and it held something shut. It wakes after every work out there. When it does, it will want more than any of them." },
-    { when = "open:work.gate", text = "The terminal under the ring has woken. Metal, low grade, gears and the old salvage, more than the whole island has carried anywhere. It opens when the bars are full, or on its own hour. Either way, something comes through." },
+    { when = "sealed:work.gate", text = "You walk under it every day. The ring over the street was whole once, and it held something shut. It wakes after every work out there, and it will want the dearest things you have." },
+    { when = "open:work.gate", text = "The terminal under the ring has woken. Metal, low grade, gears and the old salvage: the dearest things on the island, and plenty of each. It opens when the bars are full, or on its own hour. Either way, something comes through." },
     { when = "counting:work.gate", text = "It is counting. Hear that? Bring your people inside your walls and keep them quiet. When it opens, everything out there will hear a hammer from half as far again as it does now." },
     { text = "It is open. Whatever it held shut is out among the trees now, and it hears everything. A quiet base is a living one." },
 ]

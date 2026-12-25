@@ -4428,6 +4428,26 @@ impl World {
         self.arrows.clear_hurls();
     }
 
+    /// The floor at (`x`, `z`) under a struck thing a body walks over;
+    /// `None` for anything else struck, or on bare ground.
+    fn floor_under(
+        &self,
+        s: &crate::ranged::Struck,
+        x: f32,
+        z: f32,
+    ) -> Option<crate::collide::PieceHit> {
+        if !s.low {
+            return None;
+        }
+        let (cx, cz, level, loc) = (s.at.cx, s.at.cz, s.at.level, s.at.loc);
+        let rec = &self.deploys.entries()[self.deploys.find_index(cx, cz, level, loc)?];
+        let (rx, rz) = rec.xz();
+        let cols = self.pieces.cols();
+        let y = crate::deploy::built_floor(self.seed, &self.haven, cols, cx, cz, level, rx, rz)?;
+        let at = (x, y, z);
+        crate::collide::shot_floor(self.seed, &self.haven, cols, at, crate::ranged::ARROW_R_M)
+    }
+
     /// Blow up each exploding round that came down this tick where it
     /// stopped (`charge::blast`), then lay down its dead and land its
     /// animals the way a fuse's are (`charge::tick_fuses`' caller).
@@ -4460,9 +4480,12 @@ impl World {
             let blast = crate::charge::Blast {
                 at: (x, y, z),
                 cell,
-                struck: b
-                    .struck
-                    .map(|s| (s.at.cx, s.at.cz, s.at.level, s.at.loc, s.deploy)),
+                // A floor is struck through what lies on it: a rug takes the
+                // splash and saves the floor nothing.
+                struck: b.struck.map(|s| match self.floor_under(&s, x, z) {
+                    Some(p) => (p.cx, p.cz, p.level, p.loc, false),
+                    None => (s.at.cx, s.at.cz, s.at.level, s.at.loc, s.deploy),
+                }),
                 structure: b.blast.structure,
                 damage: b.blast.damage,
                 blast_cm: b.blast.blast_cm,

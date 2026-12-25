@@ -124,6 +124,8 @@ pub struct Base {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snap {
     pub tick: u64,
+    /// The day clock (`weather::day_tick`): the wipe's last night moves it.
+    pub day_tick: u64,
     pub players: u32,
     pub people: Vec<Person>,
     pub bases: Vec<Base>,
@@ -653,8 +655,8 @@ impl Web {
         serde_json::json!({
             "at": now,
             "tick": self.snap.tick,
-            "day": sim_core::world::day_frac(self.snap.tick),
-            "night": sim_core::world::is_night(self.snap.tick),
+            "day": sim_core::world::day_frac(self.snap.day_tick),
+            "night": sim_core::world::is_night(self.snap.day_tick),
             "players": self.snap.players,
             "wallet": wallet,
             "me": me.map(person),
@@ -1248,6 +1250,7 @@ mod tests {
         w.take(
             ToWeb::Snap(Snap {
                 tick: 10,
+                day_tick: 10,
                 players: 3,
                 people: vec![who(&me, 1, 1), who("0xbb", 2, 1), who("0xcc", 3, 0)],
                 bases: vec![

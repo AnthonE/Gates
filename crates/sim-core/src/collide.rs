@@ -1976,6 +1976,19 @@ pub fn shot_hit(
         .map(|(h, insert)| (h.hit, insert))
 }
 
+/// The floor, roof or flight a shot at (`x`, `y`, `z`) is in: [`shot_hit`]
+/// with no edge asked, for what lies *under* a thing already struck.
+pub fn shot_floor(
+    seed: u64,
+    haven: &crate::terrain::Haven,
+    cols: &ColIndex,
+    (x, y, z): (f32, f32, f32),
+    r: f32,
+) -> Option<PieceHit> {
+    let yf = |h: &Hull| hull_y(seed, haven, cols, h);
+    cols.hulls.shot_bodies(&yf, x, z, y, r).map(|h| h.hit)
+}
+
 /// Whether anything built stops the shot — [`shot_stop`] with the address
 /// discarded. The two are one walk: this is the question the collision
 /// suite has always asked, kept spelled as a predicate so a caller that

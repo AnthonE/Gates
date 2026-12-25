@@ -2399,7 +2399,13 @@ impl Content {
         for it in &self.items {
             if let Some(i) = self.item_index(&it.id) {
                 let w = crate::balance::worth_minutes(self, &it.id) * 100.0;
-                out[i as usize] = w.round().clamp(0.0, u32::MAX as f64) as u32;
+                // What a kiosk sells rounds down, or the rounding itself
+                // would make buying it pay.
+                let w = match crate::balance::kiosk_price(self, &it.id) {
+                    Some(_) => (w + 1e-6).floor(),
+                    None => w.round(),
+                };
+                out[i as usize] = w.clamp(0.0, u32::MAX as f64) as u32;
             }
         }
         out

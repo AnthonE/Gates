@@ -1669,6 +1669,7 @@ impl ShardCore {
             .count() as u32;
         self.companion.send(ToWeb::Snap(Snap {
             tick: self.world.tick,
+            day_tick: sim_core::weather::day_tick(self.world.tick, &self.world.env),
             players,
             people,
             bases,
