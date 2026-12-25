@@ -959,9 +959,10 @@ impl Route {
         self.mark = Some((tick, body.qx, body.qz));
         let moved = ((body.qx - qx) as f32 * POS_XZ_Q).hypot((body.qz - qz) as f32 * POS_XZ_Q);
         if moved >= STALL_M {
-            if self.unstick == Unstick::Strafe {
+            if self.unstick == Unstick::Strafe && self.far.state() == Search::Idle {
                 // The path was from where it stood: the rest of it, from a
-                // side-step away, leads into what it stepped round.
+                // side-step away, leads into what it stepped round. (The
+                // long way round has its own points to keep to.)
                 self.path.clear();
                 self.last = None;
             }
