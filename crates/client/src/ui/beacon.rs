@@ -7,7 +7,7 @@ use protocol::WireBeacon;
 use sim_core::beacon::{lands_at, BEACON_PLANE};
 use sim_core::limits::TICK_HZ;
 
-/// What a supply crate is called, on its prompt, its panel and the compass.
+/// What a supply crate is called, on its prompt and its panel.
 pub const CRATE_NAME: &str = "SUPPLY CRATE";
 
 /// Where an announced crate is in its few minutes.

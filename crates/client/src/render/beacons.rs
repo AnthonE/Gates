@@ -72,6 +72,11 @@ const PUFFS_SHUT: f32 = 4.4;
 const PUFFS_OPEN: f32 = 1.6;
 const PUFF_S: f32 = 17.0;
 const PUFF_RISE: f32 = 5.0;
+/// From this far off the column is drawn larger with distance, to this many
+/// times over: it is a sign first, and at its own size a kilometre of haze
+/// leaves nothing of it.
+const SMOKE_GROWS_M: f32 = 300.0;
+const SMOKE_GROWS_MAX: f32 = 3.0;
 /// Past this the column is a hair on the haze and is not thrown.
 const SMOKE_FAR_M: f32 = 2_200.0;
 
@@ -732,14 +737,15 @@ pub fn stream(
             while l.owed >= 1.0 {
                 l.owed -= 1.0;
                 l.puffs = l.puffs.wrapping_add(1);
-                puff(&mut fx, l.puffs, at + Vec3::Y * 0.6, &weather);
+                let big = (dist / SMOKE_GROWS_M).clamp(1.0, SMOKE_GROWS_MAX);
+                puff(&mut fx, l.puffs, at + Vec3::Y * 0.6, &weather, big);
             }
         }
     }
 }
 
-/// One puff of the column.
-fn puff(fx: &mut Fx, n: u32, at: Vec3, weather: &super::weather::WeatherNow) {
+/// One puff of the column, `big` times its size.
+fn puff(fx: &mut Fx, n: u32, at: Vec3, weather: &super::weather::WeatherNow, big: f32) {
     let side = |k| roll(n, k) * 2.0 - 1.0;
     let lean = weather.wind_dir * (0.6 + 2.6 * weather.wind);
     // Dark: it is looked for against the sky, and pale smoke is a cloud there.
@@ -751,12 +757,12 @@ fn puff(fx: &mut Fx, n: u32, at: Vec3, weather: &super::weather::WeatherNow) {
         pos: (at + Vec3::new(side(1) * 0.25, 0.0, side(2) * 0.25)).into(),
         vel: Vec3::new(
             lean.x + side(1) * 0.35,
-            PUFF_RISE * (0.85 + 0.3 * roll(n, 3)),
+            PUFF_RISE * big * (0.85 + 0.3 * roll(n, 3)),
             lean.y + side(2) * 0.35,
         )
         .into(),
-        size0: 0.8,
-        size1: 8.5,
+        size0: big,
+        size1: 10.0 * big,
         c0: [grey, grey, grey * 1.02, 0.95],
         c1: [grey * 1.8, grey * 1.8, grey * 1.85, 0.0],
         roll: roll(n, 5) * TAU,

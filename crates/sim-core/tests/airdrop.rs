@@ -4,6 +4,7 @@
 
 use sim_core::backpack::{BackpackContent, SUPPLY_OWNER};
 use sim_core::beacon::{self, Beacon, BeaconDef, Beacons, BEACON_PLANE};
+use sim_core::fmath::fabs;
 use sim_core::gather::{GatherContent, ItemStack};
 use sim_core::limits::INV_SLOTS;
 use sim_core::loot::{LootContent, LootEntryDef, LootTableDef, LOOT_GREEN, LOOT_SUPPLY};
@@ -156,11 +157,11 @@ fn the_flight_is_one_line_and_the_crate_falls_off_it() {
     let b = send(&mut world(SEED, 3), 0);
     let (x, y, z) = b.pos();
     let (px, py, pz) = beacon::plane_at(&b, b.at as f64).expect("overhead as it lets go");
-    assert!((px - x).abs() < 0.01 && (pz - z).abs() < 0.01);
+    assert!(fabs(px - x) < 0.01 && fabs(pz - z) < 0.01);
     assert_eq!(beacon::crate_y(&b, b.at as f64), Some(py));
     assert_eq!(beacon::crate_y(&b, b.at as f64 - 1.0), None);
     let down = beacon::lands_at(&b);
-    assert!((beacon::crate_y(&b, down as f64).unwrap() - y).abs() < 0.001);
+    assert!(fabs(beacon::crate_y(&b, down as f64).unwrap() - y) < 0.001);
     assert!(beacon::crate_y(&b, down as f64 - 2.0).unwrap() > y);
     // It enters and leaves off the island, whichever way it flies.
     for yaw in 0..=255u8 {
