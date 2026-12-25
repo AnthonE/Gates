@@ -188,6 +188,7 @@ struct ArcFile {
     mechanism: Vec<Mechanism>,
     #[serde(default)]
     standings: schema::Standings,
+    seal: schema::Seal,
 }
 
 /// The whole validated content set. Construction is the only way in, so
@@ -258,6 +259,8 @@ pub struct Content {
     pub mechanisms: Vec<Mechanism>,
     /// What the standings rank (`arc.toml` `[standings]`).
     pub standings: schema::Standings,
+    /// The labs' inner steel door (`arc.toml` `[seal]`).
+    pub seal: schema::Seal,
     pub balance: Balance,
     anchors: Anchors,
 }
@@ -368,6 +371,7 @@ impl Content {
             inscriptions: arc.inscription,
             mechanisms: arc.mechanism,
             standings: arc.standings,
+            seal: arc.seal,
             balance,
             anchors: Anchors::default(),
         };

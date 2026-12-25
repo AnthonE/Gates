@@ -195,6 +195,9 @@ impl Charges {
 /// worth saying out loud, because every other address-taking verb in this
 /// crate has one and a later pass copying the pattern would reintroduce it
 /// as a "fix".
+///
+/// `seal` is where a lab's shut seal stands when the address is one's
+/// (`lab::seal_addr`): in no store, and planted on like a wall.
 #[allow(clippy::too_many_arguments)]
 pub fn place(
     bc: &BuildContent,
@@ -210,6 +213,7 @@ pub fn place(
     cz: u16,
     level: u8,
     loc: u8,
+    seal: Option<(f32, f32)>,
     events: &mut EventQueue,
 ) {
     // The hand decides what is planted and pays for it. An empty hand, a
@@ -227,7 +231,9 @@ pub fn place(
         events.push(EV_BUILD_REFUSED, p.id, REFUSE_B_SAFE, 0);
         return;
     }
-    let found = if deploy {
+    let found = if seal.is_some() {
+        Some(0)
+    } else if deploy {
         deploys.find_index(cx, cz, level, loc)
     } else {
         pieces.find_index(cx, cz, level, loc)
@@ -239,7 +245,9 @@ pub fn place(
     // An inert row is refused rather than charged against, `repair`'s
     // check for `repair`'s reason: a content table swapped under a live
     // store must refuse, never index out of bounds (wall 5).
-    let row = if deploy {
+    let row = if seal.is_some() {
+        0
+    } else if deploy {
         let rec = deploys.entries()[i];
         if rec.row as u16 >= dc.def_count || dc.defs[rec.row as usize].hp == 0 {
             events.push(EV_BUILD_REFUSED, p.id, REFUSE_B_PIECE, 0);
@@ -267,7 +275,9 @@ pub fn place(
     // outside the tool cupboard's reach with no way for the owner to
     // answer. Content sets the arm's length; the sim sets the ceiling.
     let reach_m = (def.reach_cm as f32 * 0.01).min(BUILD_REACH_M);
-    let (ax, az) = if deploy {
+    let (ax, az) = if let Some(at) = seal {
+        at
+    } else if deploy {
         crate::deploy::rec_anchor(pieces.cols(), &deploys.entries()[i])
     } else {
         pieces.anchor_of(&pieces.entries()[i])
@@ -468,10 +478,12 @@ fn falloff(full: u16, d_cm: i64, blast_cm: u16) -> u16 {
 /// landed by the world afterwards through `mob::hurt_slot` (the arrow's
 /// path: flight, retarget, hitmarker, carcass), which needs stores the fuse
 /// pass does not hold. Exactly bounded: one cell per roster slot. `by` is
-/// the planter of the first charge that reached the animal.
+/// the planter of the first charge that reached the animal. And what is owed
+/// to each lab's seal, for the same reason (`World::hurt_seals`).
 pub struct BlastMobs {
     pub dmg: [u16; crate::limits::MAX_MOBS],
     pub by: [u32; crate::limits::MAX_MOBS],
+    pub seals: [u16; crate::limits::MAX_LABS],
 }
 
 impl Default for BlastMobs {
@@ -485,6 +497,7 @@ impl BlastMobs {
         Self {
             dmg: [0; crate::limits::MAX_MOBS],
             by: [0; crate::limits::MAX_MOBS],
+            seals: [0; crate::limits::MAX_LABS],
         }
     }
 }
@@ -535,7 +548,7 @@ pub fn tick_fuses(
         set_off += 1;
         if let Some(item) = dud(secret, cc, &c) {
             // Out, not blown: it falls from where it was stuck.
-            let (x, z) = epicentre(pieces, deploys, &c);
+            let (x, z) = epicentre(haven, pieces, deploys, &c);
             let y = floor_y(seed, haven, pieces, deploys, &c) + 0.8;
             duds.push(item, x, y, z);
             charges.remove_at(i);
@@ -557,8 +570,17 @@ pub fn tick_fuses(
 /// it. A charge on a piece, or on a door, is at `build::anchor` as before —
 /// or, on a piece the grid cannot name, at the piece's own middle
 /// (`Pieces::anchor_of`), and on a door in one's doorway at the doorway's
-/// (`deploy::posed_insert`).
-pub fn epicentre(pieces: &Pieces, deploys: &Deploys, c: &ChargeRec) -> (f32, f32) {
+/// (`deploy::posed_insert`). On a lab's seal, the leaf's outer face.
+pub fn epicentre(
+    haven: &crate::terrain::Haven,
+    pieces: &Pieces,
+    deploys: &Deploys,
+    c: &ChargeRec,
+) -> (f32, f32) {
+    if let Some(at) = on_seal(haven, c) {
+        let (x, _, z) = at.off(crate::lab::SEAL_FACE_M, 0.0);
+        return (x, z);
+    }
     if c.deploy && !crate::deploy::is_edge_loc(c.loc) {
         return match deploys.find(c.cx, c.cz, c.level, c.loc) {
             Some(rec) => rec.xz(),
@@ -572,6 +594,12 @@ pub fn epicentre(pieces: &Pieces, deploys: &Deploys, c: &ChargeRec) -> (f32, f32
         Some(rec) => pieces.anchor_of(rec),
         None => anchor(c.cx, c.cz, c.loc),
     }
+}
+
+/// The lab's seal a charge is planted on.
+fn on_seal(haven: &crate::terrain::Haven, c: &ChargeRec) -> Option<crate::lab::SealAt> {
+    let k = crate::lab::seal_of(c.deploy, (c.cx, c.cz, c.level, c.loc))?;
+    crate::lab::seal_at(&haven.marks, k)
 }
 
 /// The posed piece a charge is planted on, while it stands.
@@ -615,6 +643,9 @@ fn floor_y(
     deploys: &Deploys,
     c: &ChargeRec,
 ) -> f32 {
+    if let Some(at) = on_seal(haven, c) {
+        return at.floor_y;
+    }
     if let Some(at) = posed_door(pieces, c) {
         return at.floor_y;
     }
@@ -660,7 +691,7 @@ fn detonate(
     hit_mobs: &mut BlastMobs,
     events: &mut EventQueue,
 ) {
-    let (ax, az) = epicentre(pieces, deploys, c);
+    let (ax, az) = epicentre(haven, pieces, deploys, c);
     let ay = floor_y(seed, haven, pieces, deploys, c);
     let cell = |v: f32| {
         crate::build::build_cell_of(v).clamp(0, crate::limits::MAX_BUILD_COORD as i32 - 1) as u16
@@ -679,7 +710,7 @@ fn detonate(
         owner: c.owner,
         mark_lift: WAIST_M,
     };
-    let seen = seen_from(pieces, doors, c, b.at);
+    let seen = seen_from(haven, pieces, doors, c, b.at);
     blast_seen(
         seed, haven, bc, dc, cc, &b, &seen, pieces, deploys, players, budget, kills, mobs,
         hit_mobs, events,
@@ -786,8 +817,14 @@ impl Seen {
 /// does, so a satchel on a floor no longer reaches the room below it, nor
 /// one on an outer wall the room behind the next. A flight is open stairs
 /// and sees everything; a piece already gone is looked out from where it
-/// stood.
-fn seen_from(pieces: &Pieces, doors: u32, c: &ChargeRec, (ax, ay, az): (f32, f32, f32)) -> Seen {
+/// stood. A seal's is its outer face alone, the one side it is reached from.
+fn seen_from(
+    haven: &crate::terrain::Haven,
+    pieces: &Pieces,
+    doors: u32,
+    c: &ChargeRec,
+    (ax, ay, az): (f32, f32, f32),
+) -> Seen {
     use crate::build::BUILD_CELL_M;
     use crate::hull::{HULL_DIAG, HULL_EDGE, HULL_HALF, HULL_RISER, HULL_TRI};
     use crate::reach::{DOOR_SIDE_M, LIFT_M};
@@ -802,6 +839,10 @@ fn seen_from(pieces: &Pieces, doors: u32, c: &ChargeRec, (ax, ay, az): (f32, f32
             s.n += 1;
         }
     };
+    if let Some(at) = on_seal(haven, c) {
+        push(at.off(crate::lab::SEAL_FACE_M, WAIST_M));
+        return s;
+    }
     let hull = if c.deploy && !crate::deploy::is_edge_loc(c.loc) {
         None
     } else {
@@ -855,6 +896,9 @@ fn seen_from(pieces: &Pieces, doors: u32, c: &ChargeRec, (ax, ay, az): (f32, f32
     }
     s
 }
+
+/// A blast this near a seal's leaf went off against it, metres.
+const SEAL_STRUCK_M: f32 = 0.25;
 
 /// How far above its feet an animal is looked at by a blast, metres.
 const MOB_MID_M: f32 = 0.5;
@@ -1020,6 +1064,22 @@ fn blast_seen(
             ));
             hidden_mobs[slot] = !seen.sees(seed, haven, cols, &[(mx, base + MOB_MID_M, mz)]);
         }
+    }
+
+    // --- the labs' seals, owed now and landed by the world: in full for the
+    // one the charge is stuck to or a rocket met, else by how far off its
+    // leaf the blast is.
+    for (k, owed) in hit_mobs.seals.iter_mut().enumerate() {
+        let Some(d) = crate::lab::seal_dist(&haven.marks, k, ax, ay, az) else {
+            continue;
+        };
+        let (cx, cz, level, loc) = crate::lab::seal_addr(k);
+        let scaled = if d < SEAL_STRUCK_M || seen.host == Some((cx, cz, level, loc, true)) {
+            c.structure
+        } else {
+            falloff(c.structure, (d * 100.0) as i64, blast)
+        };
+        *owed = owed.saturating_add(scaled);
     }
 
     // --- structures: collect addresses, then re-resolve and damage. The

@@ -2627,6 +2627,26 @@ impl Content {
                 wc.convoy_every = w.convoy_minutes as u64 * 60 * TICK_HZ as u64;
             }
         }
+        let s = &self.seal;
+        let ticks = |m: u32| (1..=600).contains(&m).then(|| m * 60 * TICK_HZ);
+        wc.seal = match (
+            u16::try_from(s.hp),
+            ticks(s.open_minutes),
+            ticks(s.mend_minutes),
+        ) {
+            (Ok(hp), Some(open_ticks), Some(mend_ticks)) if hp > 0 => sim_core::lab::SealDef {
+                hp,
+                open_ticks,
+                mend_ticks,
+            },
+            _ => {
+                return Err(format!(
+                    "arc: [seal] hp {} for {} min, mending in {}: hp is 1–65535 and each \
+                     span 1–600 minutes",
+                    s.hp, s.open_minutes, s.mend_minutes
+                ))
+            }
+        };
         wc.count = self.works.len() as u8;
         for (i, e) in self.arc_effects.iter().enumerate() {
             let unlock = self

@@ -2040,17 +2040,24 @@ pub fn feed(
         if feed.applied2 & client_core::core::APPLIED2_CHARGE != 0 {
             let (cx, cz, level, loc, _row, fuse) = core.charge_placed;
             if fuse > 0 {
-                let plate = core.pieces.cols().plate(cx, cz).unwrap_or(0);
-                // The piece it is stuck to: a spelled id names one the grid
-                // cannot (freeform W2), and the mirror says where it is.
-                let at = super::structures::addr_root(
-                    world.seed,
-                    &world.haven,
-                    core.pieces.store(),
-                    (cx, cz, level, loc),
-                    plate,
-                )
-                .translation;
+                let seal = sim_core::lab::seal_of(core.charge_deploy, (cx, cz, level, loc))
+                    .and_then(|k| sim_core::lab::seal_at(&world.haven.marks, k));
+                let at = if let Some(s) = seal {
+                    Vec3::new(s.x, s.floor_y, s.z)
+                } else {
+                    let plate = core.pieces.cols().plate(cx, cz).unwrap_or(0);
+                    // The piece it is stuck to: a spelled id names one the
+                    // grid cannot (freeform W2), and the mirror says where
+                    // it is.
+                    super::structures::addr_root(
+                        world.seed,
+                        &world.haven,
+                        core.pieces.store(),
+                        (cx, cz, level, loc),
+                        plate,
+                    )
+                    .translation
+                };
                 sound.play(Request::at(Cue::Fuse, [at.x, at.y + 1.0, at.z]));
             }
         }

@@ -144,8 +144,11 @@ pub fn drop_give_hold(mut give: ResMut<Give>) {
 /// Always what the crosshair is on, never merely the nearest to the feet:
 /// a hammer, a charge or `Backspace` acting on a wall the player is not
 /// looking at is the wrong wall.
+///
+/// Beside it, whether that is a lab's shut seal: the prompt's business, and
+/// a charge's, which then has it as the target.
 #[derive(Resource, Default)]
-pub struct Near(pub Option<Target>);
+pub struct Near(pub Option<Target>, pub bool);
 
 /// Resolve the pick from the predictor's own position and the sim's own
 /// bearing.
@@ -649,7 +652,20 @@ pub fn resolve(
             core.deploy_defs_have,
         )
     });
-    near.0 = seen.or_else(|| {
+    // A lab's seal: a target to a charge in hand and to nothing else.
+    let charge = crate::ui::hold::click_in_hand(
+        &core.catalog,
+        &core.research,
+        &core.deploy_defs,
+        core.deploy_defs_have,
+        &core.inv,
+        sel,
+    ) == crate::ui::hold::Click::Charge;
+    let seal = world
+        .as_deref()
+        .and_then(|w| structure::seal_ahead(&w.haven.marks, core.card_doors, (x, z), eye, dir));
+    near.1 = seal.is_some();
+    near.0 = seal.filter(|_| charge).or(seen).or_else(|| {
         structure::struck(
             built?,
             (x, z),

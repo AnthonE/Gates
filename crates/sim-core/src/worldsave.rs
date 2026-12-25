@@ -275,6 +275,9 @@ pub const BLIGHT_SAVE_BYTES: usize = 4;
 /// lands after a restart.
 pub const BEACON_SAVE_BYTES: usize = crate::limits::MAX_BEACONS * crate::beacon::BEACON_BYTES;
 
+/// The head's seals (`lab::Seal`), one a lab: a breach outlasts a restart.
+pub const SEAL_SAVE_BYTES: usize = crate::limits::MAX_LABS * crate::lab::SEAL_BYTES;
+
 /// The head's works block: every slot, written whether or not content
 /// names a work there, so the head stays a fixed size.
 pub const WORKS_SAVE_BYTES: usize = crate::limits::MAX_WORKS * crate::works::WORK_BYTES;
@@ -306,6 +309,7 @@ pub const HEAD_BYTES: usize = 2
     + ARC_SAVE_BYTES
     + BLIGHT_SAVE_BYTES
     + BEACON_SAVE_BYTES
+    + SEAL_SAVE_BYTES
     + SECTION_COUNTS;
 /// Twelve `u16` counts and one `u32` (`slot_lives`, whose cap is 16 384 and
 /// so does not fit a `u16` with room to be over-cap and *refused* rather
@@ -684,6 +688,9 @@ pub fn encode(w: &World, out: &mut [u8]) -> Result<usize, WorldSaveError> {
     o.u32(w.blight_salt);
     for b in w.beacons.b.iter() {
         o.bytes(&b.to_bytes());
+    }
+    for s in w.seals.iter() {
+        o.bytes(&s.to_bytes());
     }
 
     // Bodies. Everyone in the file is written as a sleeper *by the loader*,
@@ -1204,6 +1211,14 @@ pub fn decode_into(w: &mut World, blob: &[u8]) -> Result<(), WorldSaveError> {
         if !b.sane() {
             return Err(WorldSaveError::BadBeacon);
         }
+    }
+    let mut seals = [crate::lab::Seal::default(); crate::limits::MAX_LABS];
+    for s in seals.iter_mut() {
+        let raw: &[u8; crate::lab::SEAL_BYTES] = r
+            .take(crate::lab::SEAL_BYTES)?
+            .try_into()
+            .map_err(|_| WorldSaveError::Truncated)?;
+        *s = crate::lab::Seal::from_bytes(raw);
     }
 
     let n_players = r.count(MAX_PLAYERS)?;
@@ -2254,6 +2269,7 @@ pub fn decode_into(w: &mut World, blob: &[u8]) -> Result<(), WorldSaveError> {
     *w.arc = arc;
     w.set_blight_salt(blight_salt);
     w.beacons = beacons;
+    w.seals = seals;
     w.players = players;
     w.pieces.restore(
         &pieces[..n_pieces],
@@ -2403,7 +2419,7 @@ mod tests {
         // is 9 + 12 stacks = 57, and 55 is what you get by forgetting that
         // a stack is four bytes and not two. A constant a reader cannot
         // re-derive is a constant nobody checks twice.
-        let by_hand = 1_652                 // head (format 15: eleven section counts + the 26 B sky/clock; a twelfth at 20; the works' 8 × 161 at 21; the salt and 8 × 16 dials at 22; the blight salt at 25; the beacons' 4 × 33 at 36)
+        let by_hand = 1_706                 // head (format 15: eleven section counts + the 26 B sky/clock; a twelfth at 20; the works' 8 × 161 at 21; the salt and 8 × 16 dials at 22; the blight salt at 25; the beacons' 4 × 33 at 36, and the seals' 3 × 18)
             + 512 * 681                     // players (2 worn at format 8, light_acc at 11, the magazine at 12, the crawl at 13, wet and cold at 15, 8 B stacks + the owned skins at 16, the Verdigris at 24, the mask's high word and a third worn stack at 27, seven worn + teas at 31, item data at 33)
             + 4 + 2 + 4_096 * 16            // the id counter and the buildings (format 29)
             + 32_768 * 37                   // pieces + plate + placement tick + id, building and footprint (29)
@@ -2441,8 +2457,9 @@ mod tests {
         // 1380 -> 1516 at format 22: the arc's salt and every mechanism.
         assert_eq!(crate::mech::MECH_BYTES, 16);
         // 1516 -> 1520 at format 25: the blight's salt.
-        // 1520 -> 1652 at format 36: the beacons, 4 × 33.
-        assert_eq!(HEAD_BYTES, 1_652);
+        // 1520 -> 1652 at format 36: the beacons, 4 × 33; 1706 with the
+        // labs' seals, 3 × 18.
+        assert_eq!(HEAD_BYTES, 1_706);
         // 4 id + 12 position + 12 stack + 8 deadline + 3 stuck direction.
         assert_eq!(GROUND_ITEM_BYTES, 39);
         // Three millimetre coordinates, the round, the ready deadline, the
@@ -2566,9 +2583,10 @@ mod tests {
         // 2 + 512 × 8 charges.
         // 6_421_508 with no format change, the 512-player cap: 412 more
         // bodies × 681, 768 more bags × 388, 4,944 more charges × 25 —
-        // counts, so old saves load. 6_421_640: the beacons in the head.
+        // counts, so old saves load. 6_421_640: the beacons in the head. 6_421_694:
+        // the seals in it.
         assert_eq!(
-            WORLD_SAVE_MAX_BYTES, 6_421_640,
+            WORLD_SAVE_MAX_BYTES, 6_421_694,
             "the world save ceiling moved"
         );
     }

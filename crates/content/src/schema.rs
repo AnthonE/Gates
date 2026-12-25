@@ -2009,6 +2009,19 @@ pub struct Offer {
     pub unlock: Option<String>,
 }
 
+/// `content/arc.toml` `[seal]`: the steel door inside a lab
+/// (`sim_core::lab::Seal`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Seal {
+    /// Structure damage that opens it.
+    pub hp: u32,
+    /// How long it then stands open.
+    pub open_minutes: u32,
+    /// How long after the last hit damage short of that is gone.
+    pub mend_minutes: u32,
+}
+
 /// `content/arc.toml` `[standings]`: what a wipe's players are ranked on
 /// (`server::standings`). Every score is farm-minutes of goods, the balance
 /// math's currency, so a base's hoard, a deposit to a work and a kill sit on

@@ -1692,13 +1692,7 @@ fn hatch(
     leader_home: Option<(i32, i32)>,
 ) {
     if is_lab_slot(slot) {
-        // On its own floor, which the ground under it need not be: a lab
-        // may be two levels deep.
-        let Some((x, y, z)) = crate::lab::dweller_home(&haven.marks, slot - LAB_SLOT0) else {
-            return;
-        };
-        stand_up(seed, haven, mob, def, x, z);
-        mob.body.qy = movement::quant_y(y);
+        post(seed, haven, slot, mob, def);
         return;
     }
     let home = match guard_site_of(slot) {
@@ -1713,6 +1707,16 @@ fn hatch(
         return;
     };
     stand_up(seed, haven, mob, def, x, z);
+}
+
+/// Stand a lab's dweller up at home, on its own floor, which the ground
+/// under it need not be: a lab may be two levels deep.
+pub(crate) fn post(seed: u64, haven: &Haven, slot: usize, mob: &mut Mob, def: &MobDef) {
+    let Some((x, y, z)) = crate::lab::dweller_home(&haven.marks, slot - LAB_SLOT0) else {
+        return;
+    };
+    stand_up(seed, haven, mob, def, x, z);
+    mob.body.qy = movement::quant_y(y);
 }
 
 /// Stand the animal up at `(x, z)`, which becomes its home, whole and with

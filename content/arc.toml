@@ -273,6 +273,17 @@ inputs = [
 ]
 
 # ── The ancients' script (`ARC.md` F6) ────────────────────────────────────
+# The steel door at the bottom of the deep lab (`sim_core::lab::Seal`), which
+# no card and no lever opens: only explosives, planted on it or fired at it.
+# Ours, every number, and first cuts.
+[seal]
+# A stone wall's: four satchels, two timed charges or four rockets.
+hp = 500
+# The longest a crate takes to refill, so the next breach finds it full.
+open_minutes = 45
+# Left alone this long it is whole again: a breach is paid for in one go.
+mend_minutes = 30
+
 # One glyph per character, fixed forever, so learning it is mastery that
 # lasts. A player learns glyphs by reading the stones that teach them; a
 # client draws a known glyph as its letter and an unknown one as the glyph.
