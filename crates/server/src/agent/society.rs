@@ -27,7 +27,6 @@ use crate::agent::tracks::{Species, Track};
 use client_core::core::ClientCore;
 use sim_core::bots::OpAddr;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// The most players one body counts as its guild beyond its own crew:
 /// other crews' members and the allies named on the command line.
@@ -248,8 +247,8 @@ pub fn seat_for(crew_no: u8, seat: [f32; 2]) -> [f32; 2] {
 /// together; where each crew's founder is now, so a crewmate who comes
 /// late walks to them rather than to an empty GATE; and which box is each
 /// crew's, so a crewmate who never saw its founder at it still knows where
-/// home is (walls hide a founder at its box). Lock-free words written by one
-/// body each and read by the others between frames, but for the [`Notes`].
+/// home is (walls hide a founder at its box). Lock-free: words written by
+/// one body each, read by the others between frames.
 #[derive(Debug, Default)]
 pub struct Board {
     seat: AtomicU64,
@@ -263,7 +262,7 @@ pub struct Board {
     /// When each crew last called a convoy to the island.
     calls: [AtomicU32; MAX_CREWS],
     /// Its runs, its voice and who it remembers.
-    notes: Mutex<Notes>,
+    notes: Notes,
 }
 
 /// A place as one word: both coordinates' bits, never zero.
@@ -291,14 +290,13 @@ impl Board {
             chests: [const { AtomicU64::new(0) }; MAX_CREWS],
             members: [const { AtomicU32::new(0) }; BOARD_POSTS],
             calls: [const { AtomicU32::new(0) }; MAX_CREWS],
-            notes: Mutex::new(Notes::new()),
+            notes: Notes::new(),
         }
     }
 
-    /// Its notes (`agent::company`), for as long as the guard is held: a
-    /// line or two, never across an await.
-    pub fn notes(&self) -> MutexGuard<'_, Notes> {
-        self.notes.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Its runs, its voice and who it remembers (`agent::company`).
+    pub fn notes(&self) -> &Notes {
+        &self.notes
     }
 
     /// The player id holding `post` (one past [`post_of`]), 0 for none.

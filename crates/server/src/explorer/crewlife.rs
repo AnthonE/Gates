@@ -103,28 +103,27 @@ fn called(kind: LandmarkKind, vault: bool) -> &'static str {
     }
 }
 
+/// The landmark at `place` (an index among `loot::places`).
+fn landmark(haven: &Haven, place: u16) -> Option<LandmarkKind> {
+    let k = usize::from(place).checked_sub(1 + haven.minor.len())?;
+    haven.marks.get(k).map(|m| m.kind)
+}
+
+fn place_name(core: &ClientCore, place: u16) -> Option<&'static str> {
+    landmark(core.haven(), place).map(|kind| called(kind, core.arc.gate_open()))
+}
+
 /// Where crew `crew` goes next from `home`: the nearest landmark that keeps
 /// crates, not one of its last two while there is another.
 fn bound(core: &ClientCore, notes: &Notes, crew: u8, home: [f32; 2]) -> Option<Bound> {
-    let haven = core.haven();
-    let vault = core.arc.gate_open();
-    let first = 1 + haven.minor.len();
-    loot::places(haven)
-        .filter_map(|(place, at)| {
-            let mark = haven.marks.get(usize::from(place).checked_sub(first)?)?;
-            Some((place, at, mark.kind))
-        })
-        .filter(|&(_, at, _)| off(at, home) <= RUN_M)
+    loot::places(core.haven())
+        .filter(|&(place, at)| landmark(core.haven(), place).is_some() && off(at, home) <= RUN_M)
         .min_by(|a, b| {
-            let key = |p: &(u16, [f32; 2], LandmarkKind)| (notes.been(crew, p.0), off(p.1, home));
+            let key = |p: &(u16, [f32; 2])| (notes.been(crew, p.0), off(p.1, home));
             let (a, b) = (key(a), key(b));
             a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
         })
-        .map(|(place, at, kind)| Bound {
-            place,
-            at,
-            name: called(kind, vault),
-        })
+        .map(|(place, at)| Bound { place, at })
 }
 
 impl Survivor {
@@ -142,24 +141,24 @@ impl Survivor {
             return;
         };
         let here = at(body);
-        let mut notes = board.notes();
+        let notes = board.notes();
         notes.world(core.predict.seed(), tick);
         if soc.founder() {
-            self.lead(core, &mut notes, soc.crew_no, tick);
+            self.lead(core, notes, soc.crew_no, tick);
         }
-        let run = *notes.run(soc.crew_no);
+        let run = notes.run(soc.crew_no);
         let mine = self.goal() == Some(Goal::GroupRun) || run.going(soc.me);
         let guest = run.guest().and_then(|g| self.sighted(core, g.id));
         let run = notes.beat(soc.crew_no, mine.then_some((soc.me, here)), guest, tick);
         self.memory.abroad.guest = run.guest().map_or(0, |g| g.id);
         self.life.guest = run
             .guest()
-            .filter(|g| run.on() && g.trusted())
+            .filter(|g| run.on() && g.trusted)
             .map_or(0, |g| g.id);
-        self.memory.abroad.company = self.due(core, &mut notes, soc, &run, here, tick);
-        self.watch_people(core, &mut notes, tick);
+        self.memory.abroad.company = self.due(core, notes, soc, &run, here, tick);
+        self.watch_people(core, notes, tick);
         if self.goal().is_none_or(|g| !urgent(g, true)) && !self.combat.engaged() {
-            self.crew_voice(core, &mut notes, soc, &run, here, tick);
+            self.crew_voice(core, notes, soc, &run, here, tick);
         }
     }
 
@@ -176,10 +175,10 @@ impl Survivor {
 
     /// The founder's part: the runs called, and whoever came along seen off
     /// the team once theirs is over.
-    fn lead(&mut self, core: &ClientCore, notes: &mut Notes, crew: u8, tick: u32) {
+    fn lead(&mut self, core: &ClientCore, notes: &Notes, crew: u8, tick: u32) {
         let team = *core.team();
-        let run = *notes.run(crew);
-        let guest = run.guest().map(|g| (g.id, run.on() && g.trusted()));
+        let run = notes.run(crew);
+        let guest = run.guest().map(|g| (g.id, run.on() && g.trusted));
         // Theirs is over, or they are nobody's guest: a run cut off by a
         // restart leaves one too.
         let odd = team
@@ -234,7 +233,7 @@ impl Survivor {
     fn due(
         &mut self,
         core: &ClientCore,
-        notes: &mut Notes,
+        notes: &Notes,
         soc: Society,
         run: &Run,
         here: [f32; 2],
@@ -244,7 +243,7 @@ impl Survivor {
             return None;
         }
         if soc.founder() {
-            let g = run.guest().filter(|g| g.trusted())?;
+            let g = run.guest().filter(|g| g.trusted)?;
             let team = core.team();
             let room = team.count == 0
                 || (team.leader == core.player_id && usize::from(team.count) < protocol::TEAM_MAX);
@@ -284,8 +283,7 @@ impl Survivor {
     /// A loot run while the crew is at the place is a look round it.
     pub(super) fn crew_place(&self) -> Option<(u16, [f32; 2])> {
         let (soc, board) = self.village()?;
-        let notes = board.notes();
-        let run = notes.run(soc.crew_no);
+        let run = board.notes().run(soc.crew_no);
         (run.leg() == Leg::There && run.going(soc.me)).then_some((run.to.place, run.to.at))
     }
 
@@ -298,8 +296,8 @@ impl Survivor {
         let Some((soc, board)) = self.village() else {
             return;
         };
-        let mut notes = board.notes();
-        let run = *notes.run(soc.crew_no);
+        let notes = board.notes();
+        let run = notes.run(soc.crew_no);
         if goal == Goal::Loot {
             if run.leg() == Leg::There && run.going(soc.me) {
                 notes.spent(soc.crew_no, soc.me);
@@ -313,7 +311,7 @@ impl Survivor {
     /// It died: the run goes on without it.
     pub(super) fn crew_died(&mut self, tick: u32) {
         if let Some((soc, board)) = self.village() {
-            let mut notes = board.notes();
+            let notes = board.notes();
             if notes.run(soc.crew_no).going(soc.me) {
                 self.life.quit = notes.run(soc.crew_no).called;
                 notes.off(soc.crew_no, soc.me, tick);
@@ -335,7 +333,7 @@ impl Survivor {
             self.end_goal(tick, Outcome::Failed(Why::NotFound));
             return Intent::IDLE;
         };
-        let run = *board.notes().run(soc.crew_no);
+        let run = board.notes().run(soc.crew_no);
         if !run.on() || (self.life.quit == run.called && self.life.sharing.is_none()) {
             self.end_goal(tick, Outcome::Done);
             return Intent::IDLE;
@@ -345,7 +343,7 @@ impl Survivor {
             return self.bring_in(core, body, &run, tick);
         }
         if let Some((item, units, from)) = self.life.sharing {
-            let to = run.guest().filter(|g| g.trusted()).and_then(|g| {
+            let to = run.guest().filter(|g| g.trusted).and_then(|g| {
                 let (at, seen) = self.mate_at(g.id, tick)?;
                 Some((g.id, at, seen))
             });
@@ -403,7 +401,7 @@ impl Survivor {
         if run.leg() != Leg::Back {
             return Intent::IDLE;
         }
-        let near = run.guest().filter(|g| g.trusted()).filter(|g| {
+        let near = run.guest().filter(|g| g.trusted).filter(|g| {
             let own = self.tracks.own().map(|o| [o.pos[0], o.pos[2]]);
             own.zip(self.mate_at(g.id, tick))
                 .is_some_and(|(me, (p, _))| off(me, [p[0], p[2]]) <= SHARE_M)
@@ -444,7 +442,7 @@ impl Survivor {
     ) -> Intent {
         let guest = run
             .guest()
-            .filter(|g| g.trusted() && self.life.invited != g.id && !core.team().has(g.id));
+            .filter(|g| g.trusted && self.life.invited != g.id && !core.team().has(g.id));
         let Some((id, to)) = guest.and_then(|g| Some((g.id, self.sighted(core, g.id)?))) else {
             self.end_goal(tick, Outcome::Done);
             return Intent::IDLE;
@@ -495,7 +493,7 @@ impl Survivor {
     fn crew_voice(
         &mut self,
         core: &ClientCore,
-        notes: &mut Notes,
+        notes: &Notes,
         soc: Society,
         run: &Run,
         here: [f32; 2],
@@ -561,10 +559,10 @@ impl Survivor {
         };
         let key = company::who(core, t.id);
         let met = off(run.home, here) <= company::RALLY_M && run.leg() == Leg::Rally;
-        if met && notes.may_ask(crew, t.id, key, tick) {
+        if met && notes.ask(crew, t.id, key, tick) {
             let n = voices::count(run.count(tick).max(1));
-            if let Some(line) = self.cue(Cue::Ask, tick, &[n, run.to.name]) {
-                notes.asked(crew, t.id, tick);
+            let place = place_name(core, run.to.place);
+            if let Some(line) = place.and_then(|p| self.cue(Cue::Ask, tick, &[n, p])) {
                 notes.greet(key, tick);
                 notes.spoken(crew, tick);
                 self.say_line = Some(line.into());
@@ -652,12 +650,12 @@ impl Survivor {
         if off(to, at(body)) > WARN_M {
             return gate::walk(core, body, &mut self.route, to, WARN_M - 2.0, true, tick)?.ok();
         }
-        let mut notes = board.notes();
-        notes.warn(key, tick);
-        notes.greet(key, tick);
-        notes.spoken(soc.crew_no, tick);
-        drop(notes);
-        self.crew_says(Cue::Warn, tick);
+        let notes = board.notes();
+        if notes.warn(key, tick) {
+            notes.greet(key, tick);
+            notes.spoken(soc.crew_no, tick);
+            self.crew_says(Cue::Warn, tick);
+        }
         Some(face)
     }
 
@@ -701,19 +699,19 @@ impl Survivor {
         let Some(spot) = spot.filter(|_| near && channel != Channel::Team && self.neighbour) else {
             return;
         };
-        let mut notes = board.notes();
+        let notes = board.notes();
         let crew = soc.crew_no;
         let key = company::who(core, from);
-        let answers = notes.answering(crew, from, tick);
+        let answers = notes.run(crew).answering(from, tick);
         let asks = asks_to_team(text);
         if company::says_no(text) {
-            notes.no(crew, from);
+            notes.no(crew, from, tick);
             return;
         }
         if !(asks || answers && company::says_yes(text)) {
             return;
         }
-        let run = *notes.run(crew);
+        let run = notes.run(crew);
         let by = off(spot, run.home) <= company::RALLY_M + ASK_M;
         let cue = if by && notes.yes(crew, from, key, spot, tick) {
             Cue::Welcome
@@ -730,7 +728,6 @@ impl Survivor {
         };
         notes.spoken(crew, tick);
         notes.greet(key, tick);
-        drop(notes);
         self.crew_says(cue, tick);
     }
 
@@ -751,11 +748,11 @@ impl Survivor {
     /// `id` did this body a good turn.
     pub(super) fn helped_by(&mut self, core: &ClientCore, id: u32, tick: u32) {
         if let Some((_, board)) = self.village() {
-            self.good_turn(core, &mut board.notes(), id, tick);
+            self.good_turn(core, board.notes(), id, tick);
         }
     }
 
-    fn good_turn(&mut self, core: &ClientCore, notes: &mut Notes, id: u32, tick: u32) {
+    fn good_turn(&mut self, core: &ClientCore, notes: &Notes, id: u32, tick: u32) {
         if id != 0 && id != core.player_id && !core.is_agent(id) && !self.kin.is_kin(id) {
             self.life.thank |= notes.helped(company::who(core, id), tick);
         }
@@ -764,7 +761,7 @@ impl Survivor {
     /// Once a second: who strikes at whoever it is fighting, or, for a crew
     /// that waits for the convoys, at the beasts; and who has had their
     /// hello from a crewmate.
-    fn watch_people(&mut self, core: &ClientCore, notes: &mut Notes, tick: u32) {
+    fn watch_people(&mut self, core: &ClientCore, notes: &Notes, tick: u32) {
         let foe = self
             .combat
             .foe()
@@ -798,7 +795,7 @@ impl Survivor {
     /// A hello said by it: the crew's for that person, this hour.
     pub(super) fn crew_greeted(&self, core: &ClientCore, id: u32, tick: u32) {
         if let Some((soc, board)) = self.village() {
-            let mut notes = board.notes();
+            let notes = board.notes();
             notes.greet(company::who(core, id), tick);
             notes.spoken(soc.crew_no, tick);
         }

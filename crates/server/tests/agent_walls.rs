@@ -144,7 +144,9 @@ fn rs_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 fn agent_sources() -> Vec<std::path::PathBuf> {
     let src = root().join("crates/server/src");
     let mut files = vec![src.join("explorer.rs")];
-    files.extend(rs_files(&src.join("agent")));
+    for dir in ["agent", "explorer"] {
+        files.extend(rs_files(&src.join(dir)));
+    }
     files
 }
 
