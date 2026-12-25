@@ -2723,8 +2723,9 @@ impl Survivor {
             if held.is_none_or(|c| c.goal == goal) {
                 // A flee, fight or hunt goal's fight was the goal; it
                 // finishes itself with how it went.
-                // A convoy is one fight after another.
-                let convoy = matches!(goal, Goal::Escort | Goal::Ambush);
+                // A convoy is one fight after another, and a crate everybody
+                // was told of has others at it.
+                let convoy = matches!(goal, Goal::Escort | Goal::Ambush | Goal::Claim(_));
                 let keep = matches!(goal, Goal::Flee | Goal::Fight | Goal::Hunt)
                     || ((fought < RESUME_TICKS || convoy)
                         && self.summarize(core, view, player).allows(goal));
@@ -3043,6 +3044,15 @@ impl Survivor {
         };
         self.memory.last = Some(report);
         self.history.push(report);
+        // Not the same again before the next look round (`look_abroad`).
+        match active.goal {
+            Goal::Escort | Goal::Ambush => self.memory.convoy_held = true,
+            Goal::Claim(name) => {
+                self.memory.abroad.claim = None;
+                self.memory.claim_held = Some(name);
+            }
+            _ => {}
+        }
         if let Outcome::Failed(why) = said {
             self.trace_failure(&active, why, report.secs, tick);
         }

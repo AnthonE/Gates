@@ -2361,8 +2361,22 @@ impl Combat {
             // swing is short.
             (d.max(odds.my_reach), false)
         };
-        // Coming in is judged on the screen; staying out on where they are.
-        let judged = if baiting || theirs_side {
+        // The blow lands `STRIKE_DELAY_TICKS` after the press, where they
+        // will be by then: swung at a body walking in, it meets them. A
+        // player is judged as my screen shows them; an animal where it
+        // truly is, a playout and a trip on from that.
+        let ahead_ticks = if t.species == Species::Player {
+            STRIKE_DELAY_TICKS as u32
+        } else {
+            STRIKE_DELAY_TICKS as u32 + kit.lead_ticks
+        };
+        let at_strike = (d - coming * ahead_ticks as f32 / TICK_HZ as f32).max(0.0);
+        // Coming in is judged on the screen; staying out on where they are;
+        // and an animal walking off (a convoy's never stops) on where it
+        // will be, or I follow it for ever at the edge of my reach.
+        let judged = if lunge && !striking && t.species != Species::Player {
+            at_strike.max(d)
+        } else if baiting || theirs_side {
             d_theirs
         } else if want >= safe {
             d_now
@@ -2407,16 +2421,6 @@ impl Combat {
         if radial < 0.0 || (radial > 0.0 && !baiting && (d > odds.my_reach || lunge)) {
             buttons |= BTN_SPRINT;
         }
-        // The blow lands `STRIKE_DELAY_TICKS` after the press, where they
-        // will be by then: swung at a body walking in, it meets them. A
-        // player is judged as my screen shows them; an animal where it
-        // truly is, a playout and a trip on from that.
-        let ahead_ticks = if t.species == Species::Player {
-            STRIKE_DELAY_TICKS as u32
-        } else {
-            STRIKE_DELAY_TICKS as u32 + kit.lead_ticks
-        };
-        let at_strike = (d - coming * ahead_ticks as f32 / TICK_HZ as f32).max(0.0);
         let in_reach = at_strike <= odds.my_reach - 0.05;
         // Not at a bait: a blow swung on the dip lands on the way back out.
         if in_reach

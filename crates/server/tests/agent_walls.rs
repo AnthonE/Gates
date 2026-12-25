@@ -548,6 +548,8 @@ struct Harness {
     panel_checks: u32,
     /// Chat lines the puppet's client was sent: (speaker, global, text).
     puppet_chat: Vec<(u32, bool, protocol::ChatText)>,
+    /// A convoy is out, and a crew may call it to the island.
+    may_call: bool,
 }
 
 impl Harness {
@@ -623,6 +625,7 @@ impl Harness {
             pick_checks: 0,
             panel_checks: 0,
             puppet_chat: Vec::new(),
+            may_call: false,
         }
     }
 
@@ -1082,7 +1085,7 @@ impl Harness {
             let msg =
                 protocol::decode_chat(&said[..len]).expect("agent chat decodes as a player's");
             assert!(
-                !msg.channel.is_global(),
+                self.may_call || !msg.channel.is_global(),
                 "an agent speaks only to the bodies near it or its team"
             );
             self.shard.push_chat(0, msg);
@@ -8419,6 +8422,7 @@ fn send_a_convoy(h: &mut Harness) -> (sim_core::terrain::SideRoad, usize) {
         w.works.w[k].state = sim_core::works::WORK_OPEN;
         w.tick = w.works_def.convoy_every - u64::from(TICK_HZ);
     }
+    h.may_call = true;
     let w = &h.shard.world;
     let road = sim_core::convoy::road_of(SEED, &w.haven, 1).expect("a town road");
     (w.haven.roads[road], k)
@@ -8478,6 +8482,8 @@ fn a_guard_walks_a_convoy_in_and_fights_for_it() {
         }
     }
     assert!(met, "{} m from it: {}", near(&h), h.explain());
+    let called = h.puppet_chat.iter().filter(|c| c.0 == ID && c.1).count();
+    assert_eq!(called, 1, "the island was told once who walks with it");
     // Beside it down the road.
     for s in 0..40 {
         h.until(TICK_HZ, |_| false);
@@ -8519,7 +8525,9 @@ fn a_guard_walks_a_convoy_in_and_fights_for_it() {
     // They go, and the rest of the way is walked: the beasts are put on the
     // last leg, their road behind them.
     h.as_stranger(|h| h.puppet_at(500.0, 2048.0, 0, club, false));
+    // The agent behind them, facing its way as it was.
     let (gx, gz) = road.node(1);
+    let (fx, fz) = sim_core::yaw_dir(h.bot.hands().view().0);
     for core in [&mut h.shard, &mut h.replay] {
         for (i, m) in core.world.mobs.m[CARRIERS].iter_mut().enumerate() {
             m.body = sim_core::movement::Body::at(SEED, &haven, gx + i as f32, gz);
@@ -8528,7 +8536,7 @@ fn a_guard_walks_a_convoy_in_and_fights_for_it() {
         }
     }
     h.stage(move |p| {
-        p.body = sim_core::movement::Body::at(SEED, &haven, gx - 4.0, gz);
+        p.body = sim_core::movement::Body::at(SEED, &haven, gx - 9.0 * fx, gz - 9.0 * fz);
         p.hp = p.hp_max;
     });
     let over = h.until(200 * TICK_HZ, |b| {
@@ -8573,11 +8581,15 @@ fn a_hired_hand_waits_for_a_convoy_and_takes_a_load() {
         h.explain()
     );
     // The column, brought up the road to within sight of it.
-    let (cx, cz) = road.node(5);
+    let (cx, cz) = {
+        let ((ax, az), (bx, bz)) = (road.node(5), road.node(6));
+        let t = 45.0 / (ax - bx).hypot(az - bz);
+        (ax + t * (bx - ax), az + t * (bz - az))
+    };
     for core in [&mut h.shard, &mut h.replay] {
         for (i, m) in core.world.mobs.m[CARRIERS].iter_mut().enumerate() {
             m.body = sim_core::movement::Body::at(SEED, &haven, cx + 3.0 * i as f32, cz);
-            m.leg = 4;
+            m.leg = 5;
             m.path = Default::default();
         }
     }
@@ -8593,8 +8605,10 @@ fn a_hired_hand_waits_for_a_convoy_and_takes_a_load() {
 /// agent or on the summit, to open in `secs`, told of as the shard tells it.
 fn announce(h: &mut Harness, slot: usize, at: (f32, f32), secs: u32) {
     use sim_core::beacon::{lands_at, Beacon, BEACON_COFFER};
+    let def = server::net::bake_all(&common::content()).unwrap().beacons;
     for core in [&mut h.shard, &mut h.replay] {
         let w = &mut core.world;
+        w.beacon_def = def;
         let open = w.tick + u64::from(secs * TICK_HZ);
         w.beacons.b[slot] = if slot == BEACON_COFFER {
             sim_core::beacon::coffer(&w.haven, w.tick, u64::from(secs * TICK_HZ)).unwrap()

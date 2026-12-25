@@ -134,6 +134,24 @@ impl Column {
         })
     }
 
+    /// The node a carrier at `at` walks to next: the town end of the leg of
+    /// road it is on.
+    fn toward(&self, haven: &Haven, at: [f32; 2]) -> usize {
+        let road = self.road(haven);
+        let d = |n: usize| {
+            let (x, z) = road.node(n);
+            (x - at[0]).hypot(z - at[1])
+        };
+        // By way of it is hardly longer than the leg itself.
+        let detour = |n: usize| {
+            let ((ax, az), (bx, bz)) = (road.node(n), road.node(n + 1));
+            d(n) + d(n + 1) - (ax - bx).hypot(az - bz)
+        };
+        (0..SIDE_ROAD_POINTS - 1)
+            .min_by(|&a, &b| detour(a).total_cmp(&detour(b)))
+            .unwrap_or(0)
+    }
+
     /// Where an ambush lies at node `k`: off the road, on the side `id` picks,
     /// so a crew does not stand in one spot.
     fn hide(&self, haven: &Haven, k: usize, id: u32) -> [f32; 2] {
@@ -189,6 +207,8 @@ pub struct ConvoyJob {
     /// When a carrier was last in view, and how long one has been near.
     seen: Option<u32>,
     beside: u32,
+    /// The node of the road the one last seen was making for.
+    next: usize,
     struck: bool,
 }
 
@@ -207,6 +227,9 @@ impl ConvoyJob {
         let at = [body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q];
         if let Some((id, pos, d)) = carrier(tracks, at, tick) {
             self.seen = Some(tick);
+            if let Some(c) = column {
+                self.next = c.toward(core.haven(), [pos[0], pos[2]]);
+            }
             self.beside += u32::from(d <= ESCORT_M);
             if side == Side::Ambush {
                 if d <= STRIKE_M && tracks.get(id).is_some_and(|t| t.visible) {
@@ -254,6 +277,12 @@ impl ConvoyJob {
             return over;
         }
         let (to, stop) = match side {
+            // Out of sight round a rock or behind it: after it, the way it
+            // was going.
+            Side::Escort if self.seen.is_some() => {
+                let (x, z) = column.road(&haven).node(self.next);
+                ([x, z], BESIDE_M)
+            }
             Side::Escort => {
                 let (x, z) = column.road(&haven).node(k);
                 ([x, z], BESIDE_M)
@@ -340,6 +369,12 @@ mod tests {
         assert!(escort(7 * min).is_some_and(|k| k < first));
         assert_eq!(ambush(9 * min), None, "its ambush nodes are behind it");
         assert_eq!(escort(COLUMN_SECS * TICK_HZ), None);
+        // Lost sight of, it is looked for on the way it was going.
+        for n in 0..SIDE_ROAD_POINTS - 1 {
+            let ((ax, az), (bx, bz)) = (road.node(n), road.node(n + 1));
+            let at = [ax + 0.6 * (bx - ax) + 2.0, az + 0.6 * (bz - az)];
+            assert_eq!(c.toward(&haven, at), n);
+        }
         // From the far shore there is no being first.
         assert_eq!(c.meet(&haven, [200.0, 200.0], Side::Ambush, 6 * min), None);
         for id in 0..8 {
