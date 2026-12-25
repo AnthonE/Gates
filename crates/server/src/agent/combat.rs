@@ -1533,7 +1533,8 @@ impl Combat {
             let spared = self.spares(t);
             // What bit or burnt me hurts from its own way too, and a bare
             // one stood there is not it: theirs is a blow of their own.
-            let struck = struck && (!spared || swung || shot);
+            let theirs = |(_, toward)| striker(tracks, book, me, toward, tick) == Some(t.id);
+            let struck = struck && (!spared || blow.is_some_and(theirs));
             let swung = swung && !spared;
             let provoked = !spared && (rushing || drawn || raiding);
             if ((!zone && (swung || shot || struck || fired || provoked)) || charging)
@@ -2688,7 +2689,8 @@ fn aim_height(t: &Track, book: &Book, d: f32) -> f32 {
 /// nearest body that way fresh from a swing it could have reached me with,
 /// or a shot, and only a player. With an animal at me from that way too it
 /// was the animal's: a bite is held against no one, least of all whoever
-/// came to help. A bare player's has to have reached me.
+/// came to help. A bare player's has to have reached me, or to have been
+/// swung from on top of me.
 pub fn striker(tracks: &Tracks, book: &Book, me: [f32; 3], toward: u16, tick: u32) -> Option<u32> {
     let recent = |at: Option<u32>| at.is_some_and(|a| tick.wrapping_sub(a) < ALARM_TICKS);
     let mut nearest: Option<(f32, u32)> = None;
@@ -2704,7 +2706,7 @@ pub fn striker(tracks: &Tracks, book: &Book, me: [f32; 3], toward: u16, tick: u3
         if t.species != Species::Player {
             return None;
         }
-        if t.bare && !struck_at(t, book, me, me_low(tracks), tick) {
+        if t.bare && d >= 1.0 && !struck_at(t, book, me, me_low(tracks), tick) {
             continue;
         }
         if nearest.is_none_or(|(b, _)| d < b) {
@@ -3490,8 +3492,16 @@ mod tests {
             tracks.stand(wolf, [0.0, 0.0, z], true);
             tracks.track_mut(wolf).unwrap().last_swing = Some(tick);
             assert_eq!(striker(&tracks, &book, me, toward, tick), None, "{z} m");
+            assert_eq!(hit.attacker(&tracks, &kit, me, tick), Some(wolf));
         }
-        tracks.track_mut(wolf).unwrap().last_swing = None;
+        let w = tracks.track_mut(wolf).unwrap();
+        (w.last_swing, w.visible) = (None, false);
+        // On top of me, whichever way they face.
+        let t = tracks.track_mut(7).unwrap();
+        t.pos = [0.0, 0.0, 0.2];
+        t.yaw = 0;
+        assert_eq!(hit.attacker(&tracks, &kit, me, tick), Some(7));
+        tracks.track_mut(7).unwrap().pos = [0.0, 0.0, 1.2];
         assert_eq!(
             striker(&tracks, &book, me, toward.wrapping_add(1 << 15), tick),
             None,

@@ -451,6 +451,7 @@ fn build(
         session,
         sel: 0,
         light: false,
+        stance: Default::default(),
         farm_sent: None,
     });
 
