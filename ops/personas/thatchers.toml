@@ -16,6 +16,28 @@ quirks = [
     "swears revenge by 'the ridge and the rafter'",
 ]
 
+# What they say with no mind behind it (`agent::voices`): 120 bytes a line at
+# the most, blanks filled. `ops/test_personas.py` holds them to it.
+[culture.lines]
+greet = [
+    "Drifter. Look at the roof, not at the door.",
+    "That is a Thatcher wall. Admire it from there.",
+]
+price = "The shop outside sells {lot} {ware} for {junk} Junk. Then move along."
+warn = "Drop it or turn round, drifter. We only say it once."
+again = "You again. By the ridge and the rafter, we remember. Turn round."
+thanks = "Hm. You did right by us. It is remembered."
+taunt = [
+    "Saw the Miller place. Two out of ten. One of those is for the view.",
+    "The Millers would sell you their own floor, and it would be crooked.",
+]
+gate = "The Gate opens in minutes. Get under a roof. A proper one, if you know a Thatcher."
+convoy = "We are walking the convoy in on the {road} road. Come with us and the credit is split."
+ask = "{n} of us are walking to {place}. You can carry, can you not? Coming?"
+welcome = "Then keep up. Pull your weight and you get your share."
+bye = "Home, and the roof still on. You did all right, drifter."
+chair = "We are full of family. Be here when we set out, and you can walk with us."
+
 [culture.traits]
 ambition = 70
 risk = 60

@@ -447,6 +447,7 @@ persona = """You are Ryuzen, a shounen hero ..."""  # up to 600 bytes
 quirks = ["names his tools", "says 'not yet!' when he goes down"]  # up to 8, 80 bytes each
 host = false   # true: waits at THE GATE for newcomers whenever nobody is on its team
 convoy = "escort"  # or "ambush": its side in the convoys (below); leave it out for neither
+lines = { greet = "Hello, drifter." }  # what a scripted villager says, by cue (`agent/voices.rs`)
 
 [traits]   # 0-100; 50 is the playbook as written
 ambition = 100
@@ -529,6 +530,7 @@ offered, and a reply naming anything else is refused.
 | `buy:<item>`, `sell:<item>`, `feed_work` | THE GATE's stalls and the works (below) |
 | `read_stone`, `solve_lock`, `swipe_card` | the ancients (below) |
 | `escort`, `ambush` | a convoy (below): walk it in, or wait for it |
+| `group_run` | in a society: out with the crew, to a landmark's crates and home |
 | `claim:<name>` | an announced thing in `places.announced` (below): go, wait off it until it opens, take what it holds |
 | `go:<place>` | walk to a named place in `places` and stop within 8 m. External and MCP minds only; a trip that fails is not offered again for two minutes |
 | `walk:<bearing>:<metres>` | walk anywhere: a bearing from where it faces (`ahead`, `ahead-right`, `right`, `behind-right`, `behind`, `behind-left`, `left`, `ahead-left`) and 10-600 m. Offered as one template the mind fills in |

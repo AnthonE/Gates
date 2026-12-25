@@ -16,6 +16,15 @@ const GUARD_OUT_HP_PCT: u32 = 60;
 /// the longest of these, takes an eighth of a whole body's water.
 const OUT_METER_PCT: u32 = 25;
 
+/// What its crew's run (`agent::company`) asks of this body now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Due {
+    /// To the meeting place, along with them, or home.
+    Walk,
+    /// At the place: what is there to take.
+    Loot,
+}
+
 /// What the island is doing round this body, for the playbook.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Abroad {
@@ -30,6 +39,11 @@ pub struct Abroad {
     pub indoors: bool,
     /// THE SEVERED GATE opens within minutes.
     pub last_minutes: bool,
+    /// Its part in its crew's run, while there is one.
+    pub company: Option<Due>,
+    /// The person along on it, who is on the team for that and gives no
+    /// orders. Never leaves the agent, as no entity id does.
+    pub guest: u32,
 }
 
 /// In, and the door shut, and there until it is over.
@@ -78,7 +92,12 @@ pub fn out(s: &Summary) -> Option<(Goal, &'static str)> {
     if opened && s.offers(Goal::Loot) {
         return Some((Goal::Loot, "scripted: the vault is open"));
     }
+    if s.abroad.company == Some(Due::Loot) && s.offers(Goal::Loot) {
+        return Some((Goal::Loot, "society: what this place has, with the crew"));
+    }
+    let run = s.abroad.company.is_some() && s.offers(Goal::GroupRun);
     let (goal, why) = match (s.abroad.side, s.abroad.claim) {
+        _ if run => (Goal::GroupRun, "society: out with the crew"),
         (Some(Side::Escort), _) if s.offers(Goal::Escort) => {
             (Goal::Escort, "scripted: walking the convoy in")
         }
@@ -95,8 +114,12 @@ pub fn out(s: &Summary) -> Option<(Goal, &'static str)> {
 
 /// It is out for one now.
 pub fn under_way(s: &Summary) -> bool {
-    s.current
-        .is_some_and(|c| matches!(c.goal, Goal::Escort | Goal::Ambush | Goal::Claim(_)))
+    s.current.is_some_and(|c| {
+        matches!(
+            c.goal,
+            Goal::Escort | Goal::Ambush | Goal::Claim(_) | Goal::GroupRun
+        )
+    })
 }
 
 #[cfg(test)]

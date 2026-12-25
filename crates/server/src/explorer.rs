@@ -92,6 +92,9 @@ use sim_core::works::WORK_OPEN;
 use sim_core::{pitch_dir, yaw_dir};
 use std::time::Instant;
 
+mod crewlife;
+use crewlife::CrewLife;
+
 // Experiment defaults, DECISIONS.md §open. One cell is examined per input
 // frame, so neither the search nor its storage grows with island size.
 pub const SIGHT_M: f32 = 32.0;
@@ -996,6 +999,8 @@ pub struct SurvivorOpts {
     pub host: bool,
     /// Its side in the convoys (`convoy` in its character).
     pub convoy: Option<Side>,
+    /// What its crew says (`lines` in its character).
+    pub lines: Option<&'static crate::agent::voices::Lines>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1189,6 +1194,8 @@ struct Active {
 enum Handing {
     Base,
     Item(u16),
+    /// This many of an item.
+    Share(u16, u32),
 }
 
 /// An authorize under way ([`Survivor::authorize`]): in through the team's
@@ -1416,6 +1423,10 @@ pub struct Survivor {
     /// and when one last came to nothing.
     column: Option<Column>,
     side: Option<Side>,
+    /// Its own part in its crew's runs and talk (`crewlife`).
+    life: CrewLife,
+    neighbour: bool,
+    lines: Option<&'static crate::agent::voices::Lines>,
     convoy_job: ConvoyJob,
     convoy_failed: Option<u32>,
     /// An announced thing gone for (`Goal::Claim`), and the last one tried:
@@ -1695,6 +1706,9 @@ impl Survivor {
             climb_job: ClimbJob::default(),
             column: None,
             side: opts.convoy,
+            life: CrewLife::default(),
+            neighbour: opts.neighbour,
+            lines: opts.lines,
             convoy_job: ConvoyJob::default(),
             convoy_failed: None,
             claim_job: ClaimJob::default(),
@@ -2760,7 +2774,10 @@ impl Survivor {
                 // finishes itself with how it went.
                 // A convoy is one fight after another, and a crate everybody
                 // was told of has others at it.
-                let convoy = matches!(goal, Goal::Escort | Goal::Ambush | Goal::Claim(_));
+                let convoy = matches!(
+                    goal,
+                    Goal::Escort | Goal::Ambush | Goal::Claim(_) | Goal::GroupRun
+                );
                 let keep = matches!(goal, Goal::Flee | Goal::Fight | Goal::Hunt)
                     || ((fought < RESUME_TICKS || convoy)
                         && self.summarize(core, view, player).allows(goal));
@@ -3032,6 +3049,7 @@ impl Survivor {
             _ => Work::Cook,
         });
         if goal == Goal::Loot {
+            self.loot_job.place = self.crew_place();
             self.loot.stats.runs += 1;
         }
         // A defence or raid cut short is over all the same: what the one
@@ -3079,6 +3097,7 @@ impl Survivor {
         };
         self.memory.last = Some(report);
         self.history.push(report);
+        self.crew_goal_over(active.goal, outcome, tick);
         // Not the same again before the next look round (`look_abroad`).
         match active.goal {
             Goal::Escort | Goal::Ambush => self.memory.convoy_held = true,
@@ -3288,6 +3307,7 @@ impl Survivor {
             | Goal::Escort
             | Goal::Ambush
             | Goal::Claim(_)
+            | Goal::GroupRun
             | Goal::Walk(_) => true,
             Goal::Fight | Goal::Hunt => self
                 .quarry(body, active.goal == Goal::Hunt, tick)
@@ -3546,6 +3566,11 @@ impl Survivor {
             Goal::Escort => self.convoy(core, body, Side::Escort, tick),
             Goal::Ambush => self.convoy(core, body, Side::Ambush, tick),
             Goal::Claim(name) => self.claim(core, body, name, tick),
+            Goal::GroupRun if elapsed >= crate::agent::company::RUN_TICKS => {
+                self.end_goal(tick, Outcome::Failed(Why::OutOfTime));
+                Intent::IDLE
+            }
+            Goal::GroupRun => self.group_run(core, body, tick),
             Goal::Walk(_) if elapsed >= GO_GOAL_SECS * TICK_HZ => {
                 self.end_goal(tick, Outcome::Failed(Why::OutOfTime));
                 Intent::IDLE
@@ -3750,7 +3775,12 @@ impl Survivor {
             soc.board
                 .is_some_and(|b| b.calls(soc.crew_no, column.since))
         });
-        if let Some(line) = called.and_then(|(_, c)| convoy::call(side, c.point)) {
+        let line = called.and_then(|(_, c)| {
+            use crate::agent::voices::{line, Cue};
+            let road = client::ui::arc::POINTS.get(usize::from(c.point))?;
+            line(self.lines, Cue::Convoy, c.since, &[road]).or_else(|| convoy::call(side, c.point))
+        });
+        if let Some(line) = line.filter(|_| self.may_tell(self.seen_tick.unwrap_or_default())) {
             self.take_say(Say::Global(line.into()));
         }
     }
@@ -3857,6 +3887,9 @@ impl Survivor {
             stray_near: lately(self.stray_near),
             indoors,
             last_minutes: claim::opening(core).is_some(),
+            // `look_crew`'s, next.
+            company: None,
+            guest: 0,
         };
     }
 
@@ -4205,6 +4238,7 @@ impl Survivor {
     fn neighbour(&mut self, core: &ClientCore, body: &EntityState, tick: u32) -> Option<Intent> {
         if let Some(line) = self.greet.answer_due(tick) {
             self.speak(line, protocol::Channel::Global);
+            self.crew_told(tick);
         }
         let shaken = self
             .last_hurt
@@ -4247,8 +4281,9 @@ impl Survivor {
             self.society.is_none(),
             tick,
         );
-        if let Some(line) = self.greet.take_line() {
+        if let Some((id, line)) = self.greet.take_line() {
             self.speak(line, protocol::Channel::Local);
+            self.crew_greeted(core, id, tick);
         }
         intent
     }
@@ -5397,7 +5432,15 @@ impl Survivor {
                 }
             }
             Handing::Item(item) => biggest(item),
+            Handing::Share(item, units) if self.hand.given < units => biggest(item),
+            Handing::Share(..) => {}
         }
+        // A share is no more than was said.
+        let left = match what {
+            Handing::Share(_, units) => units.saturating_sub(self.hand.given),
+            _ => u32::MAX,
+        };
+        let next = next.map(|(slot, n)| (slot, u32::from(n).min(left) as u16));
         let Some((slot, count)) = next else {
             // All of it handed. A give with none of it to hand was not one.
             let outcome = if base || self.hand.given > 0 {
@@ -5431,6 +5474,10 @@ impl Survivor {
         };
         if let Some(id) = self.intruder(body, centre, tick) {
             if self.loadout.on_belt(core, Role::Melee).is_some() || self.shooter(core).0.is_some() {
+                if let Some(intent) = self.warn(core, body, id, tick) {
+                    self.stats.phase = Phase::Greeting;
+                    return intent;
+                }
                 self.combat.command(id, tick);
             }
         }
@@ -6224,7 +6271,7 @@ impl Survivor {
 
     /// A piece of home at `at` was struck: whoever is at work on it is no
     /// newcomer, whatever they wear ([`Tracks::grudge`]).
-    fn grudge_raiders(&mut self, at: [f32; 2], tick: u32) {
+    fn grudge_raiders(&mut self, core: &ClientCore, at: [f32; 2], tick: u32) {
         let mut raiders = [0u32; tracks::MARK_ROWS];
         for (out, t) in raiders
             .iter_mut()
@@ -6235,6 +6282,7 @@ impl Survivor {
         for id in raiders {
             self.tracks.grudge(id, tick);
             self.tracks.feud(id, tick);
+            self.struck_by(core, id, tick);
         }
     }
 
@@ -8976,6 +9024,8 @@ impl Survivor {
             }
             self.tracks.spare(id);
         }
+        // Whoever came along on its crew's run.
+        self.tracks.spare(self.life.guest);
         // Whoever is asking it onto their team, face to face, is not a
         // threat for asking: spared while the invite waits. Not a truce:
         // seen swinging or shooting lately, they are sized up like anyone.
@@ -9423,6 +9473,7 @@ impl Survivor {
             self.memory.travels = self.mind.kind() == SourceKind::External;
             self.look_up(core, body);
             self.look_abroad(core, body, tick);
+            self.look_crew(core, body, tick);
             let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
             let fire = self.device_near(core, Work::Cook, x, z);
             // Mid-cook the meat is on the grill rather than in the pack, and a
@@ -9762,6 +9813,7 @@ impl Survivor {
                 let toward = away.wrapping_add(1 << 15);
                 if let Some(id) = combat::striker(&self.tracks, &self.book, own.pos, toward, tick) {
                     self.tracks.grudge(id, tick);
+                    self.struck_by(core, id, tick);
                 }
             }
             self.recovery = None;
@@ -9820,6 +9872,7 @@ impl Survivor {
                 near,
             };
             self.greet.heard(said, waiting, turn, tick);
+            self.crew_hears(core, from, channel, text.as_bytes(), tick);
             // A teammate asking to be healed looks hurt (`sense_hurt_mates`).
             if !me && core.team().has(from) && crate::agent::orders::asks_heal(text.as_bytes()) {
                 self.mark_hurt(from, tick);
@@ -9886,6 +9939,7 @@ impl Survivor {
                 self.perceived.event(crate::memory::EventKind::Killed, whom);
             }
             if victim == core.player_id {
+                self.crew_died(tick);
                 self.stats.deaths += 1;
                 self.memory.deaths = self.memory.deaths.saturating_add(1);
                 if let Some(own) = self.tracks.own() {
@@ -9960,10 +10014,10 @@ impl Survivor {
             let (x, z) = sim_core::build::anchor(cx, cz, loc);
             if left != max && self.builder.owns(cx, cz, level, loc) {
                 self.home.on_struck(tick);
-                self.grudge_raiders([x, z], tick);
+                self.grudge_raiders(core, [x, z], tick);
             } else if left != max && self.near_shared((x, z)) {
                 self.home_alarm = Some(tick);
-                self.grudge_raiders([x, z], tick);
+                self.grudge_raiders(core, [x, z], tick);
             }
         }
         while let Some(r) = core.pop_removed() {
@@ -9975,7 +10029,7 @@ impl Survivor {
             }
             let (x, z) = sim_core::build::anchor(r.cx, r.cz, r.loc);
             if self.builder.owns(r.cx, r.cz, r.level, r.loc) || self.near_shared((x, z)) {
-                self.grudge_raiders([x, z], tick);
+                self.grudge_raiders(core, [x, z], tick);
             }
             if r.deploy
                 && self
@@ -10109,6 +10163,7 @@ impl Survivor {
             let who = self.note_person(core, by);
             self.perceived
                 .event(crate::memory::EventKind::HealedBy, who);
+            self.helped_by(core, by, tick);
         }
         while let Some((to, _item)) = core.pop_heal_given() {
             let who = self.note_person(core, to);
@@ -11494,6 +11549,10 @@ pub fn observe(
         if on {
             s.offer_held(goal, memory.convoy_held);
         }
+    }
+    // Its crew's run: its own part in it, and nobody else's.
+    if memory.abroad.company.is_some() {
+        s.offer(Goal::GroupRun);
     }
     let marks = s.marks;
     if memory.travels {

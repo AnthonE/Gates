@@ -333,6 +333,9 @@ pub enum Goal {
     Escort,
     /// Wait off a convoy's road for it, and take what its beasts carry.
     Ambush,
+    /// Out with its crew (`agent::company`): to the meeting place, together to
+    /// somewhere that keeps crates, and home.
+    GroupRun,
     /// Go to the announced thing of this name (`Summary::marks`, or a
     /// landmark's vault as THE SEVERED GATE opens), wait off it until it
     /// opens and take what it holds (`agent::claim`).
@@ -422,7 +425,7 @@ impl std::fmt::Debug for Label {
 
 impl Goal {
     /// Every goal but the per-item craft, in the order they are offered.
-    pub const FIXED: [Goal; 46] = [
+    pub const FIXED: [Goal; 47] = [
         Goal::Explore,
         Goal::GatherWood,
         Goal::GatherStone,
@@ -469,6 +472,7 @@ impl Goal {
         Goal::Repair,
         Goal::Escort,
         Goal::Ambush,
+        Goal::GroupRun,
     ];
 
     /// The vocabulary's base keys, for documentation and tests.
@@ -533,6 +537,7 @@ impl Goal {
             Goal::Repair => "repair",
             Goal::Escort => "escort",
             Goal::Ambush => "ambush",
+            Goal::GroupRun => "group_run",
             Goal::Claim(_) => "claim",
         }
     }
@@ -815,6 +820,9 @@ impl Goal {
                 .into(),
             Goal::Ambush => "Wait beside the convoy's road, kill its pack beasts and take what \
                  they carry. Whoever walks with them will fight you."
+                .into(),
+            Goal::GroupRun => "Go on the crew's run: meet at the base, keep together to the place, \
+                 loot it and walk home. Whoever came along gets a share."
                 .into(),
             Goal::Claim(name) => format!(
                 "Go to the {}, wait off it until it opens and take what it holds. Everybody \
@@ -2577,6 +2585,8 @@ impl Summary {
             stray_near: false,
             indoors: false,
             last_minutes: false,
+            company: None,
+            guest: 0,
         },
         stones_read: 0,
         stones_known: 0,
@@ -4289,6 +4299,8 @@ impl Scripted {
             }
             let text = line.text.as_bytes();
             match line.channel {
+                // Along for one run, and nobody's boss.
+                protocol::Channel::Team if line.from != 0 && line.from == s.abroad.guest => {}
                 protocol::Channel::Team => {
                     // With a commander, only its line (and the crew
                     // leader's) is an order; a line may name who it is
