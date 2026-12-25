@@ -592,7 +592,7 @@ impl DefendJob {
             ..Intent::IDLE
         };
         let held = *self.held.get_or_insert(tick);
-        if tick.wrapping_sub(held) >= HOLD_TICKS && hands.settled() {
+        if tick.wrapping_sub(held) >= HOLD_TICKS && hands.settled_on_point() {
             return Ward::Repair {
                 deploy: fix.deploy,
                 at: fix.at,

@@ -1258,7 +1258,7 @@ impl RaidJob {
             ..Intent::IDLE
         };
         let held = *self.held.get_or_insert(tick);
-        let ready = tick.wrapping_sub(held) >= HOLD_TICKS && hands.settled();
+        let ready = tick.wrapping_sub(held) >= HOLD_TICKS && hands.settled_on_point();
         match way {
             Breach::Satchels(_) => {
                 if !picks {
@@ -1358,7 +1358,7 @@ impl RaidJob {
                         None => {}
                     }
                     if tick.wrapping_sub(since) >= HOLD_TICKS
-                        && hands.settled()
+                        && hands.settled_on_point()
                         && e_picks_along(
                             core,
                             x,

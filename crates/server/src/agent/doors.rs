@@ -400,7 +400,7 @@ impl Doors {
                 ..Intent::IDLE
             };
             if tick.wrapping_sub(since) >= HOLD_TICKS
-                && hands.settled()
+                && hands.settled_on_point()
                 && e_picks_by(core, x, z, hands.view().0, at, PRESS_SLACK_M)
             {
                 return Through::Enter(at, code, intent);
@@ -441,7 +441,7 @@ impl Doors {
                         *tries = tries.saturating_add(1);
                     }
                     if tick.wrapping_sub(h.since) >= HOLD_TICKS
-                        && hands.settled()
+                        && hands.settled_on_point()
                         && e_picks_by(core, x, z, hands.view().0, door, PRESS_SLACK_M)
                     {
                         Through::Use(door, intent)

@@ -803,7 +803,7 @@ impl StashJob {
         };
         let waited = tick.wrapping_sub(since);
         if waited >= HOLD_TICKS
-            && hands.settled()
+            && hands.settled_on_point()
             && build::e_picks_by(core, x, z, yaw, at, PRESS_SLACK_M)
         {
             self.held = None;

@@ -1359,7 +1359,7 @@ impl Passage {
             let intent = look_at(seed, haven, core, door);
             let held = *self.held.get_or_insert(tick);
             if tick.wrapping_sub(held) >= HOLD_TICKS
-                && hands.settled()
+                && hands.settled_on_point()
                 && e_picks(core, x, z, hands.view().0, door)
             {
                 self.held = None;
@@ -1525,7 +1525,7 @@ impl Passage {
     ) -> Pass {
         let intent = look_at(seed, haven, core, door);
         let held = *self.held.get_or_insert(tick);
-        if tick.wrapping_sub(held) >= HOLD_TICKS && hands.settled() {
+        if tick.wrapping_sub(held) >= HOLD_TICKS && hands.settled_on_point() {
             let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
             if e_picks(core, x, z, hands.view().0, door) {
                 self.held = None;
@@ -3634,7 +3634,7 @@ impl Builder {
         let due = b
             .sent
             .is_none_or(|at| tick.wrapping_sub(at) >= VERDICT_TICKS);
-        if due && tick.wrapping_sub(aimed) >= HOLD_TICKS && hands.settled() {
+        if due && tick.wrapping_sub(aimed) >= HOLD_TICKS && hands.settled_on_point() {
             b.sent = Some(tick);
             self.breach = Some(b);
             return Act::Raze { at: wall, intent };
@@ -3969,7 +3969,7 @@ impl Builder {
                 tick
             }
         };
-        if tick.wrapping_sub(held) < HOLD_TICKS || !hands.settled() {
+        if tick.wrapping_sub(held) < HOLD_TICKS || !hands.settled_on_point() {
             return Act::Go(intent);
         }
         self.held = None;
@@ -4168,7 +4168,7 @@ impl Builder {
         };
         let waited = tick.wrapping_sub(held);
         if waited >= HOLD_TICKS
-            && hands.settled()
+            && hands.settled_on_point()
             && e_picks_by(core, x, z, hands.view().0, at, PRESS_SLACK_M)
         {
             let act = match (sent, self.code) {
@@ -4263,7 +4263,7 @@ impl Builder {
         };
         let waited = tick.wrapping_sub(held);
         if waited < HOLD_TICKS
-            || !hands.settled()
+            || !hands.settled_on_point()
             || !e_picks_by(core, x, z, hands.view().0, bench, PRESS_SLACK_M)
         {
             if waited >= VERDICT_TICKS {

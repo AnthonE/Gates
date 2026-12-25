@@ -1185,7 +1185,7 @@ impl Session {
         let held = *self.held.get_or_insert(tick);
         let waited = tick.wrapping_sub(held);
         if waited >= HOLD_TICKS
-            && hands.settled()
+            && hands.settled_on_point()
             && e_picks_by(core, x, z, hands.view().0, self.at, PRESS_SLACK_M)
         {
             self.held = None;
@@ -1581,7 +1581,7 @@ impl DeviceJob {
             ..Intent::IDLE
         };
         let held = *self.held.get_or_insert(tick);
-        if tick.wrapping_sub(held) >= HOLD_TICKS && hands.settled() {
+        if tick.wrapping_sub(held) >= HOLD_TICKS && hands.settled_on_point() {
             self.held = None;
             return Some(Tend::Deploy {
                 row,

@@ -1214,7 +1214,7 @@ impl HomeJob {
                     return Deliver::IDLE;
                 }
                 if tick.wrapping_sub(since) >= HOLD_TICKS
-                    && hands.settled()
+                    && hands.settled_on_point()
                     && e_picks_along(
                         core,
                         x,

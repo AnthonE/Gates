@@ -4640,7 +4640,7 @@ impl Survivor {
         };
         let aimed = *self.hand.aimed.get_or_insert(tick);
         if tick.wrapping_sub(aimed) >= home::HOLD_TICKS
-            && self.hands.settled()
+            && self.hands.settled_on_point()
             && self.awaiting.is_none()
             && e_takes_bag(core, seed, &haven, body, self.hands.view(), &rec)
             && self.queue(|b| protocol::encode_action_bag_give(rec.cx, rec.cz, rec.level, id, b))
@@ -5333,7 +5333,7 @@ impl Survivor {
                 // The eyes settle on it, and the press goes only where the
                 // human client's `L` would take this cupboard.
                 if waited >= home::HOLD_TICKS
-                    && self.hands.settled()
+                    && self.hands.settled_on_point()
                     && crate::agent::build::e_picks_by(
                         core,
                         x,
@@ -6707,7 +6707,7 @@ impl Survivor {
                 let (yaw, pitch) = self.hands.view();
                 let picks = open_reaches(core, body, yaw, pitch, key);
                 if tick.wrapping_sub(since) >= home::HOLD_TICKS
-                    && self.hands.settled()
+                    && self.hands.settled_on_point()
                     && picks
                     && self.queue(|buf| protocol::encode_action_container(CONT_WORLD, key, buf))
                 {

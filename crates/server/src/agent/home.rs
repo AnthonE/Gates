@@ -1068,7 +1068,7 @@ impl BagJob {
             ..Intent::IDLE
         };
         let held = *self.held.get_or_insert(tick);
-        if tick.wrapping_sub(held) >= HOLD_TICKS && hands.settled() {
+        if tick.wrapping_sub(held) >= HOLD_TICKS && hands.settled_on_point() {
             return Do::Deploy {
                 row,
                 cx,
@@ -1185,7 +1185,7 @@ impl RecoverJob {
             return Do::Fail(Why::Blocked);
         }
         // The press a person makes once the prompt is on the bag.
-        if hands.settled() {
+        if hands.settled_on_point() {
             Do::Loot(look)
         } else {
             Do::Go(look)
