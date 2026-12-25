@@ -75,6 +75,10 @@ const REST_FED_PCT: u32 = 25;
 /// Its own device this near is walked to rather than another put down; a
 /// recycler it has seen, this near, is walked to.
 pub const KEEP_M: f32 = 80.0;
+/// A fire to warm by is walked this far to: half a minute's run. At a
+/// cook's eighty metres a crew had seventy-six of them standing by its
+/// first evening.
+pub const WARM_M: f32 = 160.0;
 pub const SEEN_NEAR_M: f32 = 200.0;
 /// It works a device from this far off its middle.
 pub const STAND_M: f32 = 1.8;

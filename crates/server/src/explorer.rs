@@ -8092,7 +8092,7 @@ impl Survivor {
                         .as_ref()
                         .is_some_and(|h| oven::verdigris(core, h, mx, mz))
                 };
-                (self.fire.filter(|c| !green(c)), oven::KEEP_M)
+                (self.fire.filter(|c| !green(c)), oven::WARM_M)
             }
             Work::Shop => return self.shop_machine(core),
             Work::Research { .. } => (oven::town_table(core), f32::MAX),

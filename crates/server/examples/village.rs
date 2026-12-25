@@ -34,6 +34,33 @@ fn arg(name: &str, d: f64) -> f64 {
         .and_then(|v| v.parse().ok())
         .unwrap_or(d)
 }
+/// `sim_core::world::DEATH_BY_*` in words.
+const CAUSES: [&str; 15] = [
+    "a player",
+    "hunger",
+    "thirst",
+    "a blast",
+    "a creature",
+    "an arrow",
+    "a round",
+    "the cold",
+    "a fall",
+    "the heat",
+    "the Verdigris",
+    "a cactus",
+    "spikes",
+    "bleeding",
+    "drowning",
+];
+
+/// Units of an item in a founder's boxes, as it last knew them.
+fn stored(b: &Survivor, name: &str) -> u32 {
+    let item = b
+        .core()
+        .and_then(|c| server::agent::build::item_named(c, name));
+    item.map_or(0, |item| b.ledger().units(item))
+}
+
 fn sarg(name: &str) -> Option<String> {
     let a: Vec<String> = std::env::args().collect();
     a.iter()
@@ -161,7 +188,8 @@ fn main() -> Result<(), String> {
     let mut fell: BTreeMap<String, u32> = BTreeMap::new();
     let mut deaths = vec![0u64; bots];
     let mut by_step: BTreeMap<(usize, String), u64> = BTreeMap::new();
-    let mut powder = 0u32;
+    // The first powder each founder held, and the most.
+    let mut powder = vec![(None::<u64>, 0u32); crews];
     let ticks = (hours * 3600.0 * 30.0) as u64;
     let every = (arg("--every", 30.0) * 60.0 * 30.0) as u64;
     let wall = Instant::now();
@@ -193,6 +221,12 @@ fn main() -> Result<(), String> {
                     r.get_or_insert(t);
                 }
                 *by_step.entry((k, g)).or_default() += 1;
+                let held = b.held("Gunpowder") + stored(b, "Gunpowder");
+                let (first, most) = &mut powder[i / per];
+                if held > 0 {
+                    first.get_or_insert(t);
+                    *most = (*most).max(held);
+                }
             }
             let p = &island.core.world.players[i];
             for (k, bar) in [p.food, p.water].into_iter().enumerate() {
@@ -204,15 +238,12 @@ fn main() -> Result<(), String> {
                 deaths[i] = b.stats.deaths;
                 let how = b.core().map_or(0, |c| c.own_death_cause);
                 let by = b.core().map_or(0, |c| c.own_death_killer);
-                *fell
-                    .entry(format!(
-                        "cause {how}{}",
-                        if by != 0 { " by a body" } else { "" }
-                    ))
-                    .or_default() += 1;
+                let how = CAUSES.get(usize::from(how)).unwrap_or(&"?");
+                let doing = b.history.iter().last().map_or("-", |r| r.goal.key());
+                *fell.entry(format!("{how} ({doing})")).or_default() += 1;
                 if trace as i64 == i as i64 {
                     println!(
-                        "t {:.1} min {} DIED cause {how} by {by}",
+                        "t {:.1} min {} DIED of {how} by {by}",
                         t as f64 / 1800.0,
                         names[i].as_str()
                     );
@@ -314,7 +345,6 @@ fn main() -> Result<(), String> {
                     n += 1;
                 }
                 println!("its pack [{}]", list(&pack[..n.min(32)]));
-                powder = powder.max(b.gathered_of("Gunpowder"));
             }
             let mut kinds: BTreeMap<String, u32> = BTreeMap::new();
             if let Some(core) = island.seats[0].bot.core() {
@@ -546,7 +576,15 @@ fn main() -> Result<(), String> {
             .collect();
         println!("crew {c}: {}", at.join(", "));
     }
-    println!("gunpowder made by a founder: {powder}");
+    for (c, (first, most)) in powder.iter().enumerate() {
+        match first {
+            Some(t) => println!(
+                "crew {c}: first gunpowder at {:.1}, {most} at the most",
+                *t as f64 / 108_000.0
+            ),
+            None => println!("crew {c}: no gunpowder"),
+        }
+    }
     println!("--- the founder's hours at each step");
     for (k, m) in Milestone::ALL.iter().enumerate() {
         let mut v: Vec<_> = by_step.iter().filter(|((s, _), _)| *s == k).collect();
@@ -577,7 +615,9 @@ fn main() -> Result<(), String> {
             deaths[i]
         );
     }
-    println!("fell to: {fell:?}");
+    let mut v: Vec<_> = fell.into_iter().collect();
+    v.sort_by_key(|x| std::cmp::Reverse(x.1));
+    println!("died of (and at): {v:?}");
     println!("--- goal ends");
     let mut v: Vec<_> = ends.into_iter().collect();
     v.sort_by_key(|x| std::cmp::Reverse(x.1));

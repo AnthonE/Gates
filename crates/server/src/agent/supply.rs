@@ -139,6 +139,9 @@ pub struct TeamHome {
     /// Its cupboard said it is on the crew (the team's code entered at the
     /// cupboard's lock): it may build, and put its bag down, in the base.
     crewed: bool,
+    /// A society's crew keeps it, and rations what its boxes take of one
+    /// thing (`stash::stock_cap`). A player's are the player's to fill.
+    crews: bool,
     /// Boxes, cupboards and stations learnt.
     pub learnt: u64,
 }
@@ -237,6 +240,7 @@ impl TeamHome {
     /// mirror shows a box at that address. The rest of the base it learns
     /// by eye, as it would have.
     pub fn tell(&mut self, core: &ClientCore, at: OpAddr) {
+        self.crews = true;
         let [x, z] = center(at);
         let elsewhere = |a: [f32; 2]| (a[0] - x).hypot(a[1] - z) > HOME_M;
         if self.anchor.is_some_and(elsewhere)
@@ -654,8 +658,12 @@ impl TeamHome {
             .sum::<u32>();
         let keep = stash::loadout(core, book, s.item).max(wanted);
         let spare = carried(core, s.item).saturating_sub(keep);
-        let room = stash::stock_cap(core.catalog.row(usize::from(s.item)).stack_max)
-            .saturating_sub(self.units(s.item));
+        let room = if self.crews {
+            stash::stock_cap(core.catalog.row(usize::from(s.item)).stack_max)
+                .saturating_sub(self.units(s.item))
+        } else {
+            u32::MAX
+        };
         let n = u32::from(s.count).min(spare).min(room) as u16;
         if n == 0 {
             return None;

@@ -3163,7 +3163,8 @@ impl Builder {
         let mut needs = [(0u16, 0u32); NEED_ROWS];
         let mut need_parts = [(0u32, 0u32, 0u32); NEED_ROWS];
         let mut n = 0;
-        let bill = self.with_spare(core, &plan, milestone, self.bill(core, milestone, stored));
+        let mut bill = self.with_spare(core, &plan, milestone, self.bill(core, milestone, stored));
+        self.rearm(core, stored, &mut bill);
         let mut take_out = false;
         for &(item, units) in &bill.rows[..bill.n] {
             let carried = count(core, item);
@@ -3194,6 +3195,24 @@ impl Builder {
             take_out,
             held_by,
         };
+    }
+
+    /// Gear it has made and left at home, the pack without it: a death's
+    /// second set comes out of the box, not off the bench.
+    fn rearm(&self, core: &ClientCore, stored: &Ledger, bill: &mut Bill) {
+        for i in 0..OPS {
+            let Op::Make(name, want) = spec(i).op else {
+                continue;
+            };
+            let Some(item) = item_named(core, name).filter(|_| self.done.has(i)) else {
+                continue;
+            };
+            let boxed = stored.units(item);
+            let on_it = self.held(core, item).saturating_sub(boxed);
+            if on_it < want && boxed > 0 {
+                bill.add(item, want.min(on_it + boxed));
+            }
+        }
     }
 
     /// Mark the gear still to come that waits on a work's lighting
@@ -5731,6 +5750,37 @@ mod tests {
             let yaw = yaw_toward(p[0] - x, p[2] - z);
             assert!(e_picks_by(&core, x, z, yaw, at, PRESS_SLACK_M), "{at:?}");
         }
+    }
+
+    /// Gear left in the box is taken out of it by a body that has none on
+    /// it, and let lie by one that has.
+    #[test]
+    fn a_body_with_empty_hands_rearms_from_its_box() {
+        let mut core = Box::new(ClientCore::new(1, 1, 0));
+        let bow = 3;
+        let row = protocol::ItemRow {
+            stack_max: 1,
+            ..protocol::ItemRow::EMPTY
+        };
+        core.catalog
+            .set(usize::from(bow), b"Crossbow", row)
+            .unwrap();
+        core.catalog.count = 4;
+        let one = sim_core::gather::ItemStack {
+            item: bow,
+            count: 1,
+            ..sim_core::gather::ItemStack::EMPTY
+        };
+        let mut boxed = Ledger::EMPTY;
+        boxed.told(&[one]);
+        let mut b = Builder::new();
+        b.plan = Some(BasePlan::new(0, 100, 100));
+        b.survey_now(&core, &boxed);
+        assert!(b.survey().take_out);
+        assert!(b.survey().bill().contains(&(bow, 1)));
+        core.inv[0] = one;
+        b.survey_now(&core, &boxed);
+        assert!(!b.survey().bill().contains(&(bow, 1)));
     }
 
     /// A wall raised in stone is laid, then graded, and is done only then.
