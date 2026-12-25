@@ -1454,6 +1454,33 @@ pub struct Heli {
     pub spread_cm_per_10m: u32,
 }
 
+/// The supply drop (`sim-core/src/beacon.rs`): a plane crosses on this
+/// timetable and lets a crate go where the whole island can see it.
+/// Optional — a `mobs.toml` without `[airdrop]` is a shard without one.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Airdrop {
+    /// From the start of the wipe to the first plane.
+    pub first_minutes: u32,
+    /// From one plane to the next.
+    pub every_minutes: u32,
+    /// Each plane is up to this much late, drawn.
+    pub jitter_minutes: u32,
+    /// How long the crate lies locked once it is down.
+    pub lock_seconds: u32,
+    /// How long after opening the mark stays if nobody empties it.
+    pub mark_minutes: u32,
+    /// Fewer awake than this and the plane does not come.
+    pub min_awake: u32,
+    /// The loot table it opens into (`loot.toml` `container`).
+    pub container: String,
+    /// What it pays instead, `early_rolls` of them at once, until a work has
+    /// granted `until_unlock`.
+    pub early_container: String,
+    pub early_rolls: u32,
+    pub until_unlock: String,
+}
+
 /// Bare tickers only (CLAUDE.md wall 8) — the enum cannot spell `$ELO`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum Coin {

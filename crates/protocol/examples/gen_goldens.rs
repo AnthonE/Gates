@@ -350,6 +350,12 @@ fn main() {
     // A sleeping bag given, told to its receiver (v157).
     let len = protocol::encode_event_bag_given(goldens::event_bag_given(), &mut buf).unwrap();
     write_fixture(goldens::FIXTURES[204], &buf[..len]);
+    // An announced thing, and its slot told empty (v159).
+    let (index, beacon) = goldens::event_beacon();
+    let len = protocol::encode_event_beacon(index, Some(&beacon), &mut buf).unwrap();
+    write_fixture(goldens::FIXTURES[205], &buf[..len]);
+    let len = protocol::encode_event_beacon(goldens::EVENT_BEACON_GONE, None, &mut buf).unwrap();
+    write_fixture(goldens::FIXTURES[206], &buf[..len]);
     // The handshake's identity pair (v27), written last because they were
     // added last and the manifest is index-ordered.
     let len = protocol::encode_challenge(&goldens::challenge(), &mut buf).unwrap();

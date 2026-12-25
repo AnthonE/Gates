@@ -1811,6 +1811,17 @@ pub struct PinMarkBadge(usize);
 #[derive(Component)]
 pub struct PinMarkText(usize);
 
+/// An announced thing's pin (`sim_core::beacon`), for its slot: a row of its
+/// own under your marks, since it says how long is left as well as how far.
+#[derive(Component)]
+pub struct BeaconPin(usize);
+#[derive(Component)]
+pub struct BeaconPinIcon(usize);
+#[derive(Component)]
+pub struct BeaconPinText(usize);
+/// Its ink: the map's amber.
+const BEACON_INK: Color = Color::srgb(1.0, 0.72, 0.18);
+
 /// The eight points' letters, by bearing.
 fn point_name(bearing: i32) -> Option<&'static str> {
     const POINTS: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
@@ -2761,6 +2772,44 @@ pub fn setup(mut commands: Commands, server: Res<AssetServer>) {
                     ));
                 });
             }
+            for i in 0..sim_core::limits::MAX_BEACONS {
+                row.spawn((
+                    BeaconPin(i),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(0.0),
+                        top: Val::Px(COMPASS_MARK_PX + 4.0),
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(4.0),
+                        ..default()
+                    },
+                    Visibility::Hidden,
+                    Pickable::IGNORE,
+                ))
+                .with_children(|mark| {
+                    mark.spawn((
+                        BeaconPinIcon(i),
+                        ImageNode::new(glyph("map_drop")).with_color(BEACON_INK),
+                        Node {
+                            width: Val::Px(COMPASS_MARK_PX),
+                            height: Val::Px(COMPASS_MARK_PX),
+                            flex_shrink: 0.0,
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ));
+                    mark.spawn((
+                        BeaconPinText(i),
+                        Text::new(""),
+                        TextLayout::new_with_no_wrap(),
+                        super::ui::font_bold(12.0),
+                        TextColor(Color::srgba(0.95, 0.93, 0.88, 0.9)),
+                        super::ui::TEXT_SHADOW,
+                        Pickable::IGNORE,
+                    ));
+                });
+            }
             row.spawn((
                 DeathMark,
                 Node {
@@ -3421,6 +3470,16 @@ pub fn feedback(
         let convoy = what as u32 == sim_core::works::WORK_EV_CONVOY;
         let who = (by != 0 && !convoy).then(|| crate::ui::names::shown(core, by));
         if let Some(line) = crate::ui::arc::feed_line(&core.arc, index, what, by, who.as_deref()) {
+            toast.say(line);
+        }
+    }
+    // A supply plane, its crate down, its crate open (wire v159): the whole
+    // island hears it.
+    for &(slot, what) in feed.beacon_events() {
+        let line = core.beacons[slot as usize]
+            .as_ref()
+            .and_then(|b| crate::ui::beacon::toast(slot, what, b));
+        if let Some(line) = line {
             toast.say(line);
         }
     }
@@ -4398,6 +4457,69 @@ pub fn compass_pins(
             }
             (l, _) => format!("{l} {d}"),
         };
+        if text.0 != want {
+            text.0 = want;
+        }
+        let a = if m.off_row { 0.45 } else { 0.9 };
+        if ink.0.alpha() != a {
+            ink.0 = ink.0.with_alpha(a);
+        }
+    }
+}
+
+/// The announced things on the compass: each at its bearing, with how far and
+/// how long until it opens. Dimmed and held at the nearer end while it is
+/// behind you, as every mark on the row is.
+#[allow(clippy::type_complexity)]
+pub fn beacon_pins(
+    net: NonSend<super::Net>,
+    look: Res<super::input::Look>,
+    mut marks: Query<(&BeaconPin, &mut Node, &mut Visibility)>,
+    mut icons: Query<(&BeaconPinIcon, &mut ImageNode)>,
+    mut texts: Query<(&BeaconPinText, &mut Text, &mut TextColor)>,
+) {
+    let core = &net.session.core;
+    if core.beacons.iter().all(|b| b.is_none()) {
+        for (_, _, mut vis) in &mut marks {
+            vis.set_if_neq(Visibility::Hidden);
+        }
+        return;
+    }
+    let [x, _, z] = core.predict.render_position();
+    let facing = crate::look::bearing_deg(look.yaw);
+    let tick = core.server_tick_est();
+    let pin = |i: usize| {
+        let b = core.beacons[i].as_ref()?;
+        let (bx, _, bz) = b.beacon().pos();
+        Some((b, crate::ui::death::compass_mark(facing, (x, z), (bx, bz))))
+    };
+    for (p, mut node, mut vis) in &mut marks {
+        let at = pin(p.0).filter(|_| !core.dead);
+        vis.set_if_neq(if at.is_some() {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+        if let Some((_, m)) = at {
+            let left = Val::Px(m.across * COMPASS_HALF_SPAN_PX - COMPASS_MARK_PX * 0.5);
+            if node.left != left {
+                node.left = left;
+            }
+        }
+    }
+    for (p, mut icon) in &mut icons {
+        if let Some((_, m)) = pin(p.0) {
+            let want = BEACON_INK.with_alpha(if m.off_row { 0.45 } else { 1.0 });
+            if icon.color != want {
+                icon.color = want;
+            }
+        }
+    }
+    for (p, mut text, mut ink) in &mut texts {
+        let Some((b, m)) = pin(p.0) else {
+            continue;
+        };
+        let want = crate::ui::beacon::pin_text(b, tick, m.dist_m);
         if text.0 != want {
             text.0 = want;
         }

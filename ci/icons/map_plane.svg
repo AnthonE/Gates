@@ -1,0 +1,8 @@
+<!--
+  Map mark for the supply plane — ours, not game-icons.net: a straight-winged
+  freighter from above, nose UP, because the map turns it by its heading as it
+  turns `map_player`. Symmetric about x = 256 and centred on y = 256.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <path fill="#fff" d="M256 40 C284 40 292 80 292 120 L292 176 L488 200 L488 246 L292 262 L284 392 L352 424 L352 456 L256 446 L160 456 L160 424 L228 392 L220 262 L24 246 L24 200 L220 176 L220 120 C220 80 228 40 256 40 Z"/>
+</svg>

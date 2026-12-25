@@ -8539,6 +8539,26 @@ impl ShardCore {
             }
         }
 
+        // What the island has been told of (`sim_core::beacon`), a slot when
+        // it differs: a joiner hears of a crate already down.
+        for index in 0..sim_core::limits::MAX_BEACONS {
+            let now = protocol::WireBeacon::of(&self.world.beacons.b[index]);
+            if self.clients[slot].last_beacons[index] == Some(now) {
+                continue;
+            }
+            match protocol::encode_event_beacon(index as u8, now.as_ref(), &mut self.ev_buf) {
+                Ok(len) => {
+                    if send(Lane::Event, slot, &self.ev_buf[..len]) {
+                        self.clients[slot].last_beacons[index] = Some(now);
+                        ShardStats::bump(&stats.ev_sent);
+                    } else {
+                        return;
+                    }
+                }
+                Err(_) => ShardStats::bump(&stats.encode_range_errors),
+            }
+        }
+
         // The fires burning (wire v94) in range, to a fresh join, after a
         // resync and on a re-arm: the event as each was lit reached only who
         // was near. All again on a full lane; the client keeps one per

@@ -131,6 +131,12 @@ pub struct ShardConfig {
     /// the blight (`sim_core::blight`) find the island as it would stand
     /// then. A loaded world keeps its own clock. Default `None`, hour 0.
     pub dev_arc_hour: Option<u32>,
+    /// Dev-only: `dev_airdrop_s = 60` sends the first supply plane
+    /// (`content/mobs.toml` `[airdrop]`) this many seconds after boot, and
+    /// with `dev_spawn` set drops it [`DEV_AIRDROP_AHEAD_M`] north of there,
+    /// in front of the capture probe's first view. The flight itself takes up
+    /// to a minute to arrive and another to fall. Default `None`.
+    pub dev_airdrop_s: Option<u32>,
     /// Where `content/*.toml` lives (CLAUDE.md wall 7). Default `content`
     /// resolves against the CWD, which the repo commands make the repo
     /// root. The shard binary refuses to boot on invalid content.
@@ -479,6 +485,7 @@ impl ShardConfig {
             dev_heli: true,
             dev_works_lit: false,
             dev_arc_hour: None,
+            dev_airdrop_s: None,
             content_dir: "content".into(),
             save_file: None,
             world_file: None,
@@ -672,6 +679,10 @@ pub fn parse_min_client(s: &str) -> Result<u32, String> {
 /// wipe, far past anything the arc or the blight still changes.
 pub const DEV_ARC_HOUR_MAX: u32 = 24 * 90;
 
+/// How far north (−z, the capture probe's yaw 0) of `dev_spawn` a dev supply
+/// drop comes down.
+pub const DEV_AIRDROP_AHEAD_M: f32 = 26.0;
+
 /// `dev_env`'s value: comma parts, each a `/weather` or a `/time` word, read
 /// by the admin lane's own parser so the two cannot spell a sky twice.
 fn parse_dev_env(value: &str) -> Option<(u8, u16)> {
@@ -725,6 +736,7 @@ pub fn parse_shard_toml(text: &str) -> Result<ShardConfig, String> {
     let mut dev_heli: Option<bool> = None;
     let mut dev_works_lit: Option<bool> = None;
     let mut dev_arc_hour: Option<u32> = None;
+    let mut dev_airdrop_s: Option<u32> = None;
     let mut cert_pem: Option<String> = None;
     let mut key_pem: Option<String> = None;
     let mut save_file: Option<String> = None;
@@ -989,6 +1001,15 @@ pub fn parse_shard_toml(text: &str) -> Result<ShardConfig, String> {
                             )
                         })?,
                 );
+            }
+            "dev_airdrop_s" => {
+                dev_airdrop_s =
+                    Some(value.parse::<u32>().ok().filter(|s| *s <= 86_400).ok_or_else(|| {
+                        format!(
+                            "shard.toml line {}: dev_airdrop_s must be whole seconds, a day at most",
+                            n + 1
+                        )
+                    })?);
             }
             "require_auth" => match value {
                 "true" => require_auth = Some(true),
@@ -1800,6 +1821,7 @@ pub fn parse_shard_toml(text: &str) -> Result<ShardConfig, String> {
         dev_heli: dev_heli.unwrap_or(true),
         dev_works_lit: dev_works_lit.unwrap_or(false),
         dev_arc_hour,
+        dev_airdrop_s,
         content_dir: content_dir.unwrap_or_else(|| "content".into()),
         save_file,
         world_file,

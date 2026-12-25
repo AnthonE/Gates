@@ -387,3 +387,37 @@ entries = [
     { item = "item.potato", weight = 6, count_min = 1, count_max = 3 },
     { item = "item.pumpkin_seed", weight = 3, count_min = 1, count_max = 2 },
 ]
+
+# The crate a plane drops (`beacon.rs`, `mobs.toml` `[airdrop]`): one box for
+# the whole island every hour and a half, and everybody was told where. Seven
+# mean rolls over a total of 1,000, so a row's chance is 0.7 % a weight and it
+# holds about two guns, with the rounds to use them on whoever else came.
+# Nothing strikes it open: `hits` is every table's and unused here.
+[[loot_table]]
+id = "loot.supply"
+container = "supply"
+rolls_min = 6
+rolls_max = 8
+hits = 5
+guaranteed = [{ item = "item.junk", count_min = 50, count_max = 50 }]
+entries = [
+    { item = "item.semi_rifle", weight = 70, count_min = 1, count_max = 1 },
+    { item = "item.pump_shotgun", weight = 62, count_min = 1, count_max = 1 },
+    { item = "item.thompson", weight = 55, count_min = 1, count_max = 1 },
+    { item = "item.python", weight = 47, count_min = 1, count_max = 1 },
+    { item = "item.assault_rifle", weight = 23, count_min = 1, count_max = 1 },
+    { item = "item.bolt_rifle", weight = 20, count_min = 1, count_max = 1 },
+    { item = "item.rifle_ammo", weight = 110, count_min = 40, count_max = 60 },
+    { item = "item.pistol_ammo", weight = 94, count_min = 30, count_max = 50 },
+    { item = "item.medkit", weight = 86, count_min = 2, count_max = 3 },
+    { item = "item.syringe", weight = 86, count_min = 2, count_max = 3 },
+    { item = "item.armor_roadsign_body", weight = 62, count_min = 1, count_max = 1 },
+    { item = "item.satchel_charge", weight = 47, count_min = 2, count_max = 2 },
+    { item = "item.holosight", weight = 31, count_min = 1, count_max = 1 },
+    { item = "item.silencer", weight = 23, count_min = 1, count_max = 1 },
+    { item = "item.rifle_body", weight = 47, count_min = 1, count_max = 2 },
+    { item = "item.tech_trash", weight = 55, count_min = 4, count_max = 8 },
+    { item = "item.gears", weight = 63, count_min = 5, count_max = 10 },
+    { item = "item.rocket", weight = 11, count_min = 1, count_max = 2 },
+    { item = "item.c4", weight = 8, count_min = 1, count_max = 1 },
+]

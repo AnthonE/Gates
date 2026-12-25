@@ -75,6 +75,7 @@ pub fn container_index(name: &str) -> Option<usize> {
         "roadsign" => sim_core::loot::LOOT_ROADSIGN,
         "food" => sim_core::loot::LOOT_FOOD,
         "vault" => sim_core::loot::LOOT_VAULT,
+        "supply" => sim_core::loot::LOOT_SUPPLY,
         _ => return None,
     })
 }
@@ -3003,6 +3004,38 @@ impl Content {
             gap_ticks: ms_ticks(h.burst_gap_ms)?,
             // Centimetres per 10 m is millimetres per metre.
             spread_pm: h.spread_cm_per_10m as u16,
+        })
+    }
+
+    /// The supply drop (`[airdrop]`), in ticks, or `BeaconDef::INERT` for a
+    /// set without one. Validate bounded every number.
+    pub fn bake_airdrop(&self) -> Result<sim_core::beacon::BeaconDef, String> {
+        let Some(a) = &self.airdrop else {
+            return Ok(sim_core::beacon::BeaconDef::INERT);
+        };
+        let table = |name: &str| {
+            container_index(name)
+                .map(|i| i as u8)
+                .ok_or_else(|| format!("airdrop: no container `{name}`"))
+        };
+        let seconds = |s: u32| s as u64 * TICK_HZ as u64;
+        Ok(sim_core::beacon::BeaconDef {
+            first: seconds(a.first_minutes * 60),
+            every: seconds(a.every_minutes * 60),
+            jitter: seconds(a.jitter_minutes * 60),
+            lock: seconds(a.lock_seconds),
+            keep: seconds(a.mark_minutes * 60),
+            min_awake: a.min_awake as u16,
+            container: table(&a.container)?,
+            early_container: table(&a.early_container)?,
+            early_rolls: a.early_rolls as u8,
+            until_unlock: self.unlock_code(&a.until_unlock).ok_or_else(|| {
+                format!(
+                    "airdrop: waits for `{}`, which no work unlocks",
+                    a.until_unlock
+                )
+            })?,
+            near: None,
         })
     }
 

@@ -479,6 +479,9 @@ OURS_UI = {
     **{s: s for s in SHAPE_STEMS},
 
     "map_player": "map_player",
+    # A supply drop on the map and the compass (`render::map`).
+    "map_drop": "map_drop",
+    "map_plane": "map_plane",
 }
 OURS_SRC = ROOT / "ci/icons"
 

@@ -1855,6 +1855,30 @@ pub fn structural(c: &Content) -> Result<(), String> {
         }
     }
 
+    // The supply drop: a timetable one slot can keep, and tables that pay.
+    if let Some(a) = &c.airdrop {
+        if !(10..=1440).contains(&a.every_minutes) || a.first_minutes > 1440 {
+            return Err("airdrop: every_minutes is 10-1440, first_minutes at most 1440".into());
+        }
+        if a.jitter_minutes >= a.every_minutes {
+            return Err("airdrop: jitter_minutes must be under every_minutes".into());
+        }
+        if !(10..=600).contains(&a.lock_seconds) || !(1..=120).contains(&a.mark_minutes) {
+            return Err("airdrop: lock_seconds is 10-600, mark_minutes 1-120".into());
+        }
+        if a.min_awake > sim_core::limits::MAX_PLAYERS as u32 {
+            return Err("airdrop: min_awake is more players than a shard seats".into());
+        }
+        if !(1..=8).contains(&a.early_rolls) {
+            return Err("airdrop: early_rolls is 1-8".into());
+        }
+        for name in [&a.container, &a.early_container] {
+            if !containers.contains(name) {
+                return Err(format!("airdrop: no loot table fills `{name}`"));
+            }
+        }
+    }
+
     // The town's sentries: a gun that can reach the zone's far corner from
     // its tower, inside the round's walk (`sentry::ROUND_SAMPLES`).
     if let Some(t) = &c.sentry {

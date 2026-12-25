@@ -8,6 +8,7 @@
 pub mod assist;
 pub mod attach;
 pub mod backpack;
+pub mod beacon;
 pub mod blight;
 pub mod bots;
 pub mod boulder;

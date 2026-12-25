@@ -81,6 +81,7 @@ pub const MAX_QUERY_CHARS: usize = 32;
 pub const HERO: Option<&str> = Some("TRIPLE T");
 
 pub mod arc;
+pub mod beacon;
 pub mod boot;
 pub mod build;
 pub mod chat;

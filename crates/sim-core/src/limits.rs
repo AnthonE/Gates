@@ -1590,6 +1590,11 @@ pub const MAX_LAB_CRATES: usize = 2;
 /// Proposed default.
 pub const MAX_CONVOY: usize = 4;
 
+/// The announced things out at once (`beacon.rs`): one slot per kind — the
+/// scheduled supply drop, a called one, the ziggurat's coffer, a fallen star.
+/// A kind whose slot is in use is refused, so nothing is ever evicted.
+pub const MAX_BEACONS: usize = 4;
+
 /// The bit that says *this class-D entity is not a player*.
 ///
 /// An animal rides the same snapshot lane a player does, because it is the

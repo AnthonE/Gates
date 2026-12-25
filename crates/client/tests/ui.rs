@@ -6585,8 +6585,9 @@ mod quick {
     /// the crate's.
     #[test]
     fn a_carcass_takes_nothing_and_says_so_in_its_own_words() {
+        use client::ui::slots::spoken_kind;
         use client::ui::slots::{refusal_text, refusal_text_in, take_only_bag, take_only_refused};
-        use protocol::event::{WireBag, BAG_KIND_BODY, BAG_KIND_PACK};
+        use protocol::event::{WireBag, BAG_KIND_BODY, BAG_KIND_CRATE, BAG_KIND_PACK};
         let bag = |kind| WireBag {
             id: BAG,
             kind,
@@ -6630,6 +6631,13 @@ mod quick {
 
         let no_input = sim_core::inventory::REFUSE_M_NO_INPUT as u8;
         assert!(refusal_text_in(no_input, CONT_BAG).contains("carcass"));
+        // A supply crate is a bag to the sim, and no carcass to the player.
+        let crate_bag = [bag(BAG_KIND_CRATE)];
+        assert!(take_only_bag(CONT_BAG, BAG, &crate_bag));
+        assert!(
+            refusal_text_in(no_input, spoken_kind(CONT_BAG, BAG, &crate_bag)).contains("crate")
+        );
+        assert_eq!(spoken_kind(CONT_BAG, BAG, &[bag(1)]), CONT_BAG);
         assert_eq!(
             refusal_text_in(no_input, CONT_WORLD),
             refusal_text(no_input)

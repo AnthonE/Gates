@@ -5957,3 +5957,48 @@ fn strange_gear_beats_the_craftable_tier_and_wears_out() {
         assert!(c.item(id).unwrap().condition_max > 0, "`{id}` never wears");
     }
 }
+
+/// The supply drop bakes onto the tables it names, pays guns once THE
+/// CRUCIBLE has burned and none before (`mobs.toml` `[airdrop]`), and
+/// refuses a timetable its one slot could not keep.
+#[test]
+fn the_supply_drop_holds_no_gun_until_there_is_powder() {
+    use content::schema::WeaponKind;
+    let c = build(&sources()).unwrap();
+    let a = c.airdrop.clone().expect("a supply drop ships");
+    let guns = |container: &str| {
+        let t = c
+            .loot_tables
+            .iter()
+            .find(|t| t.container == container)
+            .expect("its table");
+        let sure = t.guaranteed.iter().map(|g| &g.item);
+        t.entries
+            .iter()
+            .map(|e| &e.item)
+            .chain(sure)
+            .filter(|&item| {
+                c.weapons
+                    .iter()
+                    .any(|w| w.id == *item && w.kind == WeaponKind::Firearm)
+            })
+            .count()
+    };
+    assert_eq!(guns(&a.early_container), 0, "a gun before there is powder");
+    assert!(guns(&a.container) > 3);
+    let d = c.bake_airdrop().unwrap();
+    assert_eq!((d.first, d.every, d.jitter), (54_000, 135_000, 36_000));
+    assert_eq!(d.lock, 3_600);
+    assert_eq!(d.container as usize, sim_core::loot::LOOT_SUPPLY);
+    assert_eq!(Some(d.until_unlock), c.unlock_code("unlock.gunpowder"));
+
+    for (from, to) in [
+        ("jitter_minutes = 20", "jitter_minutes = 75"),
+        ("lock_seconds = 120", "lock_seconds = 0"),
+        ("every_minutes = 75", "every_minutes = 5"),
+        ("container = \"supply\"", "container = \"sofa\""),
+        ("early_rolls = 2", "early_rolls = 0"),
+    ] {
+        refuses("mobs.toml", from, to, "airdrop: ");
+    }
+}

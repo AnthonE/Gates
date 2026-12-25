@@ -148,6 +148,8 @@ struct MobsFile {
     #[serde(default)]
     heli: Option<schema::Heli>,
     #[serde(default)]
+    airdrop: Option<schema::Airdrop>,
+    #[serde(default)]
     butcher: Option<schema::Butcher>,
     #[serde(default)]
     guard: Option<schema::Guard>,
@@ -223,6 +225,8 @@ pub struct Content {
     pub mobs: Vec<Mob>,
     /// The attack helicopter (`mobs.toml` `[heli]`), or none on this shard.
     pub heli: Option<schema::Heli>,
+    /// The supply drop (`mobs.toml` `[airdrop]`), or none on this shard.
+    pub airdrop: Option<schema::Airdrop>,
     /// What each tool pays from a carcass (`mobs.toml` `[butcher]`), or
     /// none: nothing butchers and `E` is the only way in.
     pub butcher: Option<schema::Butcher>,
@@ -347,6 +351,7 @@ impl Content {
             loot_tables: loot.loot_table,
             mobs: mobs.mob,
             heli: mobs.heli,
+            airdrop: mobs.airdrop,
             butcher: mobs.butcher,
             guard: mobs.guard,
             fel_tiers: mobs.fel_tier,

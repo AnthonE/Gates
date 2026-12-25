@@ -374,6 +374,21 @@ pub fn take_only_bag(cont_kind: u8, cont_handle: u32, bags: &[protocol::event::W
             .any(|b| b.id == cont_handle && b.kind != protocol::event::BAG_KIND_PACK)
 }
 
+/// Is the open container a supply crate (`WireBag::is_crate`)?
+pub fn supply_crate(cont_kind: u8, handle: u32, bags: &[protocol::event::WireBag]) -> bool {
+    cont_kind == CONT_BAG && bags.iter().any(|b| b.id == handle && b.is_crate())
+}
+
+/// The kind [`refusal_text_in`] speaks of the open container as: a supply
+/// crate is a bag to the sim and says a crate's sentence, not a carcass's.
+pub fn spoken_kind(cont_kind: u8, handle: u32, bags: &[protocol::event::WireBag]) -> u8 {
+    if supply_crate(cont_kind, handle, bags) {
+        CONT_WORLD
+    } else {
+        cont_kind
+    }
+}
+
 /// Would this move put something into a take-only bag ([`take_only_bag`]):
 /// forward, or by a swap sending the occupant back? The sim's own
 /// `deposits_into`, asked as `World::move_item` asks it, so a drag, a

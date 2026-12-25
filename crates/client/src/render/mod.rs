@@ -195,6 +195,7 @@ pub mod map;
 // `Session`. See `render/screen.rs` for the half both targets keep.
 pub mod achievement;
 /// The pig and the wolf as skinned fel models, tiered by the wipe.
+pub mod beacons;
 pub mod beasts;
 /// The attack helicopter's drawing (`sim-core/src/heli.rs`): the roster's
 /// last slot, taken from `mobs` and drawn as a gunship.
@@ -928,6 +929,7 @@ impl Plugin for GatesRenderPlugin {
                 (
                     mobs::load,
                     heli::load,
+                    beacons::load,
                     sentry::load,
                     worn::load,
                     crows::load,
@@ -1250,6 +1252,7 @@ impl Plugin for GatesRenderPlugin {
                     map::track,
                     map::mates,
                     map::heli,
+                    map::beacons,
                     map::blight_follow,
                     map::keys,
                 )
@@ -1415,6 +1418,7 @@ impl Plugin for GatesRenderPlugin {
                 mods::setup,
                 mods::remote_setup,
                 arc_hud::setup,
+                beacons::setup_words,
             )
                 .run_if(move || !plate),
         )
@@ -1956,6 +1960,8 @@ impl Plugin for GatesRenderPlugin {
                     (
                         mobs::stream,
                         heli::stream,
+                        beacons::stream,
+                        beacons::crate_words.after(beacons::stream),
                         sentry::stream.after(feed::drain),
                     ),
                     // The legs read the gait `mobs::stream` just advanced.
@@ -1988,6 +1994,7 @@ impl Plugin for GatesRenderPlugin {
                         hud::prompt,
                         hud::compass,
                         hud::compass_pins,
+                        hud::beacon_pins,
                         hud::death_mark,
                         hud::plant_info,
                     ),

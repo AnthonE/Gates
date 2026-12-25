@@ -62,7 +62,7 @@ use sim_core::input::InputFrame;
 use sim_core::limits::DATAGRAM_BUDGET_BYTES;
 use sim_core::rng::Pcg32;
 
-const GOLDEN: [&[u8]; 205] = [
+const GOLDEN: [&[u8]; 207] = [
     include_bytes!("golden/input_acks_only.bin"),
     include_bytes!("golden/input_full.bin"),
     include_bytes!("golden/snapshot_keyframe.bin"),
@@ -268,6 +268,8 @@ const GOLDEN: [&[u8]; 205] = [
     include_bytes!("golden/action_pins.bin"),
     include_bytes!("golden/event_team_pins.bin"),
     include_bytes!("golden/event_bag_given.bin"),
+    include_bytes!("golden/event_beacon.bin"),
+    include_bytes!("golden/event_beacon_gone.bin"),
 ];
 
 fn encode_case(case: &SnapshotCase) -> ([u8; DATAGRAM_BUDGET_BYTES], usize) {
@@ -606,8 +608,11 @@ fn test_protocol_golden() {
     g!(seen, golden_event, 203);
     // A sleeping bag given, told to its receiver (v157).
     g!(seen, golden_event, 204);
+    // An announced thing, and its slot told empty (v159).
+    g!(seen, golden_event, 205);
+    g!(seen, golden_event, 206);
     assert_eq!(GOLDEN.len(), FIXTURES.len());
-    assert_eq!(GOLDEN.len(), 205, "a new fixture must be dispatched above");
+    assert_eq!(GOLDEN.len(), 207, "a new fixture must be dispatched above");
     // **The count above cannot see the failure it claims to.** Its comment
     // said a fixture added to `FIXTURES` and forgotten here "would be a
     // golden nobody checks" and that the count makes that impossible to
@@ -2958,6 +2963,30 @@ fn golden_event(fixture: &[u8], name: &str) {
                 "{name}"
             );
             protocol::encode_event_bag_given(by, &mut buf).unwrap()
+        }
+        "event_beacon.bin" => {
+            let (index, beacon) = protocol::goldens::event_beacon();
+            assert_eq!(
+                decode_event(fixture).unwrap(),
+                EventMsg::Beacon {
+                    index,
+                    beacon: Some(beacon)
+                },
+                "{name}"
+            );
+            protocol::encode_event_beacon(index, Some(&beacon), &mut buf).unwrap()
+        }
+        "event_beacon_gone.bin" => {
+            let index = protocol::goldens::EVENT_BEACON_GONE;
+            assert_eq!(
+                decode_event(fixture).unwrap(),
+                EventMsg::Beacon {
+                    index,
+                    beacon: None
+                },
+                "{name}"
+            );
+            protocol::encode_event_beacon(index, None, &mut buf).unwrap()
         }
         other => panic!("unknown event fixture {other}"),
     };

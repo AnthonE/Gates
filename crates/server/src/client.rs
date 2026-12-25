@@ -508,6 +508,10 @@ pub struct ClientNetState {
     /// The sky/clock record as last sent (weather v0). `None` owes the
     /// client the whole of it: a fresh join and a resync both start here.
     pub last_env: Option<sim_core::weather::Env>,
+    /// Each announced slot as last sent (`sim_core::beacon`, wire v159),
+    /// `Some(None)` for one it holds empty: what a fresh join starts with.
+    /// `None` owes the slot whatever it holds, which a resync starts from.
+    pub last_beacons: [Option<Option<protocol::WireBeacon>>; sim_core::limits::MAX_BEACONS],
     /// The fires burning are owed (wire v94): a fresh join and a resync both
     /// start owing them, since each fire is broadcast once, when it is lit.
     pub fires_owed: bool,
@@ -703,6 +707,7 @@ impl ClientNetState {
             pace: crate::pace::Pace::default(),
             last_assist: (0, 0, 0),
             last_env: None,
+            last_beacons: [Some(None); sim_core::limits::MAX_BEACONS],
             fires_owed: true,
             bags_owed: true,
             stock_hearth: None,
@@ -811,6 +816,7 @@ impl ClientNetState {
         self.resync_wear();
         self.last_done_at = u64::MAX;
         self.last_env = None;
+        self.last_beacons = [None; sim_core::limits::MAX_BEACONS];
         self.fires_owed = true;
         self.bags_owed = true;
         self.last_expo = None;
