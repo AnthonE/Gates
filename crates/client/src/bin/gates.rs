@@ -243,6 +243,9 @@ fn main() -> AppExit {
     let mut plugins = DefaultPlugins
         .build()
         .disable::<bevy::audio::AudioPlugin>()
+        // Nothing in the game reads a gamepad, and gilrs' Windows thread
+        // panics on a pad unplugged as it is first read: a false crash report.
+        .disable::<bevy::gilrs::GilrsPlugin>()
         .set(assets)
         .set(window);
     if capture.is_some() {
