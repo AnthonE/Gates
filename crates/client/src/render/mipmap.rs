@@ -604,9 +604,14 @@ pub fn drain(
     mut images: ResMut<Assets<Image>>,
     assets: Res<AssetServer>,
 ) {
-    let mut budget = TEXELS_PER_FRAME;
-    // What waited at this frame's start: a page lets its later models go by it.
+    // What waited at this frame's start: a page takes models in by it. And a
+    // page's pile, which only the loading makes, goes half at a time, so that
+    // one that draws slowly is not kept waiting for its models.
     super::asset_fetch::LINE.frame(pending.0.len());
+    let mut budget = TEXELS_PER_FRAME;
+    if cfg!(target_arch = "wasm32") {
+        budget = budget.max(pending.0.len() as u64 / 2 * 512 * 512);
+    }
     while budget > 0 {
         let Some(id) = pending.0.pop() else {
             return;

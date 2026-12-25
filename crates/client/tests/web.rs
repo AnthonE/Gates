@@ -267,6 +267,29 @@ fn held_back_models_go_no_faster_than_they_are_taken_in() {
     assert!(deepest <= 12, "{deepest} pictures waited at once");
 }
 
+/// The page asks for every model at once, and however many arrive between two
+/// of its frames, it unpacks a few of them. The town is what the loading
+/// screen waits for, so it does not wait.
+#[test]
+fn a_page_unpacks_a_few_models_between_two_frames() {
+    use client::render::asset_fetch::Line;
+    let line = Line::new();
+    let (mut arrived, mut pile, mut frames) = (140, 0usize, 0);
+    while arrived > 0 {
+        line.frame(pile);
+        pile -= pile / 2;
+        let before = arrived;
+        while arrived > 0 && line.unpack(false) {
+            arrived -= 1;
+            pile += 4;
+        }
+        assert!(before - arrived <= 8 && pile <= 48, "{pile} at once");
+        assert!(line.unpack(true), "the town waited behind the rest");
+        frames += 1;
+    }
+    assert!(frames < 60, "{frames} frames to take 140 models in");
+}
+
 /// Which files a page may leave until the world is on screen
 /// (`asset_fetch::later`). The tree itself is the table: a model added to the
 /// wrong side of it shows up here.

@@ -14,10 +14,11 @@
 //!
 //! It also keeps what the first frame does not show out of the first frame's
 //! way: a page asks for every model in one burst, so while the loading screen
-//! is up a [`later`] file waits for it to end.
+//! is up a [`later`] file waits for it to end. And it unpacks no more models
+//! between two frames than the page can hold ([`Line`]).
 //!
-//! [`retry_after_ms`] and [`later`] are the whole policy, pure and on every
-//! target, so `tests/web.rs` gates them natively. The reader itself is
+//! [`retry_after_ms`], [`later`] and [`Line`] are the whole policy, pure and on
+//! every target, so `tests/web.rs` gates them natively. The reader itself is
 //! wasm-only and `client-web` registers it as the default source before
 //! `AssetPlugin`.
 
@@ -98,22 +99,28 @@ pub fn want(path: &'static str) {
     }
 }
 
-/// The held-back files' queue once the world is up: in order, and only as fast
-/// as this machine takes them in. Let go by the clock alone, a page drawing
-/// two frames a second had a hundred models decoded before it had made mip
-/// chains for ten, and its heap went from 0.7 to 2 GB.
+/// How fast a page takes its models in: no faster than it draws.
+///
+/// A model's maps are unpacked whole the moment its bytes reach the loader,
+/// and each is copied again for every upload, a copy the page holds until the
+/// graphics card has caught up. Left to the network, a page drawing a frame
+/// every two seconds unpacked 560 maps in twenty of them, and its heap went
+/// from 0.6 to 2 GB.
 pub struct Line {
     asked: AtomicU32,
     gone: AtomicU32,
-    /// Pictures held whole in the page's memory until they get their chain:
-    /// what `mipmap::drain` found this frame, and a model's worth for each
-    /// file let go since, whose pictures it has not seen yet.
+    /// Pictures held whole until they get their mip chain: what
+    /// `mipmap::drain` found this frame, and a model's worth for each file let
+    /// in since, whose pictures it has not seen yet.
     waiting: AtomicU32,
 }
 
-/// How many pictures may be waiting when the next file goes: one frame's worth
-/// of the mip pass. And how many a model brings.
+/// How many pictures may be waiting when the next model is unpacked.
+const ROOM: u32 = 32;
+/// And when the next held-back file goes, with the world already on screen:
+/// one frame's worth of the mip pass.
 const CALM: u32 = 4;
+/// How many a model brings.
 const A_MODELS_MAPS: u32 = 4;
 
 impl Line {
@@ -125,7 +132,17 @@ impl Line {
         }
     }
 
-    /// Join the queue: this file's number.
+    /// Unpack a model now? Yes at once for one the loading screen is waiting
+    /// for (`first`).
+    pub fn unpack(&self, first: bool) -> bool {
+        let room = self.waiting.load(Ordering::Relaxed) < ROOM;
+        if room || first {
+            self.waiting.fetch_add(A_MODELS_MAPS, Ordering::Relaxed);
+        }
+        room || first
+    }
+
+    /// Join the held-back files' queue: this one's number.
     pub fn join(&self) -> u32 {
         self.asked.fetch_add(1, Ordering::Relaxed)
     }
@@ -186,6 +203,7 @@ mod wasm {
 
     use super::{later, retry_after_ms, wanted, Failed, HOLDING, LINE};
     use crate::net::web::js_err;
+    use crate::render::town::TOWN_GLB;
 
     /// The default asset source for a page: files under `root`, relative to
     /// the page's own URL, as Bevy's reader resolves them.
@@ -246,6 +264,9 @@ mod wasm {
     /// stall the first seconds of play.
     const HOLD_GAP_MS: u32 = 40;
 
+    /// How often a model that has arrived looks for room to be unpacked.
+    const ROOM_POLL_MS: u32 = 8;
+
     /// Wait out the loading screen, then for this file's turn ([`Line`]), or
     /// until the player turns out to be carrying what it draws.
     async fn wait_for_world(url: &str) {
@@ -295,7 +316,13 @@ mod wasm {
             let mut attempt = 0;
             loop {
                 let (failed, why) = match once(&url).await {
-                    Ok(bytes) => return Ok(VecReader::new(bytes)),
+                    Ok(bytes) => {
+                        let first = url.ends_with(TOWN_GLB);
+                        while url.ends_with(".glb") && !LINE.unpack(first) {
+                            sleep_ms(ROOM_POLL_MS).await;
+                        }
+                        return Ok(VecReader::new(bytes));
+                    }
                     Err(e) => e,
                 };
                 let Some(ms) = retry_after_ms(attempt, failed) else {

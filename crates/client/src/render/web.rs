@@ -55,6 +55,8 @@
 //! to the PAGE — `window.gatesLeft(status)` if the page installed one, else a
 //! reload — and the page draws whatever it wants a player to see next.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 
@@ -571,6 +573,10 @@ pub fn exit_to_page(mut exits: MessageReader<AppExit>, mut done: Local<bool>) {
 /// off `memory_size` rather than the page so the line is one source.
 pub const HEAP_REPORT_S: f32 = 2.0;
 
+/// How many bytes of the page's heap are in use, as the module's allocator
+/// counts them (`client-web`, which owns it).
+pub static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
+
 /// The report, `Update` on wasm32 (`render/mod.rs`).
 #[allow(clippy::too_many_arguments)]
 pub fn heap_report(
@@ -602,15 +608,17 @@ pub fn heap_report(
     let heap_mb = core::arch::wasm32::memory_size(0) as f64 * 65536.0 / 1e6;
     #[cfg(not(target_arch = "wasm32"))]
     let heap_mb = 0.0;
-    // What the main world still holds of the pictures: their pixels are the
-    // GPU's once they are up, and a copy kept here is the heap.
+    // The heap never shrinks, so what is alive in it now is a second number.
+    // And what the main world still holds of the pictures: their pixels are
+    // the GPU's once they are up, and a copy kept here is the heap.
+    let live_mb = LIVE_BYTES.load(Ordering::Relaxed) as f64 / 1e6;
     let kept: usize = images
         .iter()
         .filter_map(|(_, i)| i.data.as_ref())
         .map(Vec::len)
         .sum();
     bevy::log::info!(
-        "web: heap {heap_mb:.0} MB, {:.0} of it pictures · images {} · meshes {} · materials {} · audio {} installed \
+        "web: heap {heap_mb:.0} MB, {live_mb:.0} alive, {:.0} of it pictures · images {} · meshes {} · materials {} · audio {} installed \
          {} live {} thread {} blocks {} backlog alive {} {} dropped · entities {} · motion {} · \
          cursor {} · raw {} · dt {:.0} ms",
         kept as f64 / 1e6,
