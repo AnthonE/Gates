@@ -1168,18 +1168,22 @@ const LOW: [u8; 8] = [
 ];
 
 /// The deployable took `dealt` and the floor it lies on took nothing.
-fn low_took(w: &World, ev: &[SimEvent], dealt: u16, what: &str) {
+fn low_took(w: &World, ev: &[SimEvent], dealt: u16, what: impl core::fmt::Debug) {
     let hit = only(ev, EV_STRUCT_HIT);
     assert_ne!(
         hit.b & sim_core::world::STRUCT_DEPLOY_BIT,
         0,
-        "{what}: the floor took it"
+        "{what:?}: the floor took it"
     );
-    assert_eq!(hit.c >> 16, u32::from(dealt), "{what}: the wrong price");
-    assert_eq!(w.deploys.entries()[0].hp, BENCH_HP as u16 - dealt, "{what}");
+    assert_eq!(hit.c >> 16, u32::from(dealt), "{what:?}: the wrong price");
+    assert_eq!(
+        w.deploys.entries()[0].hp,
+        BENCH_HP as u16 - dealt,
+        "{what:?}"
+    );
     assert!(
         w.pieces.entries().iter().all(|p| p.hp as u32 == WALL_HP),
-        "{what}: a piece lost hp too"
+        "{what:?}: a piece lost hp too"
     );
 }
 
@@ -1195,16 +1199,16 @@ fn a_shot_breaks_what_a_body_walks_over() {
             (SLOT_GUN, false, 20),
             (SLOT_GUN, true, 20),
         ] {
-            let what = format!("arch {arch} slot {slot} flying {flies}");
+            let what = ("arch, slot, flies", arch, slot, flies);
             let mut w = Box::new(World::new(SEED));
             decked_world(&mut w, 1, arch);
             if slot == SLOT_GUN && flies {
                 w.combat.ammo[ROUND as usize].speed_mmpt = 4_000;
             }
             let ev = shoot_down_until(&mut w, slot as u8, EV_STRUCT_HIT);
-            low_took(&w, &ev, dealt, &what);
+            low_took(&w, &ev, dealt, what);
             shoot_down_until(&mut w, slot as u8, EV_DEPLOY_REMOVED);
-            assert_eq!(w.deploys.len(), 0, "{what} never broke");
+            assert_eq!(w.deploys.len(), 0, "{what:?} never broke");
         }
     }
 }
@@ -1215,7 +1219,7 @@ fn a_shot_breaks_what_a_body_walks_over() {
 fn a_swing_breaks_what_a_body_walks_over() {
     for arch in LOW {
         for floored in [true, false] {
-            let what = format!("arch {arch} on a floor {floored}");
+            let what = ("arch, on a floor", arch, floored);
             let mut w = Box::new(World::new(SEED));
             let (cx, cz) = if floored {
                 let (cx, cz, _) = decked_world(&mut w, 1, arch);
@@ -1239,14 +1243,14 @@ fn a_swing_breaks_what_a_body_walks_over() {
                     loc: LOC_PLANE,
                     pose: sim_core::footprint::Pose::CENTRE,
                 }]);
-                assert_eq!(w.deploys.len(), 1, "{what} did not place");
+                assert_eq!(w.deploys.len(), 1, "{what:?} did not place");
             }
             // The fixture's 12-damage tool at a hatchet's reach.
             w.combat.melee[1].reach_cm = 95;
             let ev = shoot_down_until(&mut w, 1, EV_STRUCT_HIT);
-            low_took(&w, &ev, 12, &what);
+            low_took(&w, &ev, 12, what);
             shoot_down_until(&mut w, 1, EV_DEPLOY_REMOVED);
-            assert_eq!(w.deploys.len(), 0, "{what} never broke");
+            assert_eq!(w.deploys.len(), 0, "{what:?} never broke");
         }
     }
 }
@@ -1270,6 +1274,73 @@ fn a_shot_beside_a_bag_leaves_it_whole() {
     );
     assert_eq!(hit.c >> 16, 1);
     assert_eq!(w.deploys.entries()[0].hp as u32, BENCH_HP);
+}
+
+/// A bag against the inside of a wall is not hit from outside: the wall
+/// takes a shot at its foot.
+#[test]
+fn a_bag_behind_a_wall_is_not_hit_through_it() {
+    let mut w = Box::new(World::new(SEED));
+    let (cx, cz) = walled_world(&mut w, 1);
+    w.deploy.defs[DEPLOY_BENCH as usize].arch = sim_core::deploy::ARCH_BAG;
+    w.players[0].inv[8] = ItemStack {
+        item: 3,
+        count: 1,
+        ..ItemStack::EMPTY
+    };
+    seat(&mut w, cx, cz, 0.0);
+    let plate = w.pieces.cols().plate(cx, cz).unwrap_or(0);
+    let top = sim_core::build::column_floor_y(SEED, hv(SEED), cx, cz, plate);
+    w.players[0].body.qy = quant_y(top);
+    // Flush with the wall's inner face.
+    let hw = sim_core::footprint::half_foot(sim_core::deploy::ARCH_BAG)
+        .expect("free-placed")
+        .0;
+    let bag_x = (cx as f32) * BUILD_CELL_M + sim_core::collide::WALL_THICKNESS_M * 0.5 + hw + 0.01;
+    let z = (cz as f32 + 0.5) * BUILD_CELL_M;
+    let (bx, bz, ox, oz) = sim_core::footprint::quantize(bag_x, z).expect("on the grid");
+    w.tick(&[Command::PlaceDeploy {
+        id: SHOOTER,
+        row: DEPLOY_BENCH,
+        cx: bx,
+        cz: bz,
+        level: GROUND,
+        loc: LOC_PLANE,
+        pose: sim_core::footprint::Pose { ox, oz, yaw: 0 },
+    }]);
+    assert_eq!(w.deploys.len(), 1, "the bag did not place");
+    // Swings from 2 m outside, level at the wall's foot and coming down on it.
+    let wall_x = cx as f32 * BUILD_CELL_M;
+    let mut struck = |out: f32, lift: f32, fall: f32| {
+        let (o, s) = ((wall_x - out, top + lift, z), (out + 0.5, -fall, 0.0));
+        let mm = |v: (f32, f32, f32)| (v.0 * 1000.0, v.1 * 1000.0, v.2 * 1000.0);
+        let ray = sim_core::melee::Ray {
+            o: mm(o),
+            s: mm(s),
+            len_mm: 1000.0 * (s.0 * s.0 + s.1 * s.1).sqrt(),
+        };
+        let mut occ = sim_core::occupy::Occupants {
+            table: &w.scatter,
+            haven: hv(SEED),
+            harvested: &sim_core::occupy::Pristine,
+            cache: &mut w.slot_cache,
+            doors: 0,
+        };
+        sim_core::melee::world_cast(SEED, hv(SEED), w.pieces.cols(), &mut occ, &ray).2
+    };
+    for k in 0..20 {
+        for fall in [0.0, 0.3, 0.8] {
+            let lift = 0.12 + k as f32 * 0.02 + fall;
+            let hit = struck(2.0, lift, fall).expect("the wall stops it");
+            assert!(
+                !hit.low,
+                "from {lift:.2} m, falling {fall}: through the wall"
+            );
+        }
+    }
+    // The same ray started inside finds the bag.
+    let hit = struck(-0.3, 0.3, 0.3).expect("the bag stops it");
+    assert!(hit.low, "{hit:?}");
 }
 
 /// A rug lies under a bench: the bench is what the blow meets.

@@ -1688,27 +1688,26 @@ pub fn deploy_stop(
 }
 
 /// Which deployable a body walks over ([`crate::deploy::low_h`]) a **blow**
-/// at (`x`, `z`) and altitude `y`, carrying radius `r`, lands on:
-/// [`deploy_stop`]'s question for the rows it cannot see, asked by the shot
-/// and swing walk alone.
+/// lands on, and the floor it lies on: [`deploy_stop`]'s question for the
+/// rows it cannot see, asked by the shot and swing walk alone. The sample is
+/// at (`x`, `z`) with radius `r`, and `ys` is the altitudes the step to it
+/// covered: a blow coming down steps clean over a two centimetre rug into
+/// the floor under it.
 ///
-/// `sunk` is how far under the row's floor still counts, metres: a sampled
-/// blow coming down steps over a two centimetre rug and stops inside the
-/// floor it lies on. On bare ground a row is laid along the slope, so its
-/// floor is the ground at the point itself. Of a rug and the thing standing
-/// on it, the taller answers.
-#[allow(clippy::too_many_arguments)]
+/// On bare ground a row is laid along the slope, so its floor is the ground
+/// at the point itself. Of a rug and the thing standing on it, the taller
+/// answers.
 pub fn low_deploy_stop(
     seed: u64,
     haven: &crate::terrain::Haven,
     cols: &ColIndex,
     x: f32,
     z: f32,
-    y: f32,
+    ys: (f32, f32),
     r: f32,
-    sunk: f32,
-) -> Option<PieceHit> {
-    let mut best: Option<(f32, PieceHit)> = None;
+) -> Option<(PieceHit, f32)> {
+    let (lo, hi) = (ys.0.min(ys.1), ys.0.max(ys.1));
+    let mut best: Option<(f32, PieceHit, f32)> = None;
     for_near_deploys(cols, x, z, r, |p| {
         let (Some(h), Some((hw, hd))) = (
             crate::deploy::low_h(p.arch),
@@ -1716,7 +1715,7 @@ pub fn low_deploy_stop(
         ) else {
             return false;
         };
-        if best.is_some_and(|(b, _)| b >= h) {
+        if best.is_some_and(|(b, ..)| b >= h) {
             return false;
         }
         let (cx, cz) = crate::footprint::centre(p.cx, p.cz, p.pose);
@@ -1726,21 +1725,19 @@ pub fn low_deploy_stop(
         }
         let floor = crate::deploy::built_floor(seed, haven, cols, p.cx, p.cz, p.level, cx, cz)
             .unwrap_or_else(|| crate::terrain::ground(seed, haven, x, z));
-        let ey = y - y.clamp(floor - sunk, floor + h);
+        let ey = (floor - hi).max(lo - (floor + h)).max(0.0);
         if d2 + ey * ey < r * r {
-            best = Some((
-                h,
-                PieceHit {
-                    cx: p.cx,
-                    cz: p.cz,
-                    level: p.level,
-                    loc: p.loc,
-                },
-            ));
+            let at = PieceHit {
+                cx: p.cx,
+                cz: p.cz,
+                level: p.level,
+                loc: p.loc,
+            };
+            best = Some((h, at, floor));
         }
         false
     });
-    best.map(|(_, hit)| hit)
+    best.map(|(_, at, floor)| (at, floor))
 }
 
 /// Whether a PLANE piece's flank stops a capsule standing at (`x`, `z`) with

@@ -1955,10 +1955,6 @@ impl Struck {
     }
 }
 
-/// How far under a floor a blow coming down still lands on what lies there
-/// (`collide::low_deploy_stop`): two samples of the walk.
-const LOW_SUNK_M: f32 = 2.0 * ARROW_STEP_MM as f32 / MM_PER_M;
-
 /// A chip a shot took out of a building piece — found here, applied by
 /// `World`.
 ///
@@ -2062,18 +2058,24 @@ pub(crate) fn world_stop(
         // otherwise unchanged — ground, then occupants, then pieces, and
         // the first answer wins — so a shot stops exactly where it did.
         let mut hit = None;
-        // What a body walks over stops the blow too: met in the air above
-        // its floor, or in the floor itself when the step went through it.
-        let low = |sunk| {
-            collide::low_deploy_stop(seed, haven, cols, px, pz, py, probe, sunk).map(|at| Struck {
-                at,
-                deploy: true,
-                low: true,
-            })
+        // What a body walks over stops the blow too. Where a piece stopped it
+        // first, only the floor gives way to what lies on it: a wall does
+        // not, or a bag against its far side could be hit through it.
+        let from_y = py - sy / (n as f32 * MM_PER_M);
+        let low = || {
+            collide::low_deploy_stop(seed, haven, cols, px, pz, (from_y, py), probe).map(
+                |(at, floor)| {
+                    let hit = Struck {
+                        at,
+                        deploy: true,
+                        low: true,
+                    };
+                    (hit, floor)
+                },
+            )
         };
-        let sunk = if sy < 0.0 { LOW_SUNK_M } else { 0.0 };
         let what = if py <= crate::face::surface(occ, seed, haven, px, pz) {
-            hit = low(sunk);
+            hit = low().map(|(h, _)| h);
             Some(if hit.is_some() {
                 SURF_BUILT
             } else {
@@ -2108,8 +2110,11 @@ pub(crate) fn world_stop(
                     })
                 });
             hit = match hit {
-                None => low(0.0),
-                Some(h) if !h.deploy => low(sunk).or(hit),
+                None => low().map(|(h, _)| h),
+                Some(h) if !h.deploy => low()
+                    .filter(|&(_, floor)| py <= floor + probe)
+                    .map(|(h, _)| h)
+                    .or(hit),
                 solid => solid,
             };
             hit.map(|_| SURF_BUILT)
