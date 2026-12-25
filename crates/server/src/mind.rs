@@ -4042,7 +4042,8 @@ fn crown_run(s: &Summary) -> Option<(Goal, &'static str)> {
 
 /// What the open crown asks of a body with a home (`work_run` for the last
 /// day): up with a climb's worth of what it takes, whatever its job; else
-/// what of it the pack can make, or a stall sells for the junk it carries.
+/// what of it the pack can make, a stall sells for the junk it carries, or
+/// the crates and vaults hold.
 fn crown_work(s: &Summary) -> Option<(Goal, &'static str)> {
     let settled = s.milestone == Milestone::Done || s.team.lives_there;
     if !settled || s.crown.name == Name::EMPTY || s.crown.fed {
@@ -4060,11 +4061,26 @@ fn crown_work(s: &Summary) -> Option<(Goal, &'static str)> {
         }
     }
     let fed = pct(s.food, s.food_max).min(pct(s.water, s.water_max)) >= SCRIPTED_TRIP_METER_PCT;
-    crown.needs[..usize::from(crown.needs_len)]
+    if !fed {
+        return None;
+    }
+    let needs = &crown.needs[..usize::from(crown.needs_len)];
+    if let Some(buy) = needs
         .iter()
         .map(|(name, _)| Goal::Buy(*name))
-        .find(|&buy| fed && s.offers(buy))
-        .map(|buy| (buy, "scripted: buying what it takes at the gate"))
+        .find(|&g| s.offers(g))
+    {
+        return Some((buy, "scripted: buying what it takes at the gate"));
+    }
+    // Parts and draughts come out of crates and the landmarks' vaults: a
+    // run for them turn about with its own job, a guard's excepted.
+    let looted = s.last.is_some_and(|r| r.goal == Goal::Loot);
+    let guard = s.society.set && s.society.role == Role::Guard;
+    let hidden = needs
+        .iter()
+        .any(|(n, _)| ["Tech Trash", "Bright Draught"].contains(&n.as_str()));
+    (hidden && !looted && !guard && s.offers(Goal::Loot))
+        .then_some((Goal::Loot, "scripted: looking for what it takes"))
 }
 
 fn pct(value: u16, max: u16) -> u32 {
@@ -6712,6 +6728,20 @@ mod tests {
         assert_eq!(pick(&s), Goal::Craft(name("Gunpowder")));
         s.crown.load = true;
         assert_eq!(pick(&s), Goal::FeedWork);
+        // What lies in crates is looked for turn about with its own job.
+        let mut t = s;
+        (t.crown.load, t.craftable_len) = (false, 0);
+        t.works[0].needs[1] = (name("Bright Draught"), 6);
+        t.offer(Goal::Loot);
+        assert_eq!(crown_work(&t).map(|p| p.0), Some(Goal::Loot));
+        t.last = Some(Report {
+            goal: Goal::Loot,
+            outcome: Outcome::Done,
+            gained: 0,
+            secs: 60,
+            by: By::Mind,
+        });
+        assert_eq!(crown_work(&t), None);
 
         let v = s.places_json();
         assert_eq!(
