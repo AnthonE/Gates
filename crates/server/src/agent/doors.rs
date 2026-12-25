@@ -707,6 +707,13 @@ fn door_level(core: &ClientCore, d: &sim_core::deploy::DeployRec) -> Option<u8> 
     }
 }
 
+/// Walls on every side of `at`, any door in them shut.
+pub fn indoors(core: &ClientCore, at: [f32; 2]) -> bool {
+    [[1.0, 0.2], [-1.0, -0.2], [0.2, 1.0], [-0.2, -1.0f32]]
+        .iter()
+        .all(|d| walled_between(core, at, [at[0] + d[0] * 12.0, at[1] + d[1] * 12.0]))
+}
+
 /// A wall, or a doorway with its door shut, stands across the ground-floor
 /// line from `a` to `b`: one with a teammate a few metres off, but on the
 /// other side of it.

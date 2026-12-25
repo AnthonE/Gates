@@ -69,6 +69,7 @@ enum Says {
     State,
     Todo,
     Countdown,
+    Convoy,
 }
 
 impl WorkClock {
@@ -77,6 +78,7 @@ impl WorkClock {
             Says::State => words::state_line(w, now),
             Says::Todo => words::todo_line(w, now),
             Says::Countdown => words::countdown_label(w, now),
+            Says::Convoy => words::next_convoy(w, now).unwrap_or_default(),
         }
     }
 }
@@ -142,6 +144,7 @@ pub fn build_work(commands: &mut Commands, ui: &Ui, core: &ClientCore, icons: &I
             TextColor(TEXT),
             todo,
         ));
+        convoy_line(p, k, &w, now(core));
         match w.state {
             WORK_COUNTDOWN => {
                 let label = clock(Says::Countdown);
@@ -649,6 +652,23 @@ pub fn build_island(
     });
 }
 
+/// When the next convoy for a work sets out, for one that convoys feed.
+fn convoy_line(p: &mut ChildSpawnerCommands, k: usize, w: &WorkView, now: f64) {
+    if words::next_convoy(w, now).is_none() {
+        return;
+    }
+    let says = WorkClock {
+        work: k as u8,
+        says: Says::Convoy,
+    };
+    p.spawn((
+        Text::new(says.line(w, now)),
+        super::font(12.0),
+        TextColor(TEXT_DIM),
+        says,
+    ));
+}
+
 fn works(p: &mut ChildSpawnerCommands, core: &ClientCore) {
     let arc = &core.arc;
     kit::line(
@@ -684,6 +704,7 @@ fn works(p: &mut ChildSpawnerCommands, core: &ClientCore) {
             WORK_LIT => {}
             _ => kit::bar(p, w.progress_pm(), BAR_FILL, None),
         }
+        convoy_line(p, k, w, now(core));
         let gives = words::gives_line(w);
         if !gives.is_empty() {
             kit::line(p, format!("gives everyone  {gives}"), 12.0, LINE_HOT);

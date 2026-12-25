@@ -17,7 +17,7 @@ use sim_core::terrain::SIDE_ROAD_POINTS;
 use sim_core::works::{
     WorksContent, CONVOY_IN, CONVOY_OUT, WORK_COUNTDOWN, WORK_EV_CONVOY, WORK_OPEN,
 };
-use sim_core::world::{World, EV_WORK};
+use sim_core::world::{Command, World, EV_GAVE, EV_WORK};
 
 /// Ticks between columns: twenty minutes, longer than any town road takes
 /// a carrier to walk.
@@ -61,7 +61,7 @@ fn convoy_events(w: &World, c: u32) -> usize {
     w.events
         .entries()
         .iter()
-        .filter(|e| e.code == EV_WORK && e.b == WORK_EV_CONVOY && e.c == c)
+        .filter(|e| e.code == EV_WORK && e.b == WORK_EV_CONVOY && e.c & 0xff == c)
         .count()
 }
 
@@ -80,6 +80,12 @@ fn walk_in(w: &mut World, seed: u64, n: u64) -> (sim_core::terrain::SideRoad, u6
     assert_eq!(carriers(w), 3, "seed {seed}: column {n} did not set out");
     assert_eq!(convoy_events(w, CONVOY_OUT), 1);
     let road = w.haven.roads[convoy::road_of(seed, &w.haven, n).unwrap()];
+    let out = w.events.entries().iter().find(|e| e.b == WORK_EV_CONVOY);
+    assert_eq!(
+        out.map(|e| e.c >> 8),
+        Some(convoy::road_point(&road)),
+        "it says which road it is on"
+    );
     for i in 0..3 {
         let m = &w.mobs.m[CARRIER_SLOT0 + i];
         let (x, z) = (m.body.qx as f32 * POS_XZ_Q, m.body.qz as f32 * POS_XZ_Q);
@@ -262,4 +268,107 @@ fn no_column_for_a_shut_work_and_a_late_one_is_lost() {
         assert_eq!(m.leg as usize, SIDE_ROAD_POINTS - 2);
     }
     assert_eq!(&w.works.w[0].got[..2], &[0, 0], "the lost column counted");
+}
+
+/// Where player `slot` stands this tick: beside the last carrier alive, or
+/// on the far side of the island.
+fn stand(w: &mut World, slot: usize, beside: bool) {
+    let last = w.mobs.m[CARRIER_SLOT0..CARRIER_SLOT0 + 3]
+        .iter()
+        .rfind(|m| m.alive)
+        .map(|m| m.body);
+    let b = &mut w.players[slot].body;
+    match last.filter(|_| beside) {
+        Some(m) => (b.qx, b.qy, b.qz) = (m.qx + 100, m.qy, m.qz),
+        None => (b.qx, b.qz) = (3_000, 3_000),
+    }
+}
+
+/// **Walking one in is worth what putting it in is.** Whoever was beside a
+/// carrier for its walk shares its load's credit, on the ledger and unit
+/// for unit in what the standings count. One who turns up for the last few
+/// steps, one who left before the gate and one asleep beside it get none,
+/// and a carrier killed on the way pays nobody.
+#[test]
+fn whoever_walks_a_carrier_in_shares_its_credit() {
+    let ids = [101u32, 102, 103, 104, 105];
+    for killed in [false, true] {
+        let mut w = armed(seed());
+        for id in ids {
+            w.tick(&[Command::Join { id }]);
+        }
+        w.tick(&[Command::Leave { id: 105 }]);
+        to_departure(&mut w, 1);
+        let mut gave = [[0u32; 2]; 5];
+        let mut shot = false;
+        while carriers(&w) > 0 {
+            assert!(w.tick < 2 * EVERY, "still on the road");
+            let leg = w.mobs.m[CARRIER_SLOT0..CARRIER_SLOT0 + 3]
+                .iter()
+                .filter(|m| m.alive)
+                .map(|m| m.leg)
+                .min()
+                .unwrap();
+            for (slot, beside) in [(0, true), (1, true), (2, leg == 0), (3, leg > 0), (4, true)] {
+                stand(&mut w, slot, beside);
+            }
+            if killed && !shot && leg == 0 {
+                shot = true;
+                let mc = w.mob_now();
+                for slot in CARRIER_SLOT0..CARRIER_SLOT0 + 3 {
+                    let hp = w.mobs.m[slot].hp;
+                    mob::hurt_slot(
+                        &w.backpack,
+                        &mc,
+                        w.tick,
+                        Some(0),
+                        &w.players,
+                        &mut w.mobs,
+                        &mut w.backpacks,
+                        &mut w.events,
+                        slot,
+                        hp,
+                    );
+                }
+            }
+            w.tick(&[]);
+            for e in w.events.entries().iter().filter(|e| e.code == EV_GAVE) {
+                let who = ids.iter().position(|&id| id == e.a).unwrap();
+                assert_eq!(e.b & 0xffff, 0, "the convoy's own work");
+                gave[who][(e.b >> 16) as usize] += e.c;
+            }
+        }
+        let credit = |id| w.works.w[0].points_of(id);
+        let got = &w.works.w[0].got[..2];
+        if killed {
+            assert_eq!((got, gave), (&[0, 0][..], [[0; 2]; 5]));
+            assert!(ids.iter().all(|&id| credit(id) == 0));
+            continue;
+        }
+        assert_eq!(got, [9, 3], "the quota got every unit, once");
+        // Three loads of three and one, two ways, the odd unit to the first.
+        assert_eq!(gave, [[6, 3], [3, 0], [0; 2], [0; 2], [0; 2]]);
+        // A load is 30 + 10 basis points of its two lines.
+        assert_eq!(ids.map(credit), [60, 60, 0, 0, 0]);
+    }
+}
+
+/// The panel's countdown and the sim's departures are one timetable: the
+/// tick `next_out` names, and no other, is a departure.
+#[test]
+fn the_timetable_read_is_the_timetable_kept() {
+    let mut wc = armed(seed()).works_def;
+    wc.defs[0].opens_at = 7_777;
+    wc.convoy_every = 900;
+    let mut due = None;
+    for tick in 0..12_000u64 {
+        assert_eq!(
+            convoy::departs(&wc, tick).is_some(),
+            due == Some(tick),
+            "{tick}"
+        );
+        due = convoy::next_out(7_777, 900, tick);
+    }
+    assert_eq!(convoy::departs(&wc, 7_777 + 3 * 900), Some(3));
+    assert_eq!(convoy::next_out(0, 0, 5), None);
 }

@@ -65,6 +65,8 @@ pub const RAID_RAYS_PER_FRAME: usize = 1;
 pub const BASE_MERGE_M: f32 = 15.0;
 /// A player seen this near a base is about it.
 pub const NEAR_BASE_M: f32 = 25.0;
+/// A base this near home is no raider's ([`Bases::feuds`]).
+const FEUD_KEEP_M: f32 = 80.0;
 /// Watched this long with nobody awake seen about it: offline-looking.
 pub const OFFLINE_TICKS: u32 = 300 * TICK_HZ;
 /// At most this many satchels is a weak face; at most this many blows of
@@ -155,6 +157,8 @@ pub struct Base {
     /// A face it brought down, and down still as far as the eyes know: the
     /// way back in.
     pub open: Option<Face>,
+    /// Whoever struck home was seen about it since.
+    pub feud: bool,
 }
 
 impl Base {
@@ -182,6 +186,9 @@ impl Base {
 /// What it would raid with.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Means {
+    /// Only the base of somebody who struck its own is raided: a society's
+    /// reason, which goes for nobody else's.
+    pub cause: bool,
     /// The satchel (wire item) and its page, and how many the pack holds.
     pub satchel: Option<(u16, Throw)>,
     pub satchels: u32,
@@ -376,6 +383,26 @@ impl Bases {
                 }
             }
         }
+    }
+
+    /// The bases whoever struck home was seen about, `home` being where that
+    /// is: one beside it is the crew's own or its guild's, or only stands in
+    /// their way there.
+    pub fn feuds(&mut self, tracks: &Tracks, home: [f32; 2], tick: u32) {
+        for t in tracks.seen().filter(|t| t.visible && t.active()) {
+            if !tracks.feuding(t.id, tick) {
+                continue;
+            }
+            for b in self.bases.iter_mut().filter(|b| b.used) {
+                let far = |p: [f32; 2]| (b.at[0] - p[0]).hypot(b.at[1] - p[1]);
+                b.feud |= far([t.pos[0], t.pos[2]]) <= NEAR_BASE_M && far(home) > FEUD_KEEP_M;
+            }
+        }
+    }
+
+    /// It knows where somebody who struck its home lives.
+    pub fn any_feud(&self) -> bool {
+        self.iter().any(|b| b.feud)
     }
 
     /// Look at the next few mirror records: a wall, doorway or door at
@@ -609,6 +636,7 @@ impl Bases {
         let mut best: Option<(u32, f32, usize, Face, Breach)> = None;
         for (i, b) in self.bases.iter().enumerate() {
             if !b.used
+                || (means.cause && !b.feud)
                 || b.tried
                     .is_some_and(|t| tick.wrapping_sub(t) < RAID_RETRY_TICKS)
             {
@@ -666,6 +694,7 @@ impl Bases {
     ) -> bool {
         let b = &self.bases[i];
         b.used
+            && (!means.cause || b.feud)
             && b.tried
                 .is_none_or(|t| tick.wrapping_sub(t) >= RAID_RETRY_TICKS)
             && (b.at[0] - from[0]).hypot(b.at[1] - from[1]) <= RAID_TRIP_M
@@ -1489,6 +1518,7 @@ mod tests {
 
     fn satchel(n: u32) -> Means {
         Means {
+            cause: false,
             satchel: Some((
                 7,
                 Throw {
@@ -1613,6 +1643,27 @@ mod tests {
                 .0,
             2
         );
+        // For cause it is the base of whoever struck home and no other, and
+        // one beside home is never that.
+        let cause = Means {
+            cause: true,
+            ..means
+        };
+        let n = |bases: &Bases| {
+            bases
+                .targets(&cause, Temperament::Opportunist, from, later)
+                .0
+        };
+        assert_eq!((n(&bases), bases.any_feud()), (0, false));
+        let mut tracks = Tracks::new();
+        tracks.stand(7, [205.0, 0.0, 100.0], true);
+        bases.feuds(&tracks, [400.0, 100.0], later);
+        assert!(!bases.any_feud(), "only somebody at their own door");
+        tracks.feud(7, later);
+        bases.feuds(&tracks, [240.0, 100.0], later);
+        assert!(!bases.any_feud(), "a base beside home");
+        bases.feuds(&tracks, [400.0, 100.0], later);
+        assert_eq!((n(&bases), bases.bases[b].feud), (1, true));
         // Out of a trip's reach.
         let far = [100.0 + RAID_TRIP_M + 150.0, 100.0];
         assert_eq!(bases.targets(&means, Temperament::Kos, far, later).0, 0);

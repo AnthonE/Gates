@@ -25,6 +25,8 @@ pub struct WorkView {
     /// `protocol::NO_BOOST` for none, and to what per cent.
     pub boost_knob: u8,
     pub boost_pct: u16,
+    /// Ticks between the convoys that feed it, 0 for none.
+    pub convoy_every: u32,
     /// `sim_core::works::WORK_*`.
     pub state: u8,
     /// While `state` is `WORK_COUNTDOWN`, the server tick it lights.

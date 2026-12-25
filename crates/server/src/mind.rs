@@ -13,7 +13,9 @@
 
 pub use crate::agent::build::Milestone;
 use crate::agent::loadout::STAUNCHES;
+use crate::agent::news::{Mark, News};
 use crate::agent::orders::{self, Order};
+use crate::agent::outing::{self, Abroad};
 use crate::agent::society::Role;
 use crate::character::{Knobs, RaidWhen};
 use protocol::MAX_ITEM_NAME_BYTES;
@@ -326,6 +328,15 @@ pub enum Goal {
     /// teammate is not one it gave a bag to or found at the bag cap; a live
     /// answer only, never a plan step.
     GiveBag(u8),
+    /// Go out along its road to a convoy, walk beside it to the town and
+    /// fight whoever comes at it (`agent::convoy`).
+    Escort,
+    /// Wait off a convoy's road for it, and take what its beasts carry.
+    Ambush,
+    /// Go to the announced thing of this name (`Summary::marks`, or a
+    /// landmark's vault as THE SEVERED GATE opens), wait off it until it
+    /// opens and take what it holds (`agent::claim`).
+    Claim(Name),
     /// Mend the worst-worn thing the pack can pay to mend at the workbench
     /// in reach (`ActionMsg::RepairItem`, the item card's Repair), or charge
     /// strange gear off a Warm Cell, bench or none. Offered while either
@@ -411,7 +422,7 @@ impl std::fmt::Debug for Label {
 
 impl Goal {
     /// Every goal but the per-item craft, in the order they are offered.
-    pub const FIXED: [Goal; 44] = [
+    pub const FIXED: [Goal; 46] = [
         Goal::Explore,
         Goal::GatherWood,
         Goal::GatherStone,
@@ -456,6 +467,8 @@ impl Goal {
         Goal::Authorize,
         Goal::AddBox,
         Goal::Repair,
+        Goal::Escort,
+        Goal::Ambush,
     ];
 
     /// The vocabulary's base keys, for documentation and tests.
@@ -518,6 +531,9 @@ impl Goal {
             Goal::ReviveMate(_) => "revive",
             Goal::GiveBag(_) => "give_bag",
             Goal::Repair => "repair",
+            Goal::Escort => "escort",
+            Goal::Ambush => "ambush",
+            Goal::Claim(_) => "claim",
         }
     }
 
@@ -534,6 +550,7 @@ impl Goal {
         | Goal::Buy(name)
         | Goal::Sell(name)
         | Goal::Go(name)
+        | Goal::Claim(name)
         | Goal::Give(name) = self
         {
             put(b":");
@@ -653,6 +670,7 @@ impl Goal {
             "buy" => Some(Goal::Buy(name)),
             "sell" => Some(Goal::Sell(name)),
             "go" => Some(Goal::Go(name)),
+            "claim" => Some(Goal::Claim(name)),
             "give" => Some(Goal::Give(name)),
             _ => None,
         }
@@ -791,6 +809,17 @@ impl Goal {
             Goal::GiveBag(k) => format!(
                 "Give teammate {k} (team.teammates' {k}th) my nearest sleeping bag: it becomes \
                  theirs to wake on, and mine no longer."
+            ),
+            Goal::Escort => "Go out to the convoy, walk beside it to the town and fight whoever \
+                 comes at it: seeing it in shares the credit of its load."
+                .into(),
+            Goal::Ambush => "Wait beside the convoy's road, kill its pack beasts and take what \
+                 they carry. Whoever walks with them will fight you."
+                .into(),
+            Goal::Claim(name) => format!(
+                "Go to the {}, wait off it until it opens and take what it holds. Everybody \
+                 was told of it.",
+                name.as_str()
             ),
             Goal::Repair => "Repair what repair_would_mend names: the worst-worn thing you carry, \
                  at the workbench here, for a share of its recipe; or strange gear under half its \
@@ -2119,7 +2148,7 @@ impl Place {
         }
     }
 
-    fn json(&self) -> Value {
+    pub fn json(&self) -> Value {
         json!({
             "distance": self.distance.word(),
             "metres": tens(self.metres),
@@ -2161,7 +2190,8 @@ pub const SCRIPTED_TOOL_KIT: u32 = 500;
 /// A feed walks to a work with at least this much of what it takes: the
 /// quotas run to tens of thousands (`content/arc.toml`), and a walk across
 /// the island for a handful is a walk wasted. Cloth, fragments and charcoal
-/// go at a fifth of it, and parts (gears, rope, junk) at any count.
+/// go at a fifth of it, fuel at a tenth, junk at what a runner banks, and
+/// gears, tech trash and rope at three ([`work_batch`]).
 pub const SCRIPTED_WORK_BATCH: u32 = 1000;
 /// The scripted policy sets out for the crown at this much health or more:
 /// the stand up there takes a quarter of a whole body's (`agent::crown`).
@@ -2170,22 +2200,28 @@ pub const CROWN_SET_OUT_HP_PCT: u32 = 50;
 /// and takes its junk home once it carries this much.
 pub const RUNNER_SELL_AT: u32 = 1000;
 pub const RUNNER_BANK_AT: u32 = 100;
+/// The fat one making of low grade fuel takes, beside its one cloth
+/// (`content/recipes.toml`).
+const FUEL_FAT: u32 = 3;
 /// The scripted policy catches up with a teammate farther than this.
 pub const SCRIPTED_FOLLOW_M: f32 = 25.0;
 
-/// Places a request can offer a trip to (`Goal::Go`): THE GATE, the works
-/// and the locks.
-pub const GO_PLACES: usize = 1 + sim_core::limits::MAX_WORKS + sim_core::limits::MAX_MECHS;
+/// Places a request can offer a trip to (`Goal::Go`): THE GATE, the works,
+/// the locks and the announced things.
+pub const GO_PLACES: usize =
+    1 + sim_core::limits::MAX_WORKS + sim_core::limits::MAX_MECHS + sim_core::limits::MAX_BEACONS;
 
 /// The most goals one request can offer: the fixed set, every craft and
-/// trade, the trips, the one walk anywhere (`Walk::ANY`) and the one hold
-/// (`HOLD_ANY`), a follow, a reach, a give form, a heal, a revive and a bag
+/// trade, the trips, a claim on each announced thing and a vault, the one
+/// walk anywhere (`Walk::ANY`) and the one hold (`HOLD_ANY`), a follow, a reach, a give form, a heal, a revive and a bag
 /// give for each teammate, a follow for each stranger near, and a give for
 /// each item the pack lists.
 pub const MAX_OPTIONS: usize = Goal::FIXED.len()
     + SUMMARY_CRAFTS
     + crate::agent::gate::TRADE_ROWS
     + GO_PLACES
+    + sim_core::limits::MAX_BEACONS
+    + 1
     + 2
     + 6 * protocol::TEAM_MAX
     + NEAR_MAX
@@ -2317,6 +2353,12 @@ pub struct Summary {
     /// THE SEVERED GATE is open (`client_core::arc::ArcView::gate_open`):
     /// the landmarks' vaults open with `E`.
     pub gate_open: bool,
+    /// The banners its client was last shown, and the announced things
+    /// marked on its map (`agent::news`).
+    pub news: News,
+    pub marks: [Option<Mark>; sim_core::limits::MAX_BEACONS],
+    /// What the island is doing round it, for the playbook (`agent::outing`).
+    pub abroad: Abroad,
     /// The ancients' stones (how many it has read of those it knows of,
     /// the nearest unread one in walking range, the glyphs it reads of the
     /// alphabet), their locks, and the ziggurat's card doors.
@@ -2526,6 +2568,16 @@ impl Summary {
         works_len: 0,
         crown: CrownSense::NONE,
         gate_open: false,
+        news: News::NONE,
+        marks: [None; sim_core::limits::MAX_BEACONS],
+        abroad: Abroad {
+            side: None,
+            claim: None,
+            stray_home: false,
+            stray_near: false,
+            indoors: false,
+            last_minutes: false,
+        },
         stones_read: 0,
         stones_known: 0,
         unread_stone: None,
@@ -2744,6 +2796,8 @@ impl Summary {
             },
             "locks": self.locks[..usize::from(self.locks_len)].iter().map(LockSense::json).collect::<Vec<_>>(),
             "ziggurat_doors": self.card_doors[..usize::from(self.card_doors_len)].iter().map(CardDoorSense::json).collect::<Vec<_>>(),
+            "announced": self.marks.iter().flatten().map(|m| m.json(self.tick)).collect::<Vec<_>>(),
+            "news": self.news.json(self.tick),
         })
     }
 
@@ -3850,6 +3904,9 @@ fn society_work(s: &Summary) -> Option<(Goal, &'static str)> {
             if soc.intruders.count > 0 && s.offers(Goal::Patrol) {
                 return Some((Goal::Patrol, "society: an intruder at home"));
             }
+            if s.offers(Goal::Raid) {
+                return Some((Goal::Raid, "society: they struck our walls"));
+            }
             if s.offers(Goal::Patrol) {
                 return Some((Goal::Patrol, "society: walking the ring round home"));
             }
@@ -3883,12 +3940,17 @@ fn society_work(s: &Summary) -> Option<(Goal, &'static str)> {
                 return Some((Goal::Deliver, "society: the takings to the crew's boxes"));
             }
             // What the boxes are short of is no surplus: a load of it goes
-            // home before any is sold.
+            // home before a work is given any, or any is sold.
             let short = FARM_AIMS[..2]
                 .iter()
                 .any(|&(n, aim)| s.count_of(n) >= RUNNER_SELL_AT && held(n) < aim);
             if short && !s.team.home_full && s.offers(Goal::Deliver) {
                 return Some((Goal::Deliver, "society: the crew's boxes are short of this"));
+            }
+            // The island's works before the crew's purse: what one of them
+            // takes, carried there or gone for.
+            if let Some(run) = work_run(s) {
+                return Some(run);
             }
             // With the crew's shop standing its stuff sells there, through
             // the founder's hands (above); before then, at THE GATE.
@@ -3940,6 +4002,13 @@ fn society_work(s: &Summary) -> Option<(Goal, &'static str)> {
                 Goal::SupplyHemp => s.hemp.count > 0,
                 _ => false,
             };
+            // Of what an open work takes and a base burns through slowly, a
+            // walk's worth goes there. Its wood and stone are the boxes'.
+            let scarce = ["Metal Fragments", "Low Grade Fuel", "Gears", "Tech Trash"];
+            let laden = scarce.iter().any(|n| s.count_of(n) >= work_batch(n));
+            if let Some(feed) = work_run(s).filter(|(g, _)| laden && *g == Goal::FeedWork) {
+                return Some(feed);
+            }
             runs.sort_by_key(|r| (bare == Some(r.0), !known(r.0), r.1));
             if let Some((goal, _)) = runs.into_iter().find(|r| s.offers(r.0)) {
                 return Some((goal, "society: a supply run for the crew's boxes"));
@@ -3951,6 +4020,20 @@ fn society_work(s: &Summary) -> Option<(Goal, &'static str)> {
             None
         }
         Role::Founder => None,
+    }
+}
+
+/// What of a quota line is worth a walk across the island.
+fn work_batch(name: &str) -> u32 {
+    match name {
+        "Wood" | "Stone" | "Metal Ore" | "Sulfur Ore" => SCRIPTED_WORK_BATCH,
+        "Charcoal" | "Cloth" | "Metal Fragments" => SCRIPTED_WORK_BATCH / 5,
+        "Low Grade Fuel" => SCRIPTED_WORK_BATCH / 10,
+        // What a stall sells for it is worth more to the body than a few of
+        // it are to a work.
+        "Junk" => RUNNER_BANK_AT,
+        "Gears" | "Tech Trash" | "Rope" => 3,
+        _ => 1,
     }
 }
 
@@ -3982,12 +4065,7 @@ pub fn work_run(s: &Summary) -> Option<(Goal, &'static str)> {
         let feed = w.needs[..usize::from(w.needs_len)]
             .iter()
             .any(|(name, still)| {
-                let batch = match name.as_str() {
-                    "Wood" | "Stone" | "Metal Ore" | "Sulfur Ore" => SCRIPTED_WORK_BATCH,
-                    "Charcoal" | "Cloth" | "Metal Fragments" => SCRIPTED_WORK_BATCH / 5,
-                    _ => 1,
-                };
-                s.count_of(name.as_str()) >= batch.min(*still).max(1)
+                s.count_of(name.as_str()) >= work_batch(name.as_str()).min(*still).max(1)
             });
         if feed && s.offers(Goal::FeedWork) {
             return Some(if held(w) {
@@ -4004,6 +4082,8 @@ pub fn work_run(s: &Summary) -> Option<(Goal, &'static str)> {
         }
     }
     let room = s.free_slots > SCRIPTED_STASH_FREE_SLOTS;
+    let smelts = s.furnace || s.team.lives_there;
+    let looted = s.last.is_some_and(|r| r.goal == Goal::Loot);
     for &i in &order[..n] {
         let w = &works[i];
         for (name, _) in &w.needs[..usize::from(w.needs_len)] {
@@ -4012,12 +4092,32 @@ pub fn work_run(s: &Summary) -> Option<(Goal, &'static str)> {
                 "Stone" if s.stone_nodes.count > 0 => Goal::GatherStone,
                 "Metal Ore" if s.ore_nodes.count > 0 => Goal::GatherOre,
                 "Cloth" if s.hemp.count > 0 => Goal::GatherHemp,
-                "Charcoal" if s.furnace => {
-                    match s.craftable().iter().find(|c| c.as_str() == "Charcoal") {
-                        Some(c) => Goal::Craft(*c),
-                        None => continue,
+                // What the pack's own ore, fat or wood makes of it at a
+                // furnace or by hand; else what that is made of, in view.
+                "Charcoal" | "Metal Fragments" | "Low Grade Fuel" => {
+                    let made = s.craftable().iter().find(|c| *c == name);
+                    match (made, name.as_str()) {
+                        (Some(c), _) => Goal::Craft(*c),
+                        (_, "Metal Fragments") if smelts && s.ore_nodes.count > 0 => {
+                            Goal::GatherOre
+                        }
+                        // Fat with no cloth to go with it: hemp in view is
+                        // nearer than the cloth off another animal.
+                        (_, "Low Grade Fuel")
+                            if s.count_of("Animal Fat") >= FUEL_FAT
+                                && s.count_of("Cloth") == 0
+                                && s.hemp.count > 0
+                                && s.offers(Goal::GatherHemp) =>
+                        {
+                            Goal::GatherHemp
+                        }
+                        (_, "Low Grade Fuel") if s.offers(Goal::Hunt) => Goal::Hunt,
+                        _ => continue,
                     }
                 }
+                // Parts lie in barrels and crates: a run for them turn about
+                // with everything else.
+                "Gears" | "Tech Trash" if !looted => Goal::Loot,
                 _ => continue,
             };
             if (room || matches!(goal, Goal::Craft(_))) && s.offers(goal) {
@@ -4095,7 +4195,7 @@ fn crown_work(s: &Summary) -> Option<(Goal, &'static str)> {
         .then_some((Goal::Loot, "scripted: looking for what it takes"))
 }
 
-fn pct(value: u16, max: u16) -> u32 {
+pub fn pct(value: u16, max: u16) -> u32 {
     if max == 0 {
         100
     } else {
@@ -4244,7 +4344,7 @@ impl Scripted {
         }
     }
 
-    fn pick(&mut self, s: &Summary) -> (Goal, &'static str) {
+    pub(crate) fn pick(&mut self, s: &Summary) -> (Goal, &'static str) {
         let k = self.knobs;
         // Survive now. The fight reflex answers blows on its own; the
         // policy only calls a retreat once staying would be the end.
@@ -4317,6 +4417,9 @@ impl Scripted {
         if (s.home.attacked || s.team.home_attacked) && s.offers(Goal::Defend) {
             return (Goal::Defend, "scripted: home is under attack");
         }
+        if let Some(pick) = outing::stray(s) {
+            return pick;
+        }
         // A raid done: home with what it took, before anyone comes after it.
         let raided = s
             .last
@@ -4385,6 +4488,9 @@ impl Scripted {
         let stocking = s.hosting && self.stocking;
         let low = if stocking {
             k.low_meter_pct.max(SCRIPTED_HOST_FED_PCT)
+        } else if outing::under_way(s) {
+            // It set out on what it had, and sees it through on that.
+            k.low_meter_pct.min(SCRIPTED_HOST_OUT_PCT)
         } else {
             k.low_meter_pct
         };
@@ -4495,6 +4601,9 @@ impl Scripted {
         if let Some(goal) = self.plan.next(s) {
             return (goal, "scripted: the plan my mind left");
         }
+        if let Some(pick) = outing::last_minutes(s) {
+            return pick;
+        }
         // A society (`agent::society`): the crew comes together at THE GATE
         // before anything else — its founder invites each crewmate who walks
         // up, the rest go there to be invited.
@@ -4512,6 +4621,10 @@ impl Scripted {
         // Home quiet but damaged: mended once the body is seen to.
         if s.offers(Goal::Defend) {
             return (Goal::Defend, "scripted: home is damaged");
+        }
+        // What the whole island was told of, when it is this body's to go for.
+        if let Some(pick) = outing::out(s) {
+            return pick;
         }
         // A teammate wandering off is caught up with; near them, the work
         // goes on.
@@ -5959,11 +6072,33 @@ mod tests {
         s.society.role = Role::Runner;
         s.offer(Goal::Sell(Name::new(b"Stone").unwrap()));
         assert_eq!(pick(&mut scripted, &s), Goal::Deliver);
+        // A work open that takes stone changes nothing of that; once the
+        // boxes have theirs, the load is the work's before the stall's.
+        let need = |s: &mut Summary, what: &[u8]| {
+            s.works[0] = WorkSense {
+                state: sim_core::works::WORK_OPEN,
+                needs_len: 1,
+                ..WorkSense::EMPTY
+            };
+            s.works[0].needs[0] = (Name::new(what).unwrap(), 2000);
+            s.works_len = 1;
+        };
+        need(&mut s, b"Stone");
+        s.offer(Goal::FeedWork);
+        assert_eq!(pick(&mut scripted, &s), Goal::Deliver, "the boxes first");
         s.home_holds[1].1 = 5000;
-        assert_eq!(
-            pick(&mut scripted, &s),
-            Goal::Sell(Name::new(b"Stone").unwrap())
-        );
+        assert_eq!(pick(&mut scripted, &s), Goal::FeedWork);
+        // A work that takes junk is not given the few a runner is saving.
+        need(&mut s, b"Junk");
+        s.items[1] = (Name::new(b"Junk").unwrap(), RUNNER_BANK_AT - 1);
+        s.items_len = 2;
+        let sells = Goal::Sell(Name::new(b"Stone").unwrap());
+        assert_eq!(pick(&mut scripted, &s), sells, "its savings are its own");
+        s.items[1].1 = RUNNER_BANK_AT;
+        assert_eq!(pick(&mut scripted, &s), Goal::Deliver, "the takings home");
+        s.withdraw(Goal::FeedWork);
+        (s.items_len, s.works_len) = (1, 0);
+        assert_eq!(pick(&mut scripted, &s), sells);
         (s.items_len, s.options_len) = (0, s.options_len - 2);
 
         // A founder leads: a teammate far off is not followed.
@@ -6670,6 +6805,83 @@ mod tests {
         s.items[2] = (name("Stone"), 1200);
         assert_eq!(scripted.pick(&s).0, Goal::FeedWork);
         assert_eq!(s.to_json()["base_next"]["waiting_on_work"], "THE CRUCIBLE");
+    }
+
+    /// What THE SEVERED GATE takes is made and gone for, and carried there by
+    /// the load, never a can at a time: fuel from a hundred, fragments
+    /// smelted from ore in view, parts out of crates.
+    #[test]
+    fn the_gate_s_quota_is_carried_by_the_load() {
+        let mut s = settled_body();
+        s.milestone = Milestone::Done;
+        s.furnace = true;
+        s.works[0] = WorkSense {
+            name: name("THE SEVERED GATE"),
+            state: sim_core::works::WORK_OPEN,
+            ..WorkSense::EMPTY
+        };
+        for (i, need) in ["Metal Fragments", "Low Grade Fuel", "Gears", "Tech Trash"]
+            .into_iter()
+            .enumerate()
+        {
+            s.works[0].needs[i] = (name(need), 5_000);
+        }
+        s.works[0].needs_len = 4;
+        s.works_len = 1;
+        for g in [Goal::FeedWork, Goal::Hunt, Goal::GatherOre, Goal::Loot] {
+            s.offer(g);
+        }
+        let run = |s: &Summary| work_run(s).map(|p| p.0);
+        s.items_len = 1;
+        for (item, short, load) in [
+            ("Low Grade Fuel", 99, 100),
+            ("Metal Fragments", 199, 200),
+            ("Gears", 2, 3),
+            ("Tech Trash", 2, 3),
+        ] {
+            for (n, feeds) in [(1, false), (short, false), (load, true)] {
+                s.items[0] = (name(item), n);
+                assert_eq!(run(&s) == Some(Goal::FeedWork), feeds, "{n} {item}");
+            }
+        }
+        // The last of a line is worth a walk however little it is.
+        s.works[0].needs[1].1 = 1;
+        s.items[0] = (name("Low Grade Fuel"), 1);
+        assert_eq!(run(&s), Some(Goal::FeedWork));
+        s.items_len = 0;
+        s.ore_nodes.add(12.0, 0);
+        assert_eq!(run(&s), Some(Goal::GatherOre));
+        s.craftable[0] = name("Metal Fragments");
+        s.craftable_len = 1;
+        s.offer(Goal::Craft(name("Metal Fragments")));
+        assert_eq!(run(&s), Some(Goal::Craft(name("Metal Fragments"))));
+        s.craftable_len = 0;
+        s.ore_nodes = Sighting::default();
+        assert_eq!(run(&s), Some(Goal::Hunt), "fat for the fuel");
+        // Fat and no cloth: hemp in view, else the cloth off an animal.
+        let content = content::Content::from_sources(&crate::agent::wiki::SOURCES).unwrap();
+        let fuel = |r: &&content::schema::Recipe| r.id == "recipe.lowgrade";
+        let fuel = content.recipes.iter().find(fuel).unwrap();
+        assert_eq!(fuel.inputs[0].count, FUEL_FAT);
+        s.items[0] = (name("Animal Fat"), FUEL_FAT);
+        s.items_len = 1;
+        s.offer(Goal::GatherHemp);
+        assert_eq!(run(&s), Some(Goal::Hunt), "no hemp in view");
+        s.hemp.add(15.0, 0);
+        assert_eq!(run(&s), Some(Goal::GatherHemp), "cloth for the fuel");
+        s.items[0].1 = FUEL_FAT - 1;
+        assert_eq!(run(&s), Some(Goal::Hunt), "it is fat it lacks");
+        (s.items_len, s.hemp) = (0, Sighting::default());
+        s.withdraw(Goal::Hunt);
+        assert_eq!(run(&s), Some(Goal::Loot));
+        s.last = Some(Report {
+            goal: Goal::Loot,
+            outcome: Outcome::Done,
+            gained: 3,
+            secs: 60,
+            by: By::Mind,
+        });
+        assert_eq!(run(&s), None, "turn about with the rest of its work");
     }
 
     /// The last quarter of an hour: called, it goes up over everything but

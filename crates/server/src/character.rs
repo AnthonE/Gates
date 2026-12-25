@@ -18,6 +18,7 @@
 //! a body off the island.
 
 use crate::agent::combat::Temperament;
+use crate::agent::convoy::Side;
 use serde_json::{json, Value};
 
 /// The longest persona kept, in bytes.
@@ -223,6 +224,8 @@ pub struct Character {
     /// With nobody on its team it waits at THE GATE and offers newcomers to
     /// team up (`agent::greet`).
     pub host: bool,
+    /// What it does about a convoy (`agent::convoy`), nothing if unsaid.
+    pub convoy: Option<Side>,
 }
 
 impl Character {
@@ -236,6 +239,7 @@ impl Character {
             quirks: Vec::new(),
             goal: String::new(),
             host: false,
+            convoy: None,
         }
     }
 
@@ -266,6 +270,7 @@ struct Sketch {
     quirks: Option<Vec<String>>,
     goal: Option<String>,
     host: Option<bool>,
+    convoy: Option<Side>,
 }
 
 /// Printable, one line, cut at `max` bytes on a character boundary.
@@ -305,6 +310,13 @@ impl Sketch {
         if let Some(k) = o.get("kind").filter(|k| !k.is_null()) {
             let word = k.as_str().ok_or_else(|| format!("{at}.kind is a string"))?;
             s.kind = Some(Kind::parse(word).unwrap_or(Kind::Other));
+        }
+        if let Some(c) = o.get("convoy").filter(|c| !c.is_null()) {
+            s.convoy = Some(
+                c.as_str()
+                    .and_then(Side::parse)
+                    .ok_or_else(|| format!("{at}.convoy is \"escort\" or \"ambush\""))?,
+            );
         }
         if let Some(h) = o.get("host").filter(|h| !h.is_null()) {
             s.host = Some(
@@ -361,13 +373,14 @@ impl Sketch {
             quirks: self.quirks.clone().or_else(|| under.quirks.clone()),
             goal: self.goal.clone().or_else(|| under.goal.clone()),
             host: self.host.or(under.host),
+            convoy: self.convoy.or(under.convoy),
         }
     }
 }
 
 /// The keys a character table may hold.
-const CHARACTER_KEYS: [&str; 7] = [
-    "name", "kind", "persona", "traits", "quirks", "goal", "host",
+const CHARACTER_KEYS: [&str; 8] = [
+    "name", "kind", "persona", "traits", "quirks", "goal", "host", "convoy",
 ];
 
 /// A character file: the culture, and the bodies it names.
@@ -473,6 +486,7 @@ impl Cast {
             quirks,
             goal: sketch.goal.unwrap_or_default(),
             host: sketch.host.unwrap_or_default(),
+            convoy: sketch.convoy,
         }
     }
 }
@@ -501,6 +515,26 @@ mod tests {
         meek.0[Trait::Honesty as usize] = 100;
         assert_eq!(meek.temperament(), Temperament::Passive);
         assert_eq!(meek.knobs().raid, RaidWhen::Never);
+    }
+
+    /// `convoy` names a side, a culture's or a body's own, and no third one.
+    #[test]
+    fn a_side_in_the_convoys_is_named_in_a_character() {
+        let side =
+            |toml: &str| Cast::parse(toml, false).map(|c| c.for_body("A-1", None, true).convoy);
+        assert_eq!(side("[culture]\nconvoy = 'escort'"), Ok(Some(Side::Escort)));
+        let own = "convoy = 'escort'\n[members.\"A-1\"]\nconvoy = 'ambush'";
+        assert_eq!(side(own), Ok(Some(Side::Ambush)));
+        assert_eq!(side("goal = 'x'"), Ok(None));
+        assert!(side("convoy = 'both'").is_err());
+        // Whose side the villages take: one crew each way.
+        let file = |f: &str| format!("{}/../../ops/personas/{f}.toml", env!("CARGO_MANIFEST_DIR"));
+        let of = |f: &str| {
+            let c = Cast::load(std::path::Path::new(&file(f))).unwrap();
+            c.for_body("X-2", None, true).convoy
+        };
+        assert_eq!(of("thatchers"), Some(Side::Escort));
+        assert_eq!(of("millers"), Some(Side::Ambush));
     }
 
     /// `host` is a key like any other: a culture's, a named body's, and a

@@ -910,7 +910,8 @@ pub const EV_AMMO: u8 = 53;
 pub const EV_FIRE: u8 = 54;
 
 /// EV_WORK: a = the work (`works.rs`), b = `works::WORK_EV_*`, c = the
-/// player who lit or rekindled it, 0 otherwise. **Broadcast**: a work
+/// player who lit or rekindled it, a convoy's code and road
+/// (`works::WORK_EV_CONVOY`), 0 otherwise. **Broadcast**: a work
 /// opening, lighting or going to embers changes the shard for everybody.
 pub const EV_WORK: u8 = 55;
 
@@ -941,7 +942,8 @@ pub const EV_PLANT: u8 = 59;
 pub const EV_STUMP_GRUBBED: u8 = 60;
 
 /// EV_GAVE: a = player id, b = item << 16 | work, c = units. One per quota
-/// line a deposit took from, and one for fuel into a tank (`works.rs`).
+/// line a deposit took from, one for fuel into a tank, and one per line for
+/// an escort's part of a carrier's load (`works.rs`).
 /// Server-only: it rides no wire, and the standings value it
 /// (`server::standings`), which the works' bounded ledger cannot do for
 /// every giver.
@@ -2713,6 +2715,8 @@ pub struct World {
     /// What the island has been told of — sim state, saved, and hashed
     /// whenever a slot is in use.
     pub beacons: crate::beacon::Beacons,
+    /// Who walks beside each carrier of the convoy out now (`convoy.rs`).
+    pub escorts: [crate::convoy::Escorts; crate::limits::MAX_CONVOY],
     /// THE GATE's sentries' baked numbers (`sentry.rs`): inert by default,
     /// armed by the shard's boot like the heli.
     pub sentry_def: crate::sentry::SentryDef,
@@ -2933,6 +2937,7 @@ impl World {
             heli: crate::heli::Heli::default(),
             beacon_def: crate::beacon::BeaconDef::INERT,
             beacons: crate::beacon::Beacons::default(),
+            escorts: Default::default(),
             sentry_def: crate::sentry::SentryDef::INERT,
             sentries: [crate::sentry::Sentry::default(); crate::sentry::SENTRIES],
             turret_def: crate::turret::TurretDef::INERT,
@@ -9931,6 +9936,8 @@ impl World {
             &mut self.works,
             &self.mob,
             &mut self.mobs,
+            &mut self.escorts,
+            &self.players[..],
             &mut self.nav,
             self.pieces.cols(),
             &mut crate::occupy::Occupants {
@@ -11095,6 +11102,13 @@ impl World {
             h.update(&self.heli.hash_bytes());
         }
         // The announced things, the same rule: an empty table folds nothing.
+        for e in self.escorts.iter().filter(|e| e.looks > 0) {
+            h.update(&e.looks.to_le_bytes());
+            for (id, seen) in e.ids.iter().zip(&e.seen) {
+                h.update(&id.to_le_bytes());
+                h.update(&seen.to_le_bytes());
+            }
+        }
         if self.beacons != crate::beacon::Beacons::default() {
             for b in self.beacons.b.iter() {
                 h.update(&b.to_bytes());

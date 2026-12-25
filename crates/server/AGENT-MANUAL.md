@@ -446,6 +446,7 @@ goal = "Become King of the Island."               # up to 160 bytes
 persona = """You are Ryuzen, a shounen hero ..."""  # up to 600 bytes
 quirks = ["names his tools", "says 'not yet!' when he goes down"]  # up to 8, 80 bytes each
 host = false   # true: waits at THE GATE for newcomers whenever nobody is on its team
+convoy = "escort"  # or "ambush": its side in the convoys (below); leave it out for neither
 
 [traits]   # 0-100; 50 is the playbook as written
 ambition = 100
@@ -527,6 +528,8 @@ offered, and a reply naming anything else is refused.
 | `patrol`, `keep_shop`, `hand_over` | a village's jobs: a ring round home, the crew's vending machine, handing the founder the raw stuff |
 | `buy:<item>`, `sell:<item>`, `feed_work` | THE GATE's stalls and the works (below) |
 | `read_stone`, `solve_lock`, `swipe_card` | the ancients (below) |
+| `escort`, `ambush` | a convoy (below): walk it in, or wait for it |
+| `claim:<name>` | an announced thing in `places.announced` (below): go, wait off it until it opens, take what it holds |
 | `go:<place>` | walk to a named place in `places` and stop within 8 m. External and MCP minds only; a trip that fails is not offered again for two minutes |
 | `walk:<bearing>:<metres>` | walk anywhere: a bearing from where it faces (`ahead`, `ahead-right`, `right`, `behind-right`, `behind`, `behind-left`, `left`, `ahead-left`) and 10-600 m. Offered as one template the mind fills in |
 | `hold:<seconds>` | stand guard where it is 1-30 s, still answering a blow: `wait` with the length the mind picks. Offered as one template, beside the walk |
@@ -595,6 +598,26 @@ name, state, terminal, what its quota still needs, its fuel and its unlock.
 The one on top of the ziggurat, awake on the wipe's last day, is a climb:
 `feed_work` and `go:<its name>` take the front stairs, its state says when its
 hour is, and the green burns up there (an Ash Mask and Ash Suit hold it off).
+
+**Convoys** (`agent::convoy`). While THE SEVERED GATE takes deposits a column
+of pack beasts walks to it down one of the town's roads every two hours, and a
+banner says which road (`places.news`). `escort` goes out to meet it, walks
+beside it and fights whoever comes at it: whoever was there for half its walk
+and is there when it comes in shares the credit of its load. `ambush` waits
+off the road, kills the beasts and takes what they carry. Both are offered for
+15 minutes after the banner while it can still be met, or with a beast in
+sight. A scripted body takes a side only if its character has one (`convoy =
+"escort"` or `"ambush"`), and never as a founder or a farmer.
+
+**What the island is told of** (`agent::claim`). `places.announced` is what
+every map marks now: a supply plane's crate, one somebody called, the coffer
+counting on the ziggurat, a fallen star, each with its place and its count.
+`claim:<name>` waits 14 m off until it opens, then empties it; a star wants no
+waiting and the coffer is a climb. In the ten minutes before THE SEVERED GATE
+opens, `claim:SEALED VAULT` waits off the nearest landmark's. The scripted
+policy goes for one within 700 m when it is armed, at 60% health and its turn
+comes round (one agent in six, one in twelve for the coffer), and leaves it to
+a newcomer who is there.
 
 **The ancients** (`agent::lore`). `read_stone` reads the nearest unread
 stone within 500 m (only the glyphs it knows). A stone whose readable words

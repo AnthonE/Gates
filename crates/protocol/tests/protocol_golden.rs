@@ -2629,7 +2629,9 @@ fn golden_event(fixture: &[u8], name: &str) {
                     ceiling_len,
                     boost_knob,
                     boost_pct,
+                    convoy_every,
                 } => {
+                    assert_eq!(convoy_every, 2 * 3600 * 30, "work def: its convoys");
                     assert_eq!((total, index), (2, 1), "{name:?}: index");
                     assert_eq!(def, wc.defs[1], "work def: decode mismatch");
                     assert_eq!(&n[..name_len as usize], name);

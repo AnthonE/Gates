@@ -487,6 +487,20 @@ fn the_observation_encoder_and_the_mind_read_no_world() {
                 file.display()
             );
         }
+        // Which road a convoy takes and when a drop comes are drawn from the
+        // seed, which a client has: a person learns them from the banner.
+        for banned in [
+            "road_of",
+            "convoy::departs",
+            "convoy::current",
+            "star_falls",
+        ] {
+            assert!(
+                !shipped.contains(banned),
+                "{} names {banned}: an agent is told, as everybody is",
+                file.display()
+            );
+        }
     }
 }
 
@@ -534,6 +548,8 @@ struct Harness {
     panel_checks: u32,
     /// Chat lines the puppet's client was sent: (speaker, global, text).
     puppet_chat: Vec<(u32, bool, protocol::ChatText)>,
+    /// A convoy is out, and a crew may call it to the island.
+    may_call: bool,
 }
 
 impl Harness {
@@ -609,6 +625,7 @@ impl Harness {
             pick_checks: 0,
             panel_checks: 0,
             puppet_chat: Vec::new(),
+            may_call: false,
         }
     }
 
@@ -1068,7 +1085,7 @@ impl Harness {
             let msg =
                 protocol::decode_chat(&said[..len]).expect("agent chat decodes as a player's");
             assert!(
-                !msg.channel.is_global(),
+                self.may_call || !msg.channel.is_global(),
                 "an agent speaks only to the bodies near it or its team"
             );
             self.shard.push_chat(0, msg);
@@ -8353,5 +8370,464 @@ fn a_teammate_locked_inside_the_team_s_base_says_the_lock_and_not_its_target() {
         h.explain()
     );
     assert!(inside_base(feet(&h), (bx, bz)), "{:?}", feet(&h));
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// What a crew of two makes of the island's announcements: the agent is its
+/// member `role`, on its founder the puppet's team, on `side` of the
+/// convoys, at `at` with a spear and its health.
+fn crewmate(
+    role: server::agent::society::Role,
+    side: Option<server::agent::convoy::Side>,
+    mind: Mind,
+    at: (f32, f32),
+) -> Harness {
+    let mut opts = in_a_crew(1);
+    opts.society.as_mut().unwrap().role = role;
+    opts.temperament = role.temperament();
+    opts.convoy = side;
+    let mut h = Harness::with_opts(true, at, mind, opts);
+    h.with_puppet();
+    for core in [&mut h.shard, &mut h.replay] {
+        core.note_agent(1, true);
+    }
+    h.step();
+    let body = h.me().body;
+    h.stage_puppet(move |p| p.body = body);
+    h.puppet_act(ActionMsg::Team {
+        op: protocol::TEAM_OP_INVITE,
+        target: ID,
+    });
+    for _ in 0..30 * TICK_HZ {
+        if h.shard.teams.team_of(ID).len() == 2 {
+            break;
+        }
+        h.step();
+    }
+    assert_eq!(h.shard.teams.team_of(ID).len(), 2, "{}", h.explain());
+    let spear = h.spear;
+    h.stage(move |p| {
+        p.body = body;
+        p.inv[0] = spear;
+        p.hp = p.hp_max;
+    });
+    // Its founder is off somewhere.
+    let far = sim_core::movement::Body::at(SEED, &h.shard.world.haven, at.0 + 400.0, at.1);
+    h.stage_puppet(move |p| p.body = far);
+    h
+}
+
+/// THE SEVERED GATE takes deposits and a convoy sets out for it in a second.
+/// The road it takes, and the Gate's index among the works.
+fn send_a_convoy(h: &mut Harness) -> (sim_core::terrain::SideRoad, usize) {
+    let mut k = 0;
+    for core in [&mut h.shard, &mut h.replay] {
+        let w = &mut core.world;
+        k = usize::from(w.works_def.convoy_work);
+        w.works_def.defs[k].opens_at = 0;
+        w.works.w[k].state = sim_core::works::WORK_OPEN;
+        w.tick = w.works_def.convoy_every - u64::from(TICK_HZ);
+    }
+    h.may_call = true;
+    let w = &h.shard.world;
+    let road = sim_core::convoy::road_of(SEED, &w.haven, 1).expect("a town road");
+    (w.haven.roads[road], k)
+}
+
+const CARRIERS: std::ops::Range<usize> =
+    sim_core::mob::CARRIER_SLOT0..sim_core::mob::CARRIER_SLOT0 + 3;
+
+fn carriers_at(h: &Harness) -> Vec<[f32; 2]> {
+    let q = sim_core::movement::POS_XZ_Q;
+    let mobs = h.shard.world.mobs.m[CARRIERS].iter();
+    mobs.filter(|m| m.alive)
+        .map(|m| [m.body.qx as f32 * q, m.body.qz as f32 * q])
+        .collect()
+}
+
+/// A guard whose crew walks with the convoys hears the banner, goes out to
+/// meet the column and keeps beside it; somebody who takes a club to one of
+/// the beasts has the guard to deal with; and what it walked in with goes on
+/// the Gate in its name. A farmer of the same crew is never offered it.
+#[test]
+fn a_guard_walks_a_convoy_in_and_fights_for_it() {
+    use server::agent::{convoy::Side, society::Role};
+    let haven = sim_core::terrain::haven(SEED);
+    let road = haven.roads[sim_core::convoy::road_of(SEED, &haven, 1).unwrap()];
+    let mind = |g| Mind::inline(Prefer(g, None), MindConfig::default()).unwrap();
+    let want: &[Goal] = &[Goal::JoinTeam, Goal::Escort];
+
+    let mut h = crewmate(Role::Farmer, Some(Side::Escort), mind(want), road.node(6));
+    send_a_convoy(&mut h);
+    let offered = h.until(20 * TICK_HZ, |b| b.goal() == Some(Goal::Escort));
+    let told = h.bot.memory().news.json(0);
+    assert!(
+        told.to_string().contains(" ROAD TO THE SEVERED GATE"),
+        "{told}"
+    );
+    assert!(!offered, "a farmer left its fields");
+
+    let mut h = crewmate(Role::Guard, Some(Side::Escort), mind(want), road.node(6));
+    let (_, k) = send_a_convoy(&mut h);
+    assert!(
+        h.until(20 * TICK_HZ, |b| b.goal() == Some(Goal::Escort)),
+        "{}",
+        h.explain()
+    );
+    let near = |h: &Harness| {
+        let me = feet(h);
+        let d = |p: &[f32; 2]| (p[0] - me[0]).hypot(p[1] - me[1]);
+        carriers_at(h).iter().map(d).fold(f32::INFINITY, f32::min)
+    };
+    let mut met = false;
+    for _ in 0..150 * TICK_HZ {
+        h.step();
+        met = near(&h) <= 8.0;
+        if met {
+            break;
+        }
+    }
+    assert!(met, "{} m from it: {}", near(&h), h.explain());
+    let called = h.puppet_chat.iter().filter(|c| c.0 == ID && c.1).count();
+    assert_eq!(called, 1, "the island was told once who walks with it");
+    // Beside it down the road.
+    for s in 0..40 {
+        h.until(TICK_HZ, |_| false);
+        assert!(
+            near(&h) <= 20.0,
+            "{} m off after {s} s: {}",
+            near(&h),
+            h.explain()
+        );
+    }
+    // A raider at the beast in front of it.
+    let club = common::stack(&common::content(), "item.hatchet_stone");
+    let hp = |h: &Harness| {
+        let mut all = h.shard.world.players.iter();
+        all.find(|p| p.active && p.id == STRANGER).unwrap().hp
+    };
+    h.with_stranger();
+    let whole = hp(&h);
+    for _ in 0..20 * TICK_HZ {
+        let me = feet(&h);
+        let beast = carriers_at(&h)
+            .into_iter()
+            .min_by(|a, b| {
+                let d = |p: &[f32; 2]| (p[0] - me[0]).hypot(p[1] - me[1]);
+                d(a).total_cmp(&d(b))
+            })
+            .expect("a beast on the road");
+        let (dx, dz) = (beast[0] - me[0], beast[1] - me[1]);
+        let len = dx.hypot(dz).max(0.1);
+        let at = [beast[0] + dz / len * 1.2, beast[1] - dx / len * 1.2];
+        let yaw = server::agent::intent::yaw_toward(beast[0] - at[0], beast[1] - at[1]);
+        h.as_stranger(|h| h.puppet_at(at[0], at[1], yaw, club, true));
+        h.step();
+        if hp(&h) < whole {
+            break;
+        }
+    }
+    assert!(hp(&h) < whole, "it let them: {}", h.explain());
+    // They go, and the rest of the way is walked: the beasts are put on the
+    // last leg, their road behind them.
+    h.as_stranger(|h| h.puppet_at(500.0, 2048.0, 0, club, false));
+    // The agent behind them, facing its way as it was.
+    let (gx, gz) = road.node(1);
+    let (fx, fz) = sim_core::yaw_dir(h.bot.hands().view().0);
+    for core in [&mut h.shard, &mut h.replay] {
+        for (i, m) in core.world.mobs.m[CARRIERS].iter_mut().enumerate() {
+            m.body = sim_core::movement::Body::at(SEED, &haven, gx + i as f32, gz);
+            m.leg = 0;
+            m.path = Default::default();
+        }
+    }
+    h.stage(move |p| {
+        p.body = sim_core::movement::Body::at(SEED, &haven, gx - 9.0 * fx, gz - 9.0 * fz);
+        p.hp = p.hp_max;
+    });
+    let over = h.until(200 * TICK_HZ, |b| {
+        b.history.iter().any(|r| r.goal == Goal::Escort)
+    });
+    assert!(over, "still at it: {}", h.explain());
+    let report = report_of(&h, Goal::Escort).unwrap();
+    assert_eq!(report.outcome, Outcome::Done, "{}", h.explain());
+    assert!(
+        h.shard.world.works.w[k].points_of(ID) > 0,
+        "nothing in its name: {}",
+        h.explain()
+    );
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// A hired hand waits off the road for the same convoy, takes a beast when
+/// it comes by, and has its load.
+#[test]
+fn a_hired_hand_waits_for_a_convoy_and_takes_a_load() {
+    use server::agent::{convoy::Side, society::Role};
+    let haven = sim_core::terrain::haven(SEED);
+    let road = haven.roads[sim_core::convoy::road_of(SEED, &haven, 1).unwrap()];
+    let mind = Mind::inline(
+        Prefer(&[Goal::JoinTeam, Goal::Ambush], None),
+        MindConfig::default(),
+    )
+    .unwrap();
+    let mut h = crewmate(Role::Guard, Some(Side::Ambush), mind, road.node(4));
+    send_a_convoy(&mut h);
+    assert!(
+        h.until(20 * TICK_HZ, |b| b.goal() == Some(Goal::Ambush)),
+        "{}",
+        h.explain()
+    );
+    h.until(60 * TICK_HZ, |_| false);
+    let me = feet(&h);
+    let off = road.dist2(me[0], me[1]).sqrt();
+    assert!(
+        (6.0..=16.0).contains(&off),
+        "{off} m off the road: {}",
+        h.explain()
+    );
+    // The column, brought up the road to within sight of it.
+    let (cx, cz) = {
+        let ((ax, az), (bx, bz)) = (road.node(5), road.node(6));
+        let t = 45.0 / (ax - bx).hypot(az - bz);
+        (ax + t * (bx - ax), az + t * (bz - az))
+    };
+    for core in [&mut h.shard, &mut h.replay] {
+        for (i, m) in core.world.mobs.m[CARRIERS].iter_mut().enumerate() {
+            m.body = sim_core::movement::Body::at(SEED, &haven, cx + 3.0 * i as f32, cz);
+            m.leg = 5;
+            m.path = Default::default();
+        }
+    }
+    let frags = common::content().item_index("item.metal_frags").unwrap();
+    let took = h.until(240 * TICK_HZ, |b| b.held("Metal Fragments") > 0);
+    assert!(took, "it took nothing: {}", h.explain());
+    assert!(units_of(h.me(), frags) >= 60, "a beast's load");
+    assert!(carriers_at(&h).len() < 3);
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// A crate on its way down (or the coffer counting), `d` metres from the
+/// agent or on the summit, to open in `secs`, told of as the shard tells it.
+fn announce(h: &mut Harness, slot: usize, at: (f32, f32), secs: u32) {
+    use sim_core::beacon::{lands_at, Beacon, BEACON_COFFER};
+    let def = server::net::bake_all(&common::content()).unwrap().beacons;
+    for core in [&mut h.shard, &mut h.replay] {
+        let w = &mut core.world;
+        w.beacon_def = def;
+        let open = w.tick + u64::from(secs * TICK_HZ);
+        w.beacons.b[slot] = if slot == BEACON_COFFER {
+            sim_core::beacon::coffer(&w.haven, w.tick, u64::from(secs * TICK_HZ)).unwrap()
+        } else {
+            let body = sim_core::movement::Body::at(SEED, &w.haven, at.0, at.1);
+            let mut b = Beacon {
+                at: w.tick + 1,
+                opens_at: open,
+                qx: body.qx,
+                qy: body.qy,
+                qz: body.qz,
+                ..Default::default()
+            };
+            b.opens_at = open.max(lands_at(slot, &b) + 1);
+            b
+        };
+    }
+}
+
+/// Everybody is told of a crate: a loner near it with a spear goes, waits
+/// off it until it opens and empties it. With a newcomer standing at it, it
+/// is theirs.
+#[test]
+fn a_loner_waits_off_a_crate_and_empties_it_but_for_a_newcomer() {
+    use sim_core::beacon::BEACON_PLANE;
+    for newcomer in [false, true] {
+        let at = common::clearing(3);
+        let mut h = Harness::at(false, at);
+        h.until(5, |_| false);
+        let spear = h.spear;
+        h.stage(move |p| p.inv[0] = spear);
+        let to = (at.0 + 60.0, at.1);
+        if newcomer {
+            h.with_puppet();
+            let there = sim_core::movement::Body::at(SEED, &h.shard.world.haven, to.0 + 2.0, to.1);
+            h.until(2, |_| false);
+            h.stage_puppet(move |p| {
+                p.body = there;
+                p.inv = [Default::default(); sim_core::limits::INV_SLOTS];
+            });
+        }
+        announce(&mut h, BEACON_PLANE, to, 90);
+        let went = h.until(60 * TICK_HZ, |b| matches!(b.goal(), Some(Goal::Claim(_))));
+        assert!(went, "it was told and stayed: {}", h.explain());
+        let open = |h: &Harness| h.shard.world.beacons.b[BEACON_PLANE].bag != 0;
+        let mut nearest = f32::INFINITY;
+        for _ in 0..150 * TICK_HZ {
+            if open(&h) {
+                break;
+            }
+            h.step();
+            let me = feet(&h);
+            nearest = nearest.min((me[0] - to.0).hypot(me[1] - to.1));
+        }
+        assert!(open(&h), "never opened");
+        assert!((8.0..25.0).contains(&nearest), "it waited {nearest} m off");
+        let claimed = |b: &Survivor| b.history.iter().any(|r| r.goal.key() == "claim");
+        assert!(h.until(60 * TICK_HZ, claimed), "{}", h.explain());
+        let report = h
+            .bot
+            .history
+            .iter()
+            .find(|r| r.goal.key() == "claim")
+            .unwrap();
+        let left = h
+            .shard
+            .world
+            .backpacks
+            .entries()
+            .iter()
+            .any(|b| b.owner == sim_core::backpack::SUPPLY_OWNER);
+        assert_eq!(left, newcomer, "{report:?}: {}", h.explain());
+        assert_eq!(report.outcome == Outcome::Done, !newcomer, "{report:?}");
+        // Once is enough for this one.
+        assert!(!h.until(5 * TICK_HZ, |b| matches!(b.goal(), Some(Goal::Claim(_)))));
+        assert_eq!(h.heap_ops, 0, "the frame path allocated");
+    }
+}
+
+/// The coffer counting on the summit is a climb through the green: it waits
+/// below until the count is nearly run, is up there when it opens, and comes
+/// away with what it held.
+#[test]
+fn a_loner_climbs_for_the_coffer_as_it_opens() {
+    use sim_core::beacon::BEACON_COFFER;
+    let zig = sim_core::terrain::haven(SEED).ziggurat;
+    let at = sim_core::kit::to_world(&zig.placed(), 6.0, -160.0);
+    let mut h = Harness::at(false, at);
+    h.until(5, |_| false);
+    let spear = h.spear;
+    h.stage(move |p| p.inv[0] = spear);
+    announce(&mut h, BEACON_COFFER, at, 240);
+    let mut up_at = None;
+    let open = |h: &Harness| h.shard.world.beacons.b[BEACON_COFFER].bag != 0;
+    for s in 0..260 * TICK_HZ {
+        if open(&h) {
+            break;
+        }
+        h.step();
+        if up_at.is_none() && on_the_crown(&h, &zig) {
+            up_at = Some(240 - s / TICK_HZ);
+        }
+    }
+    let up_at = up_at.unwrap_or_else(|| panic!("never up there: {}", h.explain()));
+    assert!((1..=60).contains(&up_at), "up {up_at} s before it opened");
+    let claimed = |b: &Survivor| b.history.iter().any(|r| r.goal.key() == "claim");
+    assert!(h.until(60 * TICK_HZ, claimed), "{}", h.explain());
+    let report = h
+        .bot
+        .history
+        .iter()
+        .find(|r| r.goal.key() == "claim")
+        .unwrap();
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}: {}", h.explain());
+    assert!(report.gained > 0 && h.me().hp > 0);
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// A stray thirty metres from its team's base: whoever is no guard goes in
+/// and stays, the door shut behind it.
+#[test]
+fn a_stray_about_sends_a_body_home_and_the_door_is_shut() {
+    use sim_core::mob::{mob_id, STRAY_SLOT0};
+    let mind = Mind::inline(Scripted::default(), MindConfig::default()).unwrap();
+    let at = common::clearing(3);
+    let mut h = Harness::with_mind(true, at, mind);
+    h.with_puppet();
+    let door = move_in(&mut h, at);
+    let haven = h.shard.world.haven;
+    let (bx, bz) = (f32::from(door.0) * 3.0, f32::from(door.1) * 3.0);
+    let out = sim_core::movement::Body::at(SEED, &haven, bx + 1.5, bz - 9.0);
+    h.stage(move |p| {
+        p.body = out;
+        (p.hp, p.food, p.water) = (p.hp_max, p.food.max(400), p.water.max(200));
+    });
+    let stray = sim_core::movement::Body::at(SEED, &haven, bx + 1.5, bz - 30.0);
+    let mut in_for = 0;
+    for _ in 0..150 * TICK_HZ {
+        for core in [&mut h.shard, &mut h.replay] {
+            let m = &mut core.world.mobs.m[STRAY_SLOT0];
+            (m.alive, m.awake, m.homed) = (true, true, false);
+            (m.body, m.hp) = (stray, 150);
+        }
+        h.step();
+        in_for = if inside_base(feet(&h), door) {
+            in_for + 1
+        } else {
+            0
+        };
+        if in_for > 20 * TICK_HZ {
+            break;
+        }
+    }
+    assert!(
+        h.bot.memory().abroad.stray_home,
+        "it never saw it ({}): {}",
+        mob_id(STRAY_SLOT0),
+        h.explain()
+    );
+    assert!(
+        in_for > 20 * TICK_HZ,
+        "not in for {in_for}: {}",
+        h.explain()
+    );
+    let shut = h.shard.world.deploys.entries().iter().all(|d| !d.open);
+    assert!(shut, "the door stands open: {}", h.explain());
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// The same stray is the crew's guard's to meet: its round takes it to the
+/// beast, and it puts the spear in.
+#[test]
+fn a_guard_goes_out_to_a_stray_at_the_door() {
+    use sim_core::mob::STRAY_SLOT0;
+    let mut opts = in_a_crew(1);
+    let role = server::agent::society::Role::Guard;
+    opts.society.as_mut().unwrap().role = role;
+    opts.temperament = role.temperament();
+    let mind = Mind::inline(
+        Prefer(&[Goal::JoinTeam, Goal::Patrol], None),
+        MindConfig::default(),
+    )
+    .unwrap();
+    let at = common::clearing(3);
+    let mut h = Harness::with_opts(true, at, mind, opts);
+    h.with_puppet();
+    for core in [&mut h.shard, &mut h.replay] {
+        core.note_agent(1, true);
+    }
+    let door = move_in(&mut h, at);
+    let haven = h.shard.world.haven;
+    let (bx, bz) = (f32::from(door.0) * 3.0, f32::from(door.1) * 3.0);
+    let out = sim_core::movement::Body::at(SEED, &haven, bx + 1.5, bz - 9.0);
+    let spear = h.spear;
+    h.stage(move |p| {
+        p.body = out;
+        p.inv[0] = spear;
+        (p.hp, p.food, p.water) = (p.hp_max, p.food.max(400), p.water.max(200));
+    });
+    let stray = sim_core::movement::Body::at(SEED, &haven, bx + 1.5, bz - 30.0);
+    for core in [&mut h.shard, &mut h.replay] {
+        // They are up while THE SEVERED GATE is open.
+        let w = &mut core.world;
+        let def = w.works_def;
+        for w in w.works.w[..usize::from(def.count)].iter_mut() {
+            w.state = sim_core::works::WORK_LIT;
+        }
+        w.works.refresh(&def);
+        let m = &mut w.mobs.m[STRAY_SLOT0];
+        (m.alive, m.awake, m.homed, m.hp, m.body) = (true, true, true, 150, stray);
+        (m.home_qx, m.home_qz) = (stray.qx, stray.qz);
+    }
+    let struck = h.until(90 * TICK_HZ, |b| b.stats.landed > 0);
+    assert!(struck, "it let it be: {}", h.explain());
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }

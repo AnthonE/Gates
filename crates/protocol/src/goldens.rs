@@ -419,6 +419,10 @@ pub fn event_work_def() -> (
             sim_core::works::WorkInput::default(),
         ],
     };
+    // A column for it every two hours (v159).
+    wc.convoy_work = 1;
+    wc.convoy_carriers = 3;
+    wc.convoy_every = 2 * 3600 * 30;
     // Its ceiling runs the furnaces at 200% (wire v132).
     wc.effects[wc.n_effects as usize] = sim_core::works::ArcEffect {
         unlock: 32,

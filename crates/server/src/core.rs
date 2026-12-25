@@ -2437,7 +2437,12 @@ impl ShardCore {
                     Some((What::Slots, ev.a, ev.b >> 8, ev.b & 0xff, ev.c >> 12))
                 }
                 EV_PAID => Some((What::Paid, ev.a, ev.b, ev.c, 0)),
-                EV_WORK => Some((What::Work, ev.c, ev.a, ev.b, 0)),
+                // A convoy's `c` is its code and its road, nobody's id.
+                EV_WORK => {
+                    let convoy = ev.b == sim_core::works::WORK_EV_CONVOY;
+                    let who = if convoy { 0 } else { ev.c };
+                    Some((What::Work, who, ev.a, ev.b, 0))
+                }
                 EV_MECH_SOLVED => Some((What::Solved, ev.b, ev.a, 0, 0)),
                 EV_ARC_DID => Some((What::Arc, ev.a, ev.b, ev.c >> 8, 0)),
                 EV_WOUNDED => {

@@ -101,6 +101,8 @@ pub const MARK_ROWS: usize = 16;
 /// How long a blow on me, my team or my base is held against whoever
 /// struck it: until then a bare player is no newcomer ([`Track::bare`]).
 pub const GRUDGE_TICKS: u32 = 3 * 60 * TICK_HZ;
+/// How long whoever struck home is somebody a society may raid back.
+pub const FEUD_TICKS: u32 = 24 * 60 * 60 * TICK_HZ;
 /// Nothing runs or falls faster: a larger difference between two poses is a
 /// respawn or a teleport, and says nothing about how the body moves.
 const MAX_BODY_MPS: f32 = TERMINAL_VELOCITY + SPRINT_SPEED;
@@ -135,34 +137,56 @@ pub fn eye_m(crouched: bool) -> f32 {
     eye_mm(crouched) as f32 / MM_PER_M
 }
 
+/// What a body is: a person, or an animal by its kind (`mob::MOB_*`). One
+/// this file does not know by name bites and is not prey.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Species {
     Player,
-    Pig,
-    Wolf,
+    Beast(u8),
 }
 
 impl Species {
+    pub const PIG: Self = Self::Beast(mob::MOB_PIG);
+    pub const STAG: Self = Self::Beast(mob::MOB_STAG);
+    pub const WOLF: Self = Self::Beast(mob::MOB_WOLF);
+    pub const STRAY: Self = Self::Beast(mob::MOB_STRAY);
+    /// A convoy's pack beast: it fights nobody and is nobody's supper.
+    pub const CARRIER: Self = Self::Beast(mob::MOB_CARRIER);
+
     pub fn of(id: u32) -> Species {
-        match mob::slot_of_id(id) {
-            None => Species::Player,
-            // What else hunts people reads as a wolf.
-            Some(slot)
-                if matches!(
-                    mob::kind_of(slot),
-                    mob::MOB_WOLF | mob::MOB_STRAY | mob::MOB_LURCHER | mob::MOB_WARDEN
-                ) =>
-            {
-                Species::Wolf
-            }
-            Some(_) => Species::Pig,
-        }
+        mob::slot_of_id(id).map_or(Species::Player, |slot| Species::Beast(mob::kind_of(slot)))
+    }
+
+    /// Food that runs, or turns when it is hurt.
+    pub fn prey(self) -> bool {
+        matches!(self, Self::PIG | Self::STAG)
+    }
+
+    /// Worth hunting for its harvest: prey, and the wolf.
+    pub fn game(self) -> bool {
+        self.prey() || self == Self::WOLF
+    }
+
+    /// It comes at people.
+    pub fn bites(self) -> bool {
+        self != Self::Player && !self.prey() && self != Self::CARRIER
+    }
+
+    /// It roams, and comes to a noise: a stray, or whatever else is out
+    /// there that is no animal of the island's.
+    pub fn prowls(self) -> bool {
+        self.bites() && self != Self::WOLF
+    }
+
+    /// Something that could hurt this body.
+    pub fn threat(self) -> bool {
+        self == Self::Player || self.bites()
     }
 
     fn sight_m(self) -> f32 {
         match self {
             Species::Player => PLAYER_SIGHT_M,
-            Species::Pig | Species::Wolf => ANIMAL_SIGHT_M,
+            Species::Beast(_) => ANIMAL_SIGHT_M,
         }
     }
 
@@ -170,7 +194,7 @@ impl Species {
         match self {
             Species::Player if crouched => CROUCH_SIGHT_Y_M,
             Species::Player => PLAYER_SIGHT_Y_M,
-            Species::Pig | Species::Wolf => ANIMAL_SIGHT_Y_M,
+            Species::Beast(_) => ANIMAL_SIGHT_Y_M,
         }
     }
 }
@@ -322,6 +346,8 @@ pub struct Tracks {
     /// Who struck me, my team or my base. Kept through my own death: the
     /// blow that did it counts.
     grudges: Marks,
+    /// Who struck my team's base, for a day ([`FEUD_TICKS`]).
+    feuds: Marks,
     pub stats: TrackStats,
 }
 
@@ -347,6 +373,7 @@ impl Tracks {
             rng: Pcg32::new(0, 0),
             friends: [0; FRIEND_SLOTS],
             grudges: Marks::default(),
+            feuds: Marks::default(),
             stats: TrackStats::default(),
         }
     }
@@ -360,6 +387,7 @@ impl Tracks {
         self.rng = Pcg32::new(seed, u64::from(player));
         self.friends = [0; FRIEND_SLOTS];
         self.grudges = Marks::default();
+        self.feuds = Marks::default();
         self.forget();
     }
 
@@ -469,11 +497,11 @@ impl Tracks {
         // The loudest footsteps from out of sight this frame.
         let mut steps: Option<(f32, [f32; 3])> = None;
         for id in self.interp.ids() {
-            // The attack helicopter and the town's sentries are no quarry
-            // and no rival: nothing the agent carries can reach them.
+            // The attack helicopter and the guns are no animal: nothing the
+            // agent carries can reach the one, and the others are pieces.
             if id == self.me
                 || mob::slot_of_id(id)
-                    .is_some_and(|m| m == mob::HELI_SLOT || sim_core::sentry::is_sentry_slot(m))
+                    .is_some_and(|m| usize::from(mob::kind_of(m)) >= mob::MOB_KINDS)
             {
                 continue;
             }
@@ -757,6 +785,17 @@ impl Tracks {
         id != 0 && self.friends.contains(&id)
     }
 
+    /// Hold a blow on my team's base against player `id` for a day.
+    pub fn feud(&mut self, id: u32, tick: u32) {
+        if id != 0 && id != self.me && Species::of(id) == Species::Player {
+            self.feuds.mark(id, tick);
+        }
+    }
+
+    pub fn feuding(&self, id: u32, tick: u32) -> bool {
+        self.feuds.fresh(id, tick, FEUD_TICKS)
+    }
+
     /// Hold a blow on me, my team or my base against player `id`.
     pub fn grudge(&mut self, id: u32, tick: u32) {
         if id == 0 || id == self.me || Species::of(id) != Species::Player {
@@ -811,7 +850,7 @@ impl Tracks {
             return false;
         };
         self.seen().any(|t| {
-            if !t.visible || !t.active() || t.species == Species::Pig {
+            if !t.visible || !t.active() || !t.species.threat() {
                 return false;
             }
             let (dx, dz) = (own.pos[0] - t.pos[0], own.pos[2] - t.pos[2]);
@@ -1243,8 +1282,10 @@ impl Tracks {
         self.interp.push(tick, &e);
         self.fed = Some(tick);
         self.playout = 0;
-        let free = || self.rows.iter().position(|r| r.is_none());
-        let i = self.slot_of(id).or_else(free).unwrap_or(0);
+        let i = self
+            .slot_of(id)
+            .or_else(|| self.free_slot(tick))
+            .unwrap_or(0);
         let mut s = RemoteState::default();
         self.interp.sample(id, f64::from(tick), &mut s);
         let track = Track {
@@ -1421,7 +1462,7 @@ mod tests {
         let (wolf, pig) = (mob::mob_id(0), mob::mob_id(1));
         assert_eq!(
             (Species::of(wolf), Species::of(pig)),
-            (Species::Wolf, Species::Pig)
+            (Species::WOLF, Species::PIG)
         );
         assert!(one(row(2, 0.0, 20.0, true, 0)).pursuer_in_sight(32.0));
         assert!(one(row(wolf, 0.0, 20.0, true, 0)).pursuer_in_sight(32.0));
@@ -1437,6 +1478,28 @@ mod tests {
         assert!(far.pursuer_in_sight(32.0), "aiming at me");
         far.rows[0].as_mut().unwrap().track.dead = true;
         assert!(!far.pursuer_in_sight(32.0));
+    }
+
+    /// Every slot that has a content row is a beast of its own kind; what
+    /// this file has no name for bites and is let be, never supper.
+    #[test]
+    fn what_a_beast_is_comes_off_its_slot() {
+        use sim_core::mob::{CARRIER_SLOT0, LAB_SLOT0, MOB_KINDS, STRAY_SLOT0};
+        let of = |slot| Species::of(mob::mob_id(slot));
+        for slot in 0..sim_core::limits::MAX_MOBS {
+            let kind = mob::kind_of(slot);
+            assert_eq!(of(slot), Species::Beast(kind));
+            assert!(of(slot).prey() != (of(slot).bites() || kind == mob::MOB_CARRIER));
+        }
+        assert_eq!(of(CARRIER_SLOT0), Species::CARRIER);
+        assert!(!Species::CARRIER.threat() && !Species::CARRIER.game());
+        assert!(of(STRAY_SLOT0).bites() && of(LAB_SLOT0).bites());
+        let unknown = Species::Beast(MOB_KINDS as u8);
+        assert!(unknown.bites() && unknown.threat() && !unknown.game() && !unknown.prey());
+        assert_eq!(Species::of(7), Species::Player);
+        // A carrier walking by is no pursuer, and a stray is.
+        let near = |slot| one(row(mob::mob_id(slot), 0.0, 8.0, true, 0)).pursuer_in_sight(32.0);
+        assert!(near(STRAY_SLOT0) && !near(CARRIER_SLOT0));
     }
 
     #[test]

@@ -163,13 +163,17 @@ pub const GATE_NAME: &str = "THE GATE";
 
 /// Where a public place stands, by the name its summary gives it (the
 /// travel goal, `Goal::Go`): THE GATE while the town is up, a work its
-/// client knows, or a lock it has found.
+/// client knows, an announced thing on its map, or a lock it has found.
 pub fn place(core: &ClientCore, name: &str) -> Option<[f32; 2]> {
     if name == GATE_NAME {
         return gate(core);
     }
     if let Some((_, w)) = works(core).find(|(_, w)| w.name() == name) {
         return sim_core::spot::world(core.haven(), &w.def.spot).map(|(x, _, z)| [x, z]);
+    }
+    if let Some(slot) = crate::agent::news::mark_slot(name) {
+        let (x, _, z) = (*core.beacons.get(slot)?)?.beacon().pos();
+        return Some([x, z]);
     }
     let (m, mech) = core.lore.known_mechs().find(|(_, m)| m.name() == name)?;
     let middle = usize::from(mech.n_dials.saturating_sub(1) / 2);

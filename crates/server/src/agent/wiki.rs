@@ -13,6 +13,7 @@
 use protocol::{ItemCatalog, MAX_ITEM_NAME_BYTES};
 use sim_core::gather::{NO_ITEM, SWING_INTERVAL_TICKS};
 use sim_core::limits::MAX_ITEM_DEFS;
+use sim_core::mob::{MobContent, FEL_TIERS, MOB_KINDS};
 
 /// Every content file, as shipped. `content::FILES` is the set; a test
 /// holds the two together.
@@ -220,6 +221,37 @@ pub struct Beast {
     pub height_cm: u16,
 }
 
+impl Beast {
+    const EMPTY: Self = Self {
+        hp: 0,
+        bite: 0,
+        reach_cm: 0,
+        bite_ticks: 0,
+        radius_cm: 0,
+        height_cm: 0,
+    };
+}
+
+/// Every animal's entry, by fel tier and `mob::MOB_*` kind.
+type Beasts = [[Beast; MOB_KINDS]; FEL_TIERS];
+
+/// The tier whose numbers are the rows as content writes them: an animal's
+/// until the island's own is known.
+const AS_WRITTEN: usize = 1;
+
+fn beasts(mobs: &MobContent) -> Beasts {
+    std::array::from_fn(|tier| {
+        mobs.at_tier(tier as u8).defs.map(|d| Beast {
+            hp: d.hp,
+            bite: d.attack,
+            reach_cm: d.attack_range_cm.clamp(0, i64::from(u16::MAX)) as u16,
+            bite_ticks: d.attack_ticks,
+            radius_cm: d.body_r_cm.clamp(0, 1000),
+            height_cm: d.body_h_cm.clamp(0, 1000),
+        })
+    })
+}
+
 /// The content's pages, by content index, with each item's display name
 /// and content id.
 pub struct Rules {
@@ -229,9 +261,7 @@ pub struct Rules {
     id_lens: [u8; MAX_ITEM_DEFS],
     pages: [Page; MAX_ITEM_DEFS],
     count: usize,
-    /// The pig's and the wolf's rows.
-    pig: Beast,
-    wolf: Beast,
+    beasts: Beasts,
     /// What an oven burns, by content index.
     fuel: u16,
 }
@@ -252,26 +282,9 @@ impl Rules {
             id_lens: [0; MAX_ITEM_DEFS],
             pages: [Page::EMPTY; MAX_ITEM_DEFS],
             count: content.items.len().min(MAX_ITEM_DEFS),
-            pig: Beast::default(),
-            wolf: Beast::default(),
+            beasts: beasts(&content.bake_mobs()?),
             fuel: content.item_index(&content.fuel.item).unwrap_or(NO_ITEM),
         });
-        for m in &content.mobs {
-            let n = |v: u32| u16::try_from(v).unwrap_or(u16::MAX);
-            let beast = Beast {
-                hp: n(m.hp),
-                bite: n(m.attack),
-                reach_cm: n(m.attack_range_m.saturating_mul(100)),
-                bite_ticks: n(m.attack_seconds.saturating_mul(sim_core::limits::TICK_HZ)),
-                radius_cm: n(m.body_r_cm),
-                height_cm: n(m.body_h_cm),
-            };
-            match m.id.as_str() {
-                "mob.pig" => rules.pig = beast,
-                "mob.wolf" => rules.wolf = beast,
-                _ => {}
-            }
-        }
         for item in &content.items {
             let Some(idx) = content.item_index(&item.id).map(usize::from) else {
                 continue;
@@ -402,8 +415,9 @@ pub struct Book {
     pages: [Page; MAX_ITEM_DEFS],
     /// Content index → wire id, `NO_ITEM` for an item the wire lacks.
     wire_of: [u16; MAX_ITEM_DEFS],
-    pig: Beast,
-    wolf: Beast,
+    beasts: Beasts,
+    /// The island's fel tier, which moves every animal's numbers.
+    tier: usize,
     /// What an oven burns, by wire id.
     fuel: u16,
     ready: bool,
@@ -423,22 +437,8 @@ impl Book {
     pub const EMPTY: Self = Self {
         pages: [Page::EMPTY; MAX_ITEM_DEFS],
         wire_of: [NO_ITEM; MAX_ITEM_DEFS],
-        pig: Beast {
-            hp: 0,
-            bite: 0,
-            reach_cm: 0,
-            bite_ticks: 0,
-            radius_cm: 0,
-            height_cm: 0,
-        },
-        wolf: Beast {
-            hp: 0,
-            bite: 0,
-            reach_cm: 0,
-            bite_ticks: 0,
-            radius_cm: 0,
-            height_cm: 0,
-        },
+        beasts: [[Beast::EMPTY; MOB_KINDS]; FEL_TIERS],
+        tier: AS_WRITTEN,
         fuel: NO_ITEM,
         ready: false,
         unknown: 0,
@@ -460,17 +460,20 @@ impl Book {
         (w != NO_ITEM).then_some(w)
     }
 
-    pub fn pig(&self) -> &Beast {
-        &self.pig
+    /// An animal by its kind (`mob::MOB_*`), as the island's fel tier has
+    /// it now; the empty entry for one with no row.
+    pub fn beast(&self, kind: u8) -> &Beast {
+        let tier = &self.beasts[self.tier.min(FEL_TIERS - 1)];
+        tier.get(usize::from(kind)).unwrap_or(&Beast::EMPTY)
+    }
+
+    pub fn set_tier(&mut self, tier: u8) {
+        self.tier = usize::from(tier);
     }
 
     /// What an oven burns (`NO_ITEM` before the catalog is in).
     pub fn fuel(&self) -> u16 {
         self.fuel
-    }
-
-    pub fn wolf(&self) -> &Beast {
-        &self.wolf
     }
 
     /// Fill from the rules and a complete wire catalog.
@@ -522,8 +525,7 @@ impl Book {
             .copied()
             .unwrap_or(NO_ITEM);
         self.wire_of = wire_of;
-        self.pig = rules.pig;
-        self.wolf = rules.wolf;
+        self.beasts = rules.beasts;
         self.unknown = unknown;
         self.disagreements = disagreements;
         self.ready = count > 0;
@@ -534,6 +536,7 @@ impl Book {
 mod tests {
     use super::*;
     use content::schema::WeaponKind;
+    use sim_core::mob::{MOB_CARRIER, MOB_PIG, MOB_STRAY, MOB_WOLF};
 
     fn shipped() -> (content::Content, Book) {
         let content = content::Content::from_sources(&SOURCES).unwrap();
@@ -619,9 +622,20 @@ mod tests {
         let spear = book.wire(&rules, "item.spear_wood").unwrap();
         assert_eq!(catalog.name(usize::from(spear)), b"Wooden Spear");
         assert_eq!(book.wire(&rules, "item.no_such_thing"), None);
-        let (wolf, pig) = (book.wolf(), book.pig());
+        let (wolf, pig) = (*book.beast(MOB_WOLF), book.beast(MOB_PIG));
         assert!(wolf.hp > 0 && wolf.bite > 0 && wolf.reach_cm > 0 && wolf.bite_ticks > 0);
         assert!(wolf.radius_cm > 0 && wolf.height_cm > 0 && pig.hp > 0);
+        // A new kind has a page the day it has a row, and the island's fel
+        // tier moves them all.
+        for kind in 0..MOB_KINDS as u8 {
+            assert!(book.beast(kind).hp > 0, "kind {kind}");
+        }
+        assert_eq!(book.beast(MOB_CARRIER).bite, 0);
+        for (tier, hp, bite) in [(0, 90, 15), (1, 150, 30), (2, 225, 42)] {
+            book.set_tier(tier);
+            let stray = book.beast(MOB_STRAY);
+            assert_eq!((stray.hp, stray.bite), (hp, bite), "tier {tier}");
+        }
         // What a fire makes of meat, what it burns, what a recycler takes.
         let wire = |id| book.wire(&rules, id).unwrap();
         let raw = book.page(wire("item.raw_meat"));

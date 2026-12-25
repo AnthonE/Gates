@@ -1601,6 +1601,11 @@ pub const MAX_LABS: usize = 3;
 /// Proposed default.
 pub const MAX_CONVOY: usize = 4;
 
+/// The players a convoy's carrier remembers walking beside it
+/// (`convoy::Escorts`), for the credit when it comes in. A full list turns
+/// away whoever joins later.
+pub const MAX_ESCORTS: usize = 16;
+
 /// The announced things out at once (`beacon.rs`): one slot per kind — the
 /// scheduled supply drop, a called one, the ziggurat's coffer, a fallen star.
 /// A kind whose slot is in use is refused, so nothing is ever evicted.

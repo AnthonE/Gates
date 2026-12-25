@@ -8242,14 +8242,59 @@ fn a_counting_work_leads_the_banner_and_says_when_it_opens() {
     use client::ui::arc::feed_line;
     use sim_core::works::{CONVOY_IN, CONVOY_OUT, WORK_EV_CONVOY};
     let convoy = WORK_EV_CONVOY as u8;
-    assert_eq!(
-        feed_line(&a, 1, convoy, CONVOY_OUT, None, false).as_deref(),
-        Some("A CONVOY IS ON THE ROAD TO THE SEVERED GATE — see it in, or take what it carries")
-    );
+    // One setting out names its road, by the sim's own compass.
+    for (dx, dz, road) in [
+        (3.0, 90.0, "NORTH"),
+        (-60.0, 70.0, "NORTH-EAST"),
+        (0.0, -90.0, "SOUTH"),
+        (50.0, 9.0, "WEST"),
+    ] {
+        let by = CONVOY_OUT | sim_core::convoy::point(dx, dz) << 8;
+        assert_eq!(
+            feed_line(&a, 1, convoy, by, None, false),
+            Some(format!(
+                "A CONVOY IS ON THE {road} ROAD TO THE SEVERED GATE — see it in, or take what it \
+                 carries"
+            ))
+        );
+    }
     assert_eq!(
         feed_line(&a, 1, convoy, CONVOY_IN, None, false).as_deref(),
         Some("THE CONVOY IS IN AT THE SEVERED GATE")
     );
+}
+
+/// The panel counts down to the tick the next convoy sets out on, while one
+/// will: not for a work none feeds, a shut one, or one whose own hour comes
+/// first.
+#[test]
+fn the_panel_says_when_the_next_convoy_sets_out() {
+    use client::ui::arc::next_convoy;
+    use sim_core::works::{WORK_COUNTDOWN, WORK_OPEN};
+    let hour = 3600 * u64::from(sim_core::limits::TICK_HZ);
+    let mut w = client_core::arc::WorkView {
+        known: true,
+        state: WORK_OPEN,
+        convoy_every: (2 * hour) as u32,
+        ..Default::default()
+    };
+    w.def.opens_at = 48 * hour;
+    w.def.fallback_at = 96 * hour;
+    w.def.countdown = 6 * hour;
+    let at = |w: &client_core::arc::WorkView, h: f64| next_convoy(w, h * hour as f64);
+    let says = |h| at(&w, h).unwrap_or_default();
+    assert_eq!(says(48.0), "NEXT CONVOY IN 2 h");
+    assert_eq!(says(48.0 + 2.0 / 3.0), "NEXT CONVOY IN 1 h 20 m");
+    assert_eq!(says(49.99), "NEXT CONVOY IN 1 m");
+    assert_eq!(says(50.0), "NEXT CONVOY IN 2 h", "it has just gone");
+    assert_eq!(says(88.5), "", "at 90 it is counting down");
+    let none = client_core::arc::WorkView {
+        convoy_every: 0,
+        ..w
+    };
+    assert_eq!(at(&none, 49.0), None);
+    w.state = WORK_COUNTDOWN;
+    assert_eq!(at(&w, 49.0), None);
 }
 
 /// THE BROKEN CROWN's words, phase by phase, off its row and the clock
