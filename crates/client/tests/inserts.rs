@@ -135,3 +135,33 @@ fn double_doors_fill_the_frame_shut_and_clear_it_open() {
         assert!((far - half).abs() < 0.02, "metal {metal}: {far}");
     }
 }
+
+/// Open, they stand into the cell their edge belongs to, as a single door
+/// does and as `E` looks for them (`ui::interact`), on both edge axes.
+#[test]
+fn double_doors_open_into_their_own_cell() {
+    let seed = 20260731;
+    let haven = sim_core::terrain::haven(seed);
+    let mesh = client::render::structures::double_door_mesh(false, true);
+    let Some(VertexAttributeValues::Float32x3(points)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+    else {
+        panic!("the doors have no vertices")
+    };
+    let cell = 682.0 * BUILD_CELL_M;
+    for loc in [LOC_EDGE_XLO, LOC_EDGE_ZLO] {
+        let t = deploy_transform(
+            seed,
+            &haven,
+            &sim_core::collide::ColIndex::new(),
+            (682, 682, 0, loc),
+            ARCH_DOUBLE_DOOR,
+            true,
+            0,
+        );
+        for p in points {
+            let p = t.transform_point(Vec3::from(*p));
+            let out = if loc == LOC_EDGE_XLO { p.x } else { p.z } - cell;
+            assert!((-1e-3..=BUILD_CELL_M).contains(&out), "loc {loc}: {out}");
+        }
+    }
+}

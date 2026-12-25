@@ -3904,10 +3904,14 @@ pub fn deploy_transform(
         };
     let quarter = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
 
-    // Its two leaves open in the mesh (`double_door_mesh`), as shutters do.
     if matches!(arch, ARCH_WINDOW_SHUTTER | ARCH_DOUBLE_DOOR) {
         let mut root = base_transform(seed, haven, addr, plate);
         root.translation.y = y;
+        // Double doors open in their mesh (`double_door_mesh`), on +x: turned
+        // about, since a north edge's +x is out of the cell a door opens into.
+        if arch == ARCH_DOUBLE_DOOR && loc == LOC_EDGE_ZLO {
+            root.rotate_local_y(std::f32::consts::PI);
+        }
         return root;
     }
 
