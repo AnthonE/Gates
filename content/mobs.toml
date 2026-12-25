@@ -413,6 +413,19 @@ early_container = "green"
 early_rolls = 2
 until_unlock = "unlock.gunpowder"
 
+# ── The coffer on the ziggurat ─────────────────────────────────────────────
+# It stands on the summit all wipe, up five open flights with no card door on
+# the way. From act II anyone may force it: the whole island is told, it
+# counts for `count_minutes` whether or not they stay, and opens for whoever
+# holds the summit. Then it rests. It never counts into the wipe's last day,
+# when THE BROKEN CROWN has the summit (`beacon::coffer_wakes`). It pays the
+# sanctum's crates, two of them, for a fight instead of a red card.
+[coffer]
+count_minutes = 15
+rest_minutes = 60
+container = "elite"
+rolls = 2
+
 # ---------------------------------------------------------------------------
 
 [[mob]]

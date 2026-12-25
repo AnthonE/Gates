@@ -481,6 +481,7 @@ OURS_UI = {
     "map_player": "map_player",
     # A supply drop on the map and the compass (`render::map`).
     "map_drop": "map_drop",
+    "map_coffer": "map_coffer",
     "map_plane": "map_plane",
     "map_shop": "map_shop",
 }

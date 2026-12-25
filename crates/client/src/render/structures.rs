@@ -3335,6 +3335,13 @@ pub fn stream(
             })
         });
         let entity = match carcass {
+            // The coffer stands there already (`coffer.rs`).
+            _ if bag.is_crate()
+                && crate::ui::beacon::slot_of(&core.beacons, bag)
+                    == sim_core::beacon::BEACON_COFFER =>
+            {
+                commands.spawn(super::WorldEntity).id()
+            }
             // An opened supply crate: the one `beacons.rs` drew until now.
             _ if bag.is_crate() => commands
                 .spawn((

@@ -414,11 +414,15 @@ pub const APPLIED2_GITEMS: u32 = 1 << 6;
 pub const APPLIED2_LODGED: u32 = 1 << 11;
 
 /// What `pop_beacon_event` says of an announced slot (`sim_core::beacon`):
-/// its plane is on the way, its crate is down, the crate is open, it is over.
+/// its plane is on the way, its crate is down (or the coffer has begun to
+/// count), the crate is open, it is over, the coffer is about to open.
 pub const BEACON_COMING: u8 = 0;
 pub const BEACON_LANDED: u8 = 1;
 pub const BEACON_OPEN: u8 = 2;
 pub const BEACON_GONE: u8 = 3;
+pub const BEACON_SOON: u8 = 4;
+/// How long before a coffer opens [`BEACON_SOON`] is said.
+const SOON_TICKS: u64 = 60 * sim_core::limits::TICK_HZ as u64;
 
 /// The world's sky/clock record changed (`EventMsg::Env`, weather v0) —
 /// re-read `env`. A level, not a ring: only the latest record means
@@ -2063,6 +2067,7 @@ pub struct ClientCore {
     /// this client's clock.
     pub beacons: [Option<protocol::WireBeacon>; sim_core::limits::MAX_BEACONS],
     beacon_down: [bool; sim_core::limits::MAX_BEACONS],
+    coffer_soon: bool,
     /// `(slot, BEACON_*)` as each comes, lands, opens and goes — drop-oldest,
     /// read once in `render/feed.rs`.
     beacon_events: crate::arc::Ring<(u8, u8), TOAST_RING>,
@@ -2873,6 +2878,7 @@ impl ClientCore {
             bags_given: Default::default(),
             beacons: [None; sim_core::limits::MAX_BEACONS],
             beacon_down: [false; sim_core::limits::MAX_BEACONS],
+            coffer_soon: false,
             beacon_events: Default::default(),
             swipe_refusals: [(0, 0); REFUSAL_RING],
             swipe_refusal_head: 0,
@@ -5389,7 +5395,13 @@ impl ClientCore {
         if old.is_none_or(|o| o.at != b.at) {
             self.beacon_down[i] = false;
             // Told late, of one already on the ground: `land_beacons` says so.
-            let coming = (self.server_tick_u32() as u64) < sim_core::beacon::lands_at(&b.beacon());
+            let now = self.server_tick_u32() as u64;
+            let coming =
+                sim_core::beacon::by_air(i) && now < sim_core::beacon::lands_at(i, &b.beacon());
+            if i == sim_core::beacon::BEACON_COFFER {
+                // Heard of inside its last minute: once is enough.
+                self.coffer_soon = now + SOON_TICKS >= b.opens_at as u64;
+            }
             if !b.open && coming {
                 self.beacon_events.push((i as u8, BEACON_COMING));
             }
@@ -5399,16 +5411,22 @@ impl ClientCore {
         self.beacon_down[i] |= b.open;
     }
 
-    /// The crates that touch down by now, on the shard's clock.
+    /// The crates that touch down by now, and the coffer's last minute, on
+    /// the shard's clock.
     fn land_beacons(&mut self) {
         let now = self.server_tick_u32() as u64;
         for i in 0..self.beacons.len() {
             let Some(b) = self.beacons[i] else {
                 continue;
             };
-            if !self.beacon_down[i] && now >= sim_core::beacon::lands_at(&b.beacon()) {
+            if !self.beacon_down[i] && now >= sim_core::beacon::lands_at(i, &b.beacon()) {
                 self.beacon_down[i] = true;
                 self.beacon_events.push((i as u8, BEACON_LANDED));
+            }
+            let due = now + SOON_TICKS >= b.opens_at as u64 && !b.open;
+            if i == sim_core::beacon::BEACON_COFFER && due && !self.coffer_soon {
+                self.coffer_soon = true;
+                self.beacon_events.push((i as u8, BEACON_SOON));
             }
         }
     }

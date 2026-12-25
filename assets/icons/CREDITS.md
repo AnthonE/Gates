@@ -213,6 +213,7 @@ more (`ci/bake_icons.py` fetches from GitHub).
 | `full_water_jug.png` | `ci/icons/water_vessels.py` (ours) |
 | `burnt_meat.png` | `ci/icons/burnt_meat.svg` (ours) |
 | `green_keycard.png` | `ci/icons/keycards.py` (ours) |
+| `map_coffer.png` | `ci/icons/map_coffer.svg` (ours) |
 | `map_drop.png` | `ci/icons/map_drop.svg` (ours) |
 | `map_plane.png` | `ci/icons/map_plane.svg` (ours) |
 | `map_player.png` | `ci/icons/map_player.svg` (ours) |

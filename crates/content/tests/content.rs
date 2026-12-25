@@ -6168,7 +6168,7 @@ fn the_supply_drop_holds_no_gun_until_there_is_powder() {
     };
     assert_eq!(guns(&a.early_container), 0, "a gun before there is powder");
     assert!(guns(&a.container) > 3);
-    let d = c.bake_airdrop().unwrap();
+    let d = c.bake_beacons().unwrap();
     assert_eq!((d.first, d.every, d.jitter), (54_000, 135_000, 36_000));
     assert_eq!(d.lock, 3_600);
     assert_eq!(d.container as usize, sim_core::loot::LOOT_SUPPLY);
@@ -6182,5 +6182,21 @@ fn the_supply_drop_holds_no_gun_until_there_is_powder() {
         ("early_rolls = 2", "early_rolls = 0"),
     ] {
         refuses("mobs.toml", from, to, "airdrop: ");
+    }
+}
+
+/// The ziggurat's coffer pays the sanctum's crates, and its rest outlasts
+/// its count.
+#[test]
+fn the_coffer_bakes_onto_the_elite_table() {
+    let d = build(&sources()).unwrap().bake_beacons().unwrap().coffer;
+    assert_eq!((d.count, d.rest, d.rolls), (27_000, 108_000, 2));
+    assert_eq!(d.container as usize, sim_core::loot::LOOT_ELITE);
+    for (from, to) in [
+        ("count_minutes = 15", "count_minutes = 0"),
+        ("\nrolls = 2\n", "\nrolls = 0\n"),
+        ("container = \"elite\"", "container = \"sofa\""),
+    ] {
+        refuses("mobs.toml", from, to, "coffer: ");
     }
 }

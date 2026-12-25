@@ -1875,8 +1875,6 @@ pub struct BeaconPin(usize);
 pub struct BeaconPinIcon(usize);
 #[derive(Component)]
 pub struct BeaconPinText(usize);
-/// Its ink: the map's amber.
-const BEACON_INK: Color = Color::srgb(1.0, 0.72, 0.18);
 
 /// The eight points' letters, by bearing.
 fn point_name(bearing: i32) -> Option<&'static str> {
@@ -2852,7 +2850,7 @@ pub fn setup(mut commands: Commands, server: Res<AssetServer>) {
                 .with_children(|mark| {
                     mark.spawn((
                         BeaconPinIcon(i),
-                        ImageNode::new(glyph("map_drop")).with_color(BEACON_INK),
+                        ImageNode::new(glyph(crate::ui::beacon::icon(i).0)),
                         Node {
                             width: Val::Px(COMPASS_MARK_PX),
                             height: Val::Px(COMPASS_MARK_PX),
@@ -3556,12 +3554,12 @@ pub fn feedback(
             toast.say(line);
         }
     }
-    // A supply plane, its crate down, its crate open (wire v159): the whole
-    // island hears it.
+    // A supply plane, its crate down, its crate open (wire v159), the coffer
+    // on the ziggurat: the whole island hears it.
     for &(slot, what) in feed.beacon_events() {
         let line = core.beacons[slot as usize]
             .as_ref()
-            .and_then(|b| crate::ui::beacon::toast(slot, what, b));
+            .and_then(|b| crate::ui::beacon::toast(slot, what, b, core.server_tick_est()));
         if let Some(line) = line {
             toast.say(line);
         }
@@ -4618,7 +4616,8 @@ pub fn beacon_pins(
     }
     for (p, mut icon) in &mut icons {
         if let Some((_, m)) = pin(p.0) {
-            let want = BEACON_INK.with_alpha(if m.off_row { 0.45 } else { 1.0 });
+            let [r, g, b] = crate::ui::beacon::icon(p.0).1;
+            let want = Color::srgba(r, g, b, if m.off_row { 0.45 } else { 1.0 });
             if icon.color != want {
                 icon.color = want;
             }
@@ -4628,7 +4627,7 @@ pub fn beacon_pins(
         let Some((b, m)) = pin(p.0) else {
             continue;
         };
-        let want = crate::ui::beacon::pin_text(b, tick, m.dist_m);
+        let want = crate::ui::beacon::pin_text(p.0, b, tick, m.dist_m);
         if text.0 != want {
             text.0 = want;
         }

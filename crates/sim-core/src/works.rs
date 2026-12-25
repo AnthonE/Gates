@@ -138,7 +138,10 @@ pub const REFUSE_A_SHUT: u32 = 9;
 pub const REFUSE_A_CAP: u32 = 10;
 /// Its quota is met and it is counting down: nothing more goes in.
 pub const REFUSE_A_COUNTING: u32 = 11;
-pub const REFUSE_A_MAX: u32 = REFUSE_A_COUNTING;
+/// The ziggurat's coffer (`beacon.rs`): too early in the wipe, resting, or
+/// the crown's day.
+pub const REFUSE_A_COFFER: u32 = 12;
+pub const REFUSE_A_MAX: u32 = REFUSE_A_COFFER;
 
 /// How close to a work's terminal a deposit must be, metres.
 pub const WORK_REACH_M: f32 = 4.0;

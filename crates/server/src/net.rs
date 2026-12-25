@@ -867,8 +867,8 @@ pub struct SimTables {
     /// The attack helicopter (`heli.rs`). Armed by the boot alone: test
     /// shards assign their tables field by field and leave it inert.
     pub heli: sim_core::heli::HeliDef,
-    /// The supply drop's timetable (`beacon.rs`), armed like the heli.
-    pub airdrop: sim_core::beacon::BeaconDef,
+    /// The announced things (`beacon.rs`), armed like the heli.
+    pub beacons: sim_core::beacon::BeaconDef,
     /// THE GATE's sentries (`sentry.rs`), armed by the boot alone like the
     /// heli.
     pub sentry: sim_core::sentry::SentryDef,
@@ -927,7 +927,7 @@ pub fn bake_all(content: &content::Content) -> Result<SimTables, String> {
         mobs: content.bake_mobs()?,
         nets: content.bake_nets()?,
         heli: content.bake_heli()?,
-        airdrop: content.bake_airdrop()?,
+        beacons: content.bake_beacons()?,
         sentry: content.bake_sentry()?,
         turret: content.bake_turret()?,
         power: content.bake_power()?,
@@ -979,7 +979,7 @@ pub fn install_tables(
         mobs,
         nets,
         heli,
-        airdrop,
+        beacons,
         sentry,
         turret,
         power,
@@ -1013,7 +1013,7 @@ pub fn install_tables(
     core.world.mob = mobs;
     *core.world.nets = nets;
     core.world.heli_def = heli;
-    core.world.beacon_def = airdrop;
+    core.world.beacon_def = beacons;
     core.world.sentry_def = sentry;
     core.world.turret_def = turret;
     core.world.power_def = power;
@@ -1356,6 +1356,7 @@ pub async fn spawn_shard(
         let dev_panic = cfg.dev_panic.as_deref() == Some("sim");
         let dev_finale = cfg.dev_finale;
         let dev_airdrop_s = cfg.dev_airdrop_s;
+        let dev_coffer_s = cfg.dev_coffer_s;
         let admins = cfg.admins.clone();
         let team_max = cfg.team_max;
         let standings_base = cfg
@@ -1396,6 +1397,7 @@ pub async fn spawn_shard(
                     dev_panic,
                     dev_finale,
                     dev_airdrop_s,
+                    dev_coffer_s,
                     tables,
                     world_blob,
                     world_idents,
@@ -1478,7 +1480,8 @@ pub async fn spawn_shard(
                 || cfg.netsim.is_some()
                 || cfg.dev_arc_hour.is_some()
                 || cfg.dev_finale.is_some()
-                || cfg.dev_airdrop_s.is_some(),
+                || cfg.dev_airdrop_s.is_some()
+                || cfg.dev_coffer_s.is_some(),
             require_auth: cfg.require_auth,
             siwe_domains: cfg.siwe_accepts().into(),
             pass_key: cfg.elo_account_key,
@@ -5427,6 +5430,7 @@ fn sim_thread(
     dev_panic: bool,
     dev_finale: Option<(bool, u32)>,
     dev_airdrop_s: Option<u32>,
+    dev_coffer_s: Option<u32>,
     tables: SimTables,
     world_blob: Vec<u8>,
     world_idents: crate::worldfile::Identities,
@@ -5552,6 +5556,14 @@ fn sim_thread(
         def.jitter = 0;
         def.min_awake = 0;
         def.near = dev_spawn.map(|(x, z)| (x, z + crate::config::DEV_AIRDROP_AHEAD_M));
+    }
+    // `dev_coffer_s`: the coffer already forced.
+    if let Some(s) = dev_coffer_s {
+        let w = &mut core.world;
+        let left = u64::from(s) * u64::from(sim_core::limits::TICK_HZ);
+        if let Some(b) = sim_core::beacon::coffer(&w.haven, w.tick, left) {
+            w.beacons.b[sim_core::beacon::BEACON_COFFER] = b;
+        }
     }
     drop(world_blob);
     // A world nobody has salted draws its secret now (`sim_core::mech`): a

@@ -145,6 +145,10 @@ pub struct ShardConfig {
     /// in front of the capture probe's first view. The flight itself takes up
     /// to a minute to arrive and another to fall. Default `None`.
     pub dev_airdrop_s: Option<u32>,
+    /// Dev-only: `dev_coffer_s = 60` boots the shard with the ziggurat's
+    /// coffer (`mobs.toml` `[coffer]`) forced and that many seconds from
+    /// opening, whatever the act or the day. Default `None`.
+    pub dev_coffer_s: Option<u32>,
     /// Where `content/*.toml` lives (CLAUDE.md wall 7). Default `content`
     /// resolves against the CWD, which the repo commands make the repo
     /// root. The shard binary refuses to boot on invalid content.
@@ -496,6 +500,7 @@ impl ShardConfig {
             dev_panic: None,
             dev_finale: None,
             dev_airdrop_s: None,
+            dev_coffer_s: None,
             content_dir: "content".into(),
             save_file: None,
             world_file: None,
@@ -764,6 +769,7 @@ pub fn parse_shard_toml(text: &str) -> Result<ShardConfig, String> {
     let mut dev_panic: Option<String> = None;
     let mut dev_finale: Option<(bool, u32)> = None;
     let mut dev_airdrop_s: Option<u32> = None;
+    let mut dev_coffer_s: Option<u32> = None;
     let mut cert_pem: Option<String> = None;
     let mut key_pem: Option<String> = None;
     let mut save_file: Option<String> = None;
@@ -1049,14 +1055,19 @@ pub fn parse_shard_toml(text: &str) -> Result<ShardConfig, String> {
                     ))
                 }
             },
-            "dev_airdrop_s" => {
-                dev_airdrop_s =
-                    Some(value.parse::<u32>().ok().filter(|s| *s <= 86_400).ok_or_else(|| {
-                        format!(
-                            "shard.toml line {}: dev_airdrop_s must be whole seconds, a day at most",
-                            n + 1
-                        )
-                    })?);
+            "dev_airdrop_s" | "dev_coffer_s" => {
+                let s = value.parse::<u32>().ok().filter(|s| *s <= 86_400);
+                let s = s.ok_or_else(|| {
+                    format!(
+                        "shard.toml line {}: {key} must be whole seconds, a day at most",
+                        n + 1
+                    )
+                })?;
+                if key == "dev_coffer_s" {
+                    dev_coffer_s = Some(s);
+                } else {
+                    dev_airdrop_s = Some(s);
+                }
             }
             "require_auth" => match value {
                 "true" => require_auth = Some(true),
@@ -1871,6 +1882,7 @@ pub fn parse_shard_toml(text: &str) -> Result<ShardConfig, String> {
         dev_panic,
         dev_finale,
         dev_airdrop_s,
+        dev_coffer_s,
         content_dir: content_dir.unwrap_or_else(|| "content".into()),
         save_file,
         world_file,
@@ -2497,6 +2509,11 @@ mod auth_cfg_tests {
         assert_eq!(parse_shard_toml(base).unwrap().dev_airdrop_s, None);
         let soon = parse_shard_toml(&format!("{base}dev_airdrop_s = 60\n")).unwrap();
         assert_eq!(soon.dev_airdrop_s, Some(60));
+        let coffer = parse_shard_toml(&format!("{base}dev_coffer_s = 90\n")).unwrap();
+        assert_eq!(
+            (coffer.dev_coffer_s, coffer.dev_airdrop_s),
+            (Some(90), None)
+        );
         for bad in ["-1", "86401", "soon"] {
             let err = parse_shard_toml(&format!("{base}dev_airdrop_s = {bad}\n")).unwrap_err();
             assert!(err.contains("dev_airdrop_s"), "{err}");

@@ -3049,18 +3049,27 @@ impl Content {
         })
     }
 
-    /// The supply drop (`[airdrop]`), in ticks, or `BeaconDef::INERT` for a
-    /// set without one. Validate bounded every number.
-    pub fn bake_airdrop(&self) -> Result<sim_core::beacon::BeaconDef, String> {
-        let Some(a) = &self.airdrop else {
-            return Ok(sim_core::beacon::BeaconDef::INERT);
-        };
+    /// The announced things (`[airdrop]`, `[coffer]`), in ticks, each inert
+    /// for a set without its table. Validate bounded every number.
+    pub fn bake_beacons(&self) -> Result<sim_core::beacon::BeaconDef, String> {
         let table = |name: &str| {
             container_index(name)
                 .map(|i| i as u8)
-                .ok_or_else(|| format!("airdrop: no container `{name}`"))
+                .ok_or_else(|| format!("mobs.toml: no container `{name}`"))
         };
         let seconds = |s: u32| s as u64 * TICK_HZ as u64;
+        let mut def = sim_core::beacon::BeaconDef::INERT;
+        if let Some(k) = &self.coffer {
+            def.coffer = sim_core::beacon::CofferDef {
+                count: seconds(k.count_minutes * 60),
+                rest: seconds(k.rest_minutes * 60),
+                container: table(&k.container)?,
+                rolls: k.rolls as u8,
+            };
+        }
+        let Some(a) = &self.airdrop else {
+            return Ok(def);
+        };
         Ok(sim_core::beacon::BeaconDef {
             first: seconds(a.first_minutes * 60),
             every: seconds(a.every_minutes * 60),
@@ -3077,7 +3086,7 @@ impl Content {
                     a.until_unlock
                 )
             })?,
-            near: None,
+            ..def
         })
     }
 

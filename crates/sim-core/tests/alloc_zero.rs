@@ -758,6 +758,13 @@ fn test_alloc_zero() {
             container: sim_core::loot::LOOT_BARREL as u8,
             ..sim_core::beacon::BeaconDef::INERT
         };
+        // And a coffer that has rested.
+        world.beacons.b[2] = sim_core::beacon::Beacon {
+            at: 1,
+            opens_at: 1,
+            bag: sim_core::beacon::SPENT,
+            ..Default::default()
+        };
         let body = world.players[0].body;
         world.beacons.b[1] = sim_core::beacon::Beacon {
             at: 1,
@@ -1216,6 +1223,7 @@ fn test_alloc_zero() {
         world.beacons.b[1].bag != 0 || !world.beacons.b[1].live(),
         "no crate opened inside the counted window"
     );
+    assert!(!world.beacons.b[2].live(), "the coffer never woke");
     assert_eq!(strays_before, 0, "a stray stood up before the Gate opened");
     assert!(
         world

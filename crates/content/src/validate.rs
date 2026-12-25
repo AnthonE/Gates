@@ -1879,6 +1879,18 @@ pub fn structural(c: &Content) -> Result<(), String> {
         }
     }
 
+    if let Some(k) = &c.coffer {
+        if !(2..=60).contains(&k.count_minutes) || !(1..=1440).contains(&k.rest_minutes) {
+            return Err("coffer: count_minutes is 2-60, rest_minutes 1-1440".into());
+        }
+        if !(1..=8).contains(&k.rolls) {
+            return Err("coffer: rolls is 1-8".into());
+        }
+        if !containers.contains(&k.container) {
+            return Err(format!("coffer: no loot table fills `{}`", k.container));
+        }
+    }
+
     // The town's sentries: a gun that can reach the zone's far corner from
     // its tower, inside the round's walk (`sentry::ROUND_SAMPLES`).
     if let Some(t) = &c.sentry {

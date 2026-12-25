@@ -740,7 +740,10 @@ fn container_grid(
         crate::render::audio::scatter_occupant(world, core.cont_handle)
             .map_or(container_title(kind), world_container_title)
     } else if supply_crate(kind, core.cont_handle, core.bags.entries()) {
-        crate::ui::beacon::CRATE_NAME
+        let mut bags = core.bags.entries().iter();
+        bags.find(|b| b.id == core.cont_handle).map_or("", |b| {
+            crate::ui::beacon::name(crate::ui::beacon::slot_of(&core.beacons, b))
+        })
     } else {
         container_title(kind)
     };

@@ -1481,6 +1481,20 @@ pub struct Airdrop {
     pub until_unlock: String,
 }
 
+/// The ziggurat's coffer (`sim_core::beacon`, `mobs.toml` `[coffer]`).
+/// Optional: without it the one on the summit never opens.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Coffer {
+    /// From forced to open.
+    pub count_minutes: u32,
+    /// From opening until it can be forced again.
+    pub rest_minutes: u32,
+    /// The loot table it pays, `rolls` times over.
+    pub container: String,
+    pub rolls: u32,
+}
+
 /// Bare tickers only (CLAUDE.md wall 8) — the enum cannot spell `$ELO`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum Coin {

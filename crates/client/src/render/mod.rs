@@ -199,6 +199,8 @@ pub mod achievement;
 /// The pig and the wolf as skinned fel models, tiered by the wipe.
 pub mod beacons;
 pub mod beasts;
+/// The black coffer on the ziggurat (`sim-core/src/beacon.rs`).
+pub mod coffer;
 /// The attack helicopter's drawing (`sim-core/src/heli.rs`): the roster's
 /// last slot, taken from `mobs` and drawn as a gunship.
 pub mod heli;
@@ -957,7 +959,7 @@ impl Plugin for GatesRenderPlugin {
                 (
                     mobs::load,
                     heli::load,
-                    beacons::load,
+                    (beacons::load, coffer::load),
                     sentry::load,
                     worn::load,
                     crows::load,
@@ -2009,6 +2011,7 @@ impl Plugin for GatesRenderPlugin {
                         mobs::stream,
                         heli::stream,
                         beacons::stream,
+                        coffer::stream,
                         beacons::crate_words.after(beacons::stream),
                         sentry::stream.after(feed::drain),
                     ),

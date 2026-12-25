@@ -207,6 +207,12 @@ async fn main() {
              shard, never a public one"
         );
     }
+    if let Some(s) = cfg.dev_coffer_s {
+        println!(
+            "⚠ dev_coffer_s = {s}: the ziggurat's coffer is forced at boot and opens in {s} s — \
+             a DEV shard, never a public one"
+        );
+    }
     if cfg.dev_works_lit {
         println!(
             "⚠ dev_works_lit: every work opens and lights on the first sweep — the arc's \

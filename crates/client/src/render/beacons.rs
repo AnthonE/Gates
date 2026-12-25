@@ -16,7 +16,7 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use client_core::core::ClientCore;
 use protocol::WireBeacon;
-use sim_core::beacon::{crate_y, lands_at, plane_at};
+use sim_core::beacon::{by_air, crate_y, lands_at, plane_at};
 use sim_core::limits::{MAX_BEACONS, TICK_HZ};
 use sim_core::movement::POS_XZ_Q;
 use std::f32::consts::TAU;
@@ -97,8 +97,8 @@ pub fn plane_near(core: &ClientCore, eye: Vec3) -> Option<Vec3> {
     let tick = core.server_tick_est();
     core.beacons
         .iter()
-        .flatten()
-        .filter_map(|b| plane_at(&b.beacon(), tick))
+        .enumerate()
+        .filter_map(|(i, b)| plane_at(i, &b.as_ref()?.beacon(), tick))
         .map(|(x, y, z)| Vec3::new(x, y, z))
         .min_by(|a, b| a.distance_squared(eye).total_cmp(&b.distance_squared(eye)))
 }
@@ -557,7 +557,8 @@ pub fn stream(
     let core = &net.session.core;
     let tick = core.server_tick_est();
     for (i, slot) in drawn.slots.iter_mut().enumerate() {
-        let b = core.beacons[i].as_ref();
+        // What no plane brings has its own file (`coffer.rs`).
+        let b = core.beacons[i].as_ref().filter(|_| by_air(i));
         // Gone, replaced, or its entities taken by a world teardown.
         let stale = slot.as_ref().is_some_and(|l| {
             b.is_none_or(|b| b.at != l.at) || commands.get_entity(l.root).is_err()
@@ -596,7 +597,7 @@ pub fn stream(
         // The plane, and its lights: two quick flashes at the wingtips every
         // second and a quarter, a steady red on the tail.
         let (dx, dz) = sim_core::yaw_dir((b.yaw as u16) << 8);
-        let plane = plane_at(&rec, tick).map(|(x, y, z)| Vec3::new(x, y, z));
+        let plane = plane_at(i, &rec, tick).map(|(x, y, z)| Vec3::new(x, y, z));
         set(
             l.plane,
             plane.map(|p| {
@@ -621,12 +622,12 @@ pub fn stream(
 
         // The crate and its canopy.
         let (x, _, z) = rec.pos();
-        let stage = words::stage(b, tick);
+        let stage = words::stage(i, b, tick);
         let feet = crate_y(&rec, tick).map(|y| Vec3::new(x, y.max(l.ground), z));
         let down = matches!(stage, Stage::Locked | Stage::Open);
         let feet = feet.map(|f| if down { f.with_y(l.ground) } else { f });
         let since_drop = ((tick - b.at as f64) / TICK_HZ as f64) as f32;
-        let since_land = ((tick - lands_at(&rec) as f64) / TICK_HZ as f64) as f32;
+        let since_land = ((tick - lands_at(i, &rec) as f64) / TICK_HZ as f64) as f32;
         // It swings under the canopy, wider as it starts, turning slowly, and
         // steadies onto the facing it lies at in the last second and a half.
         let swing = if down {
@@ -792,16 +793,18 @@ pub fn crate_words(
     let cam = cam.single().ok();
     for (w, mut node, mut text, mut vis) in &mut nodes {
         let place = core.beacons[w.0].as_ref().and_then(|b| {
-            let l = drawn.as_ref()?.slots[w.0].as_ref()?;
-            let (x, _, z) = b.beacon().pos();
-            let at = Vec3::new(x, l.ground + 1.7, z);
-            if core.dead || words::stage(b, tick) != Stage::Locked || at.distance(eye.pos) > WORDS_M
+            let (x, y, z) = b.beacon().pos();
+            let l = drawn.as_ref()?.slots[w.0].as_ref();
+            let at = Vec3::new(x, l.map_or(y, |l| l.ground) + 1.7, z);
+            if core.dead
+                || words::stage(w.0, b, tick) != Stage::Locked
+                || at.distance(eye.pos) > WORDS_M
             {
                 return None;
             }
             let (camera, xf) = cam?;
             let at = super::render_scale::on_screen(camera, xf, at)?;
-            Some((at, words::status(b, tick)))
+            Some((at, words::status(w.0, b, tick)))
         });
         match place {
             Some((px, line)) => {

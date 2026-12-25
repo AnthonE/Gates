@@ -29,7 +29,7 @@ fn def() -> BeaconDef {
         early_container: LOOT_GREEN as u8,
         early_rolls: 3,
         until_unlock: 1,
-        near: None,
+        ..BeaconDef::INERT
     }
 }
 
@@ -135,8 +135,11 @@ fn every_landing_is_ground_that_takes_a_crate() {
             );
             assert!(b.sane());
             // In the air before it lets go, in from the sea's side.
-            assert!(b.at > w.tick - 1 && b.opens_at == beacon::lands_at(&b) + w.beacon_def.lock);
-            assert!(beacon::plane_at(&b, w.tick as f64).is_some());
+            assert!(
+                b.at > w.tick - 1
+                    && b.opens_at == beacon::lands_at(BEACON_PLANE, &b) + w.beacon_def.lock
+            );
+            assert!(beacon::plane_at(BEACON_PLANE, &b, w.tick as f64).is_some());
         }
         assert!(
             landed >= 38,
@@ -156,11 +159,12 @@ fn a_different_salt_lands_elsewhere() {
 fn the_flight_is_one_line_and_the_crate_falls_off_it() {
     let b = send(&mut world(SEED, 3), 0);
     let (x, y, z) = b.pos();
-    let (px, py, pz) = beacon::plane_at(&b, b.at as f64).expect("overhead as it lets go");
+    let (px, py, pz) =
+        beacon::plane_at(BEACON_PLANE, &b, b.at as f64).expect("overhead as it lets go");
     assert!(fabs(px - x) < 0.01 && fabs(pz - z) < 0.01);
     assert_eq!(beacon::crate_y(&b, b.at as f64), Some(py));
     assert_eq!(beacon::crate_y(&b, b.at as f64 - 1.0), None);
-    let down = beacon::lands_at(&b);
+    let down = beacon::lands_at(BEACON_PLANE, &b);
     assert!(fabs(beacon::crate_y(&b, down as f64).unwrap() - y) < 0.001);
     assert!(beacon::crate_y(&b, down as f64 - 2.0).unwrap() > y);
     // It enters and leaves off the island, whichever way it flies.
@@ -168,7 +172,7 @@ fn the_flight_is_one_line_and_the_crate_falls_off_it() {
         let b = Beacon { yaw, ..b };
         let seen: Vec<_> = (0..12_000)
             .map(|i| b.at as f64 + (i - 6_000) as f64)
-            .filter_map(|t| beacon::plane_at(&b, t))
+            .filter_map(|t| beacon::plane_at(BEACON_PLANE, &b, t))
             .collect();
         let island = 0.0..ISLAND_SIZE;
         let off = |p: &(f32, f32, f32)| !island.contains(&p.0) || !island.contains(&p.2);

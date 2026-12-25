@@ -309,7 +309,7 @@ pub fn casino(code: u8) -> String {
 pub fn arc(code: u8) -> String {
     use sim_core::works::*;
     match code as u32 {
-        REFUSE_A_REACH => "step up to the work".into(),
+        REFUSE_A_REACH => "step up to it".into(),
         REFUSE_A_SEALED => "it is sealed — nothing goes in now".into(),
         // The sim says the same for fuel short of a dry tank's minimum.
         REFUSE_A_NOTHING => {
@@ -321,7 +321,8 @@ pub fn arc(code: u8) -> String {
         REFUSE_A_RESTING => "the lock is resting — somebody opened it a while ago".into(),
         REFUSE_A_SHUT => "the exchange is not lit — nothing leaves the island yet".into(),
         REFUSE_A_CAP => "nothing more can leave with you this wipe".into(),
-        REFUSE_A_COUNTING => "its quota is met — it is counting down".into(),
+        REFUSE_A_COUNTING => "it is already counting down".into(),
+        REFUSE_A_COFFER => "it is shut and cold".into(),
         _ => "it does not answer".into(),
     }
 }

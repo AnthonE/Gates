@@ -919,7 +919,7 @@ pub const EV_WORK: u8 = 55;
 pub const EV_ARC_REFUSED: u8 = 56;
 
 /// EV_ARC_DID: a = player id, b = the op (`lore::OP_TALK`, `lore::OP_READ`,
-/// `mech::OP_TURN`), c = target << 8 | arg. Own-fact: the server answers a
+/// `mech::OP_TURN`, `beacon::OP_CRACK`), c = target << 8 | arg. Own-fact: the server answers a
 /// word or a read with its text (`lore.rs`); a turn moves the dials the
 /// mechanism drip carries.
 pub const EV_ARC_DID: u8 = 57;
@@ -7826,6 +7826,16 @@ impl World {
                             &mut self.players[slot],
                             target,
                             arg,
+                            &mut self.events,
+                        ),
+                        crate::beacon::OP_CRACK => crate::beacon::crack(
+                            &self.beacon_def.coffer,
+                            &self.haven,
+                            self.tick,
+                            self.works.act(&self.works_def),
+                            self.works_def.finale().map(|(_, d)| d),
+                            &self.players[slot],
+                            &mut self.beacons.b[crate::beacon::BEACON_COFFER],
                             &mut self.events,
                         ),
                         _ => crate::works::act(

@@ -5311,9 +5311,10 @@ pub struct WireBeacon {
 }
 
 impl WireBeacon {
-    /// The sim's record narrowed, or `None` for an empty slot.
+    /// The sim's record narrowed, or `None` for an empty slot or a coffer at
+    /// rest.
     pub fn of(b: &sim_core::beacon::Beacon) -> Option<Self> {
-        b.live().then_some(Self {
+        b.told().then_some(Self {
             at: b.at as u32,
             opens_at: b.opens_at as u32,
             qx: b.qx,
