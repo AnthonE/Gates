@@ -602,7 +602,8 @@ pub fn resolve(
     if aimed.0.is_none() {
         let mark = core.beacons[sim_core::beacon::BEACON_COFFER].as_ref();
         let tick = core.server_tick_est();
-        let coffer = interact::resolve_coffer([x, y, z], core.haven(), mark, core.coffer_cold, tick);
+        let coffer =
+            interact::resolve_coffer([x, y, z], core.haven(), mark, core.coffer_cold, tick);
         if coffer.verb != interact::Verb::None {
             aimed.0 = coffer;
         }
