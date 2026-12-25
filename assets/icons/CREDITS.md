@@ -216,6 +216,7 @@ more (`ci/bake_icons.py` fetches from GitHub).
 | `map_drop.png` | `ci/icons/map_drop.svg` (ours) |
 | `map_plane.png` | `ci/icons/map_plane.svg` (ours) |
 | `map_player.png` | `ci/icons/map_player.svg` (ours) |
+| `map_shop.png` | `ci/icons/map_shop.svg` (ours) |
 | `red_keycard.png` | `ci/icons/keycards.py` (ours) |
 | `shape_doorway.png` | `ci/icons/shape_doorway.svg` (ours) |
 | `shape_floor.png` | `ci/icons/shape_floor.svg` (ours) |

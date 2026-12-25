@@ -482,6 +482,7 @@ OURS_UI = {
     # A supply drop on the map and the compass (`render::map`).
     "map_drop": "map_drop",
     "map_plane": "map_plane",
+    "map_shop": "map_shop",
 }
 OURS_SRC = ROOT / "ci/icons"
 

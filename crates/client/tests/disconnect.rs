@@ -266,3 +266,69 @@ fn a_kick_says_the_shards_reason_even_before_the_world_was_built() {
         "re-entered every frame"
     );
 }
+
+/// The shard's last two words that mean it is coming back: the screen says
+/// which, and its first row dials the same address again. A bare loss offers
+/// no such row.
+#[test]
+fn a_wipe_and_a_restart_say_so_and_the_first_row_goes_back_in() {
+    use disconnected::{End, Verb};
+    let ended = End::Wipe {
+        wipe: 17,
+        rank: 2,
+        of: 59,
+        score: 1_240,
+    };
+    for (code, end, title) in [
+        (protocol::REFUSE_WIPE, ended, "THE ISLAND IS GONE"),
+        (
+            protocol::REFUSE_RESTART,
+            End::Restart,
+            "THE ISLAND WILL BE BACK",
+        ),
+    ] {
+        let mut bytes = [0u8; 8];
+        let n = protocol::encode_refuse(&protocol::Refuse { code }, &mut bytes).unwrap();
+        let entries = vec![Entry {
+            t_ms: 0.0,
+            lane: Lane::Event,
+            bytes: bytes[..n].to_vec(),
+        }];
+        let (mut app, mut replay) = boot(Screen::InWorld, entries, true);
+        // The island's board, as `SUB_STANDING` leaves it.
+        let mut net = app.world_mut().non_send_resource_mut::<Net>();
+        net.session.core.standings[0] = protocol::StandingBoard {
+            wipe: 17,
+            ranked: 59,
+            my_rank: 2,
+            my_score: 1_240,
+            ..protocol::StandingBoard::EMPTY
+        };
+        assert_eq!(replay.feed(), 1);
+        hang_up(&mut app, replay, Screen::InWorld);
+        assert_eq!(app.world().resource::<disconnected::Reason>().end, end);
+        let world = app.world_mut();
+        let said: Vec<String> = world
+            .query::<&Text>()
+            .iter(world)
+            .map(|t| t.0.clone())
+            .collect();
+        assert!(said.iter().any(|t| t == title), "{said:?}");
+        assert_eq!(
+            said.iter().any(|t| Some(t) == ended.stood().as_ref()),
+            end == ended,
+            "{said:?}"
+        );
+        let rows: Vec<Verb> = world.query::<&Verb>().iter(world).copied().collect();
+        assert_eq!(rows, [Verb::Rejoin, Verb::Back, Verb::Quit]);
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Digit1);
+        app.update();
+        app.update();
+        assert_eq!(screen(&app), Screen::Connecting);
+        let connecting = app.world().non_send_resource::<Connecting>();
+        assert_eq!(connecting.addr, ADDR);
+    }
+}

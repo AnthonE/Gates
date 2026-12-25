@@ -62,7 +62,7 @@ use sim_core::input::InputFrame;
 use sim_core::limits::DATAGRAM_BUDGET_BYTES;
 use sim_core::rng::Pcg32;
 
-const GOLDEN: [&[u8]; 207] = [
+const GOLDEN: [&[u8]; 208] = [
     include_bytes!("golden/input_acks_only.bin"),
     include_bytes!("golden/input_full.bin"),
     include_bytes!("golden/snapshot_keyframe.bin"),
@@ -270,6 +270,7 @@ const GOLDEN: [&[u8]; 207] = [
     include_bytes!("golden/event_bag_given.bin"),
     include_bytes!("golden/event_beacon.bin"),
     include_bytes!("golden/event_beacon_gone.bin"),
+    include_bytes!("golden/event_claim.bin"),
 ];
 
 fn encode_case(case: &SnapshotCase) -> ([u8; DATAGRAM_BUDGET_BYTES], usize) {
@@ -611,8 +612,10 @@ fn test_protocol_golden() {
     // An announced thing, and its slot told empty (v159).
     g!(seen, golden_event, 205);
     g!(seen, golden_event, 206);
+    // Whose ground you stand on (v159).
+    g!(seen, golden_event, 207);
     assert_eq!(GOLDEN.len(), FIXTURES.len());
-    assert_eq!(GOLDEN.len(), 207, "a new fixture must be dispatched above");
+    assert_eq!(GOLDEN.len(), 208, "a new fixture must be dispatched above");
     // **The count above cannot see the failure it claims to.** Its comment
     // said a fixture added to `FIXTURES` and forgotten here "would be a
     // golden nobody checks" and that the count makes that impossible to
@@ -2987,6 +2990,15 @@ fn golden_event(fixture: &[u8], name: &str) {
                 "{name}"
             );
             protocol::encode_event_beacon(index, None, &mut buf).unwrap()
+        }
+        "event_claim.bin" => {
+            let (yours, blocked) = protocol::goldens::event_claim();
+            assert_eq!(
+                decode_event(fixture).unwrap(),
+                EventMsg::Claim { yours, blocked },
+                "{name}"
+            );
+            protocol::encode_event_claim(yours, blocked, &mut buf).unwrap()
         }
         other => panic!("unknown event fixture {other}"),
     };

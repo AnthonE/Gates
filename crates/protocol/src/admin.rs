@@ -182,6 +182,9 @@ pub enum AdminCmd {
     /// `/arena` (v153): go to this game's arena server, from inside the
     /// town's safe zone, on a handoff. Anyone may.
     Arena,
+    /// `/kill` (or `/suicide`, `/respawn`): give up this body and pick where
+    /// to wake. Anyone may.
+    Kill,
     /// `/leave` (v153): on the arena, go back to the server you came from.
     /// Anyone may.
     Leave,
@@ -295,6 +298,7 @@ pub fn parse(text: &ChatText) -> Option<AdminCmd> {
         "suspects" | "sus" => (parts.next().is_none()).then_some(AdminCmd::Suspects),
         "top" | "standings" | "lb" | "leaderboard" => Some(AdminCmd::Top),
         "arena" | "ranked" => (parts.next().is_none()).then_some(AdminCmd::Arena),
+        "kill" | "suicide" | "respawn" => (parts.next().is_none()).then_some(AdminCmd::Kill),
         "leave" | "back" => (parts.next().is_none()).then_some(AdminCmd::Leave),
         "ach" | "achievements" => Some(AdminCmd::Achievements),
         "wipe" => match parts.next() {
@@ -402,6 +406,15 @@ mod tests {
         for bad in ["/restart", "/restart 61", "/restart soon", "/restart 2 now"] {
             assert_eq!(parse(&text(bad)), None, "{bad}");
         }
+    }
+
+    /// It takes nobody's name: `/kill 259` is a typo, not a death.
+    #[test]
+    fn kill_is_only_ever_yourself() {
+        for ok in ["/kill", "/suicide", "/respawn"] {
+            assert_eq!(parse(&text(ok)), Some(AdminCmd::Kill), "{ok}");
+        }
+        assert_eq!(parse(&text("/kill 259")), None);
     }
 
     #[test]

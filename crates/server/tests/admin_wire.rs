@@ -450,3 +450,51 @@ fn anyone_can_file_a_bug() {
         "the sim side counts refusals in the log, not here"
     );
 }
+
+/// `/kill` is anyone's, once a minute: the body dies by its own hand, a
+/// second press inside the minute is told the wait, and a corpse has
+/// nothing to give up. Nobody else hears any of it.
+#[test]
+fn anyone_may_give_up_their_body_once_a_minute() {
+    let stats = ShardStats::default();
+    let mut core = Box::new(ShardCore::new(SEED));
+    setup(&mut core);
+    let (mut tx, _rx) = rtrb::RingBuffer::<AdminAct>::new(8);
+    pump(&mut core, &stats, &mut tx);
+    pump(&mut core, &stats, &mut tx);
+    let w1 = world_slot(&core, id_of(1));
+    let mut press = |core: &mut ShardCore| -> Vec<String> {
+        say(core, 1, "/kill");
+        let (chats, _) = pump(core, &stats, &mut tx);
+        pump(core, &stats, &mut tx);
+        chats
+            .iter()
+            .map(|(to, text, _)| {
+                assert_eq!(*to, 1, "said to somebody else");
+                String::from_utf8_lossy(text.as_bytes()).into_owned()
+            })
+            .collect()
+    };
+
+    assert_eq!(press(&mut core), Vec::<String>::new());
+    let p = core.world.players[w1];
+    assert!(p.dead);
+    assert_eq!(
+        (p.death_by, p.death_cause),
+        (id_of(1), sim_core::world::DEATH_BY_HAND)
+    );
+    let said = press(&mut core);
+    assert!(
+        said.len() == 1 && said[0].contains("already down"),
+        "{said:?}"
+    );
+
+    // Up again inside the minute, then past it.
+    core.world.players[w1].dead = false;
+    let said = press(&mut core);
+    assert!(said.len() == 1 && said[0].contains(" s"), "{said:?}");
+    assert!(!core.world.players[w1].dead, "the wait did not hold");
+    core.world.tick += 60 * sim_core::limits::TICK_HZ as u64;
+    assert_eq!(press(&mut core), Vec::<String>::new());
+    assert!(core.world.players[w1].dead);
+}
