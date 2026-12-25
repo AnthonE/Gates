@@ -4500,7 +4500,12 @@ impl Builder {
                 (
                     Act::Deploy {
                         row,
-                        at,
+                        // The shard files it under a slot of its own: which,
+                        // is what the answer is known by.
+                        at: match s.op {
+                            Op::Shelf => addr(&plan, &s),
+                            _ => at,
+                        },
                         pose: match s.op {
                             Op::Kit(name) | Op::Swap(_, name) => kit_pose(name),
                             _ => SHELF_POSE,

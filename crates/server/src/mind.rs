@@ -6037,6 +6037,44 @@ mod tests {
         assert_eq!(ask(&mut s, None).goal, Goal::Explore);
     }
 
+    /// The base short of what a stall sells, and no junk: a load of wood
+    /// goes to SALVAGE for it. With the junk, the stall; hungry, food before
+    /// either; fed and nothing sold there wanted, neither.
+    #[test]
+    fn wood_and_stone_are_sold_for_what_the_base_is_short_of() {
+        let named = |n: &[u8]| Name::new(n).unwrap();
+        let (sell, buy) = (Goal::Sell(named(b"Wood")), Goal::Buy(named(b"Gears")));
+        let mut s = Summary::EMPTY;
+        (s.food_max, s.water_max, s.food, s.water) = (100, 100, 100, 100);
+        (s.hp, s.hp_max, s.free_slots) = (100, 100, 20);
+        s.gate = Some(Place::at(200.0, 0));
+        s.needs[0] = (named(b"Gears"), 3);
+        s.needs_len = 1;
+        s.offer(Goal::GatherWood);
+        s.trees.add(20.0, 0);
+        assert_eq!(raise_junk(&s).map(|p| p.0), Some(Goal::GatherWood));
+        s.items[0] = (named(b"Wood"), SELL_LOAD);
+        s.items_len = 1;
+        s.offer(sell);
+        assert_eq!(raise_junk(&s).map(|p| p.0), Some(sell));
+        s.offer(buy);
+        assert_eq!(errand(&s).map(|p| p.0), Some(buy));
+        s.water = ERRAND_METER_PCT as u16 - 1;
+        assert_ne!(errand(&s).map(|p| p.0), Some(buy), "thirsty");
+        assert_ne!(raise_junk(&s).map(|p| p.0), Some(sell));
+        s.water = 100;
+        s.needs[0].0 = named(b"Stone");
+        assert_eq!(raise_junk(&s), None);
+
+        // Under a quarter of a meter, food comes before all of it.
+        let mut scripted = Scripted::default();
+        s.needs[0].0 = named(b"Gears");
+        s.offer(Goal::Forage);
+        s.bushes.add(10.0, 0);
+        s.food = HUNGRY_PCT as u16 - 1;
+        assert_eq!(scripted.pick(&s).0, Goal::Forage);
+    }
+
     /// A society (`agent::society`): its founder waits at THE GATE for
     /// the crew and invites each crewmate who walks up; a crewmate goes
     /// there until it is on its founder's team. Living in the base, a

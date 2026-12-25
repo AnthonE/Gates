@@ -908,6 +908,27 @@ mod tests {
         assert_eq!(b.chest(2, 0), Some(at));
         b.set_chest(2, 0, None);
         assert_eq!(b.chest(2, 0), None);
+        // What the base is short of, and what each box holds.
+        assert_eq!(b.asks(1), None, "its founder has not said");
+        let mut asks = Asks {
+            step: crate::agent::build::Milestone::Bench,
+            ..Asks::default()
+        };
+        (asks.needs[0], asks.raw[1]) = ((7, 100), (9, 300));
+        b.set_asks(1, &asks);
+        assert_eq!(b.asks(1), Some(asks));
+        assert!(asks.wants(9) && !asks.wants(0));
+        let wood = ItemStack {
+            item: 3,
+            count: 1000,
+            ..ItemStack::EMPTY
+        };
+        let said = b.set_stock(1, 1, &[ItemStack::EMPTY, wood]);
+        assert_eq!((b.stock_said(1, 0), b.stock_said(1, 1)), (0, said));
+        let mut slots = [ItemStack::EMPTY; BOX_SLOTS];
+        assert_eq!(b.stock(1, 1, &mut slots), 2);
+        assert_eq!((slots[1].item, slots[1].count), (3, 1000));
+        assert_eq!(b.stock(1, 0, &mut slots), 0);
         let kin = Kin::member(protocol::Name::EMPTY, None, 1, 3);
         assert!(kin.is_set(), "a guest crewmate is known by its post");
         assert_eq!(b.member(kin.post), 0);

@@ -12860,6 +12860,47 @@ mod tests {
         assert!(offered(&bot, &view));
     }
 
+    /// A goal that keeps failing for the same reason sits out longer each
+    /// time, however long each try took: a founder set out for the research
+    /// table 411 times in two days. One that comes off ends the run, and a
+    /// look for something to eat is never held.
+    #[test]
+    fn a_goal_that_keeps_failing_sits_out_longer_each_time() {
+        let (mut bot, mut view, _) = fixture();
+        let fail = |bot: &mut Survivor, g: Goal, why: Why, at: u32| {
+            goal(bot, g, at - 60 * TICK_HZ);
+            bot.end_goal(at, Outcome::Failed(why));
+        };
+        let mut offered = |bot: &Survivor, at: u32| {
+            view.newest_applied = Some(at);
+            bot.summary(&view, 1).unwrap().offers(Goal::Explore)
+        };
+        let mut at = 100_000;
+        for _ in 1..STRIKES {
+            fail(&mut bot, Goal::Explore, Why::NoPath, at);
+            assert!(offered(&bot, at));
+        }
+        let mut hold = STRIKE_HOLD_TICKS;
+        for _ in 0..3 {
+            fail(&mut bot, Goal::Explore, Why::NoPath, at);
+            assert!(!offered(&bot, at + hold - 1), "{hold}");
+            assert!(offered(&bot, at + hold), "{hold}");
+            at += hold;
+            hold *= 2;
+        }
+        // Another reason is another run, and so is one that came off.
+        fail(&mut bot, Goal::Explore, Why::Stuck, at);
+        assert!(offered(&bot, at));
+        goal(&mut bot, Goal::Explore, at);
+        bot.end_goal(at + 60 * TICK_HZ, Outcome::Done);
+        assert!(bot.strikes.iter().flatten().next().is_none());
+        for _ in 0..2 * STRIKES {
+            fail(&mut bot, Goal::Forage, Why::NotFound, at);
+            fail(&mut bot, Goal::Drink, Why::NotFound, at);
+        }
+        assert!(bot.strikes.iter().flatten().next().is_none());
+    }
+
     #[test]
     fn a_craftable_tool_is_never_crowded_off_the_bounded_list() {
         let (mut bot, view, _) = fixture();
