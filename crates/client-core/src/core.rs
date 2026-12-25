@@ -3752,8 +3752,9 @@ impl ClientCore {
                 // predicted body is the death position, and the server
                 // stands the bag at the body it killed, so the first drop
                 // since this death that lands beside it is this body's.
-                // The corpse (`BAG_KIND_BODY`) drops beside it and is not it.
-                if self.own_bag_pending && self.dead && kind != protocol::BAG_KIND_BODY {
+                // The corpse, or an animal's carcass, drops beside it and is
+                // not it: a body that died with nothing leaves no pack.
+                if self.own_bag_pending && self.dead && kind == protocol::BAG_KIND_PACK {
                     let dx = (qx - self.predict.body.qx) as f32 * POS_XZ_Q;
                     let dz = (qz - self.predict.body.qz) as f32 * POS_XZ_Q;
                     if dx * dx + dz * dz <= OWN_BAG_NEAR_M * OWN_BAG_NEAR_M {
@@ -7356,6 +7357,20 @@ mod tests {
         let len = protocol::encode_event_bag_dropped(&theirs, &mut buf).unwrap();
         c.on_stream(&buf[..len]).unwrap();
         assert_eq!(c.own_bag, 0, "eight metres away is somebody else");
+
+        // A carcass and a corpse at the body: neither is its pack.
+        for kind in [1 + sim_core::mob::MOB_WOLF, protocol::BAG_KIND_BODY] {
+            let carcass = protocol::WireBag {
+                id: 30 + u32::from(kind),
+                qx: 0,
+                qy: 0,
+                qz: 0,
+                kind,
+            };
+            let len = protocol::encode_event_bag_dropped(&carcass, &mut buf).unwrap();
+            c.on_stream(&buf[..len]).unwrap();
+            assert_eq!(c.own_bag, 0, "kind {kind} is not a backpack");
+        }
 
         let mine = protocol::WireBag {
             id: 22,
