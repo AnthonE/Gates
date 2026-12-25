@@ -1454,7 +1454,10 @@ pub use voice::{
 /// door (`lab::LAB_DOOR_BIT`) after the three card doors, and the strays'
 /// block grows by the lab's dwellers (`mob::LAB_SLOT0`), moving the
 /// carriers' slots down by as many.
-pub const PROTO_VER: u16 = 158;
+///
+/// v159 — the batch for the 31 December wipe. Every wire change in it rides
+/// this one number.
+pub const PROTO_VER: u16 = 159;
 
 /// Low bits of a player id that name its connection slot (v155). The rest,
 /// below `limits::MOB_ID_TAG`, are the slot's claim generation.
