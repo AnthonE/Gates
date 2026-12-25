@@ -3857,6 +3857,18 @@ fn raise_junk(s: &Summary) -> Option<(Goal, &'static str)> {
         .map(|(_, goal, _)| (goal, "scripted: a load to sell for the junk the base needs"))
 }
 
+/// What a stall has to eat, which it can pay for and carries none of.
+fn stall_food(s: &Summary) -> Option<Goal> {
+    let named = crate::explorer::STALL_FOOD.map(|n| (n, Name::new(n.as_bytes())));
+    if named.iter().any(|(n, _)| s.count_of(n) > 0) {
+        return None;
+    }
+    named
+        .into_iter()
+        .filter_map(|(_, n)| n.map(Goal::Buy))
+        .find(|g| s.offers(*g))
+}
+
 /// Hungry, wherever it is: a crewmate's share of the boxes, the rations
 /// stall while it has the junk, else what a starving body does ([`forage`]).
 fn find_food(s: &Summary) -> Option<(Goal, &'static str)> {
@@ -3866,13 +3878,20 @@ fn find_food(s: &Summary) -> Option<(Goal, &'static str)> {
     let near = s
         .gate
         .is_some_and(|g| matches!(g.distance, Distance::Here | Distance::Near | Distance::Mid));
-    if near {
-        for name in crate::explorer::STALL_FOOD {
-            if let Some(buy) = Name::new(name.as_bytes())
-                .map(Goal::Buy)
-                .filter(|g| s.offers(*g))
-            {
-                return Some((buy, "scripted: hungry, something to eat at the gate"));
+    // The bushes round a village of seven are bare by noon: a look that
+    // found none is followed by a walk to the stall, with a load to sell on
+    // the way if it has no junk.
+    let bare = s
+        .last
+        .is_some_and(|r| r.goal == Goal::Forage && r.outcome == Outcome::Failed(Why::NotFound));
+    if (near || bare) && s.animals.count == 0 {
+        if let Some(buy) = stall_food(s) {
+            return Some((buy, "scripted: hungry, something to eat at the gate"));
+        }
+        for name in ["Wood", "Stone"] {
+            let sell = Name::new(name.as_bytes()).map(Goal::Sell);
+            if let Some(goal) = sell.filter(|g| s.count_of(name) >= SELL_LEAST && s.offers(*g)) {
+                return Some((goal, "scripted: hungry, a load to sell for a meal"));
             }
         }
     }
@@ -4669,6 +4688,13 @@ impl Scripted {
                 return pick;
             }
         }
+        // At THE GATE with nothing to eat on it: a few cobs for the road.
+        let at_gate = s
+            .gate
+            .is_some_and(|g| matches!(g.distance, Distance::Here | Distance::Near));
+        if let Some(buy) = stall_food(s).filter(|_| at_gate && s.threats_len == 0) {
+            return (buy, "scripted: something to eat for the road");
+        }
         // What it died holding is worth a walk while nobody is about: the
         // offer says it is near and no one dangerous is in view.
         if s.offers(Goal::Recover) {
@@ -4856,8 +4882,7 @@ impl Scripted {
         if s.free_slots <= k.stash_free_slots {
             for name in ["Wood", "Stone"] {
                 let sell = Name::new(name.as_bytes()).map(Goal::Sell);
-                if let Some(goal) =
-                    sell.filter(|g| s.count_of(name) >= 2 * SELL_LEAST && s.offers(*g))
+                if let Some(goal) = sell.filter(|g| s.count_of(name) >= SELL_LEAST && s.offers(*g))
                 {
                     return (goal, "scripted: a full pack, selling the surplus");
                 }

@@ -273,7 +273,7 @@ pub const WATER_FAR_M: [f32; 8] = [48.0, 72.0, 104.0, 144.0, 200.0, 280.0, 380.0
 /// A walk to water that far off is given up after this long.
 pub const DRINK_WALK_SECS: u32 = 240;
 /// What THE GATE's rations stall feeds a hungry body with.
-pub const STALL_FOOD: [&str; 2] = ["Berries", "Corn"];
+pub const STALL_FOOD: [&str; 2] = ["Corn", "Berries"];
 /// Water under this much of the meter is looked for that far.
 pub const THIRSTY_PCT: u32 = 45;
 /// A body with a home looks round within this of it, metres: past it the way
@@ -11239,12 +11239,11 @@ pub fn observe(
         let mut asked = [(0u16, 0u32); MAX_WORK_INPUTS];
         let m = crown::awake(core).map_or(0, |(_, w, _)| gate::work_needs(w, &mut asked));
         let wants = asked[..m].iter().chain(wants).map(|&(item, _)| item);
-        // Something to eat first, for a body that is hungry.
-        let hungry = pct(core.food, core.max_food.max(1)) < THIRSTY_PCT
-            && food_slot(core, &memory.food, false).is_none();
+        // Something to eat first, for a body with nothing on it.
+        let bare = food_slot(core, &memory.food, false).is_none();
         let meal = STALL_FOOD
             .iter()
-            .filter(|_| hungry)
+            .filter(|_| bare)
             .filter_map(|n| crate::agent::build::item_named(core, n));
         let n = gate::trades(core, meal.chain(wants), &mut rows);
         for &(item, sell) in &rows[..n] {
