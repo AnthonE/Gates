@@ -562,5 +562,7 @@ fn the_drawn_height_is_the_drawn_triangles() {
         moved = moved.max((vertex(i, j) - sim_core::terrain::SEA_LEVEL).abs());
     }
     assert!(moved > 0.05, "a flat sea proves nothing: {moved}");
-    assert!(sea.drawn_at(centre.x + 1.0e5, centre.y).is_none());
+    assert!(sea
+        .drawn_at(centre.x + 2.0 * water::SEA_RIM_M, centre.y)
+        .is_none());
 }
