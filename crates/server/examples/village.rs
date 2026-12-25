@@ -298,9 +298,10 @@ fn main() -> Result<(), String> {
                 let mut rows = [(0u16, 0u32); 32];
                 let n = b.ledger().totals(&mut rows);
                 println!(
-                    "crew {} at {}: short of [{}], box [{}], {} pieces {} deploys on the island",
+                    "crew {} at {}: next {:?}, short of [{}], box [{}], {} pieces {} deploys on the island",
                     i / per,
                     b.builder().survey().milestone.word(),
+                    b.builder().in_hand(),
                     list(b.builder().survey().needs()),
                     list(&rows[..n]),
                     w.pieces.entries().len(),
@@ -308,6 +309,15 @@ fn main() -> Result<(), String> {
                 );
                 powder = powder.max(b.gathered_of("Gunpowder"));
             }
+            let mut kinds: BTreeMap<String, u32> = BTreeMap::new();
+            if let Some(core) = island.seats[0].bot.core() {
+                for d in w.deploys.entries() {
+                    let item = core.deploy_defs.defs[usize::from(d.row)].item;
+                    let name = String::from_utf8_lossy(core.catalog.name(usize::from(item)));
+                    *kinds.entry(name.into_owned()).or_default() += 1;
+                }
+            }
+            println!("deploys: {kinds:?}");
             for i in 0..bots {
                 let seat = &island.seats[i];
                 let b = &seat.bot;

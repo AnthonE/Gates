@@ -959,6 +959,12 @@ impl Route {
         self.mark = Some((tick, body.qx, body.qz));
         let moved = ((body.qx - qx) as f32 * POS_XZ_Q).hypot((body.qz - qz) as f32 * POS_XZ_Q);
         if moved >= STALL_M {
+            if self.unstick == Unstick::Strafe {
+                // The path was from where it stood: the rest of it, from a
+                // side-step away, leads into what it stepped round.
+                self.path.clear();
+                self.last = None;
+            }
             self.unstick = Unstick::Walking;
             return false;
         }
@@ -1281,6 +1287,49 @@ mod tests {
             route.stats
         );
         assert!(route.stats.far_found >= 1, "{:?}", route.stats);
+    }
+
+    /// A founder with a load of wood stood at the post of THE GATE's gap
+    /// for seven minutes: a side-step got it off the post, and the rest of
+    /// the path led it back on.
+    #[test]
+    fn a_body_caught_on_a_gate_post_gets_round_it() {
+        use sim_core::input::{InputFrame, BTN_SPRINT};
+        let seed = 20260731;
+        let haven = terrain::haven(seed);
+        let goal = [1843.4, 2070.05];
+        for strafe_left in [false, true] {
+            let mut core = ClientCore::new(seed, 1, 0);
+            let mut body = sim_core::movement::Body::at(seed, &haven, 1842.69, 2082.81);
+            let mut route = Route::new();
+            route.strafe_left = strafe_left;
+            let there = (0..20 * TICK_HZ).any(|tick| {
+                route.begin_tick();
+                let me = EntityState {
+                    id: 1,
+                    qx: body.qx,
+                    qy: body.qy,
+                    qz: body.qz,
+                    grounded: body.grounded,
+                    ..EntityState::default()
+                };
+                let (x, _, z) = feet(&me);
+                let mut frame = InputFrame::default();
+                if let Step::Walk { yaw, jump, sprint } =
+                    route.to(&mut core, &me, goal, 1.8, false, tick)
+                {
+                    frame.yaw = yaw;
+                    frame.move_z = 127;
+                    frame.buttons =
+                        if jump { BTN_JUMP } else { 0 } | if sprint { BTN_SPRINT } else { 0 };
+                }
+                core.with_ground(|g| {
+                    sim_core::movement::step(g.seed, g.haven, g.cols, g.occ, &mut body, &frame)
+                });
+                (x - goal[0]).hypot(z - goal[1]) <= 2.0
+            });
+            assert!(there, "still at ({}, {})", body.qx, body.qz);
+        }
     }
 
     #[test]

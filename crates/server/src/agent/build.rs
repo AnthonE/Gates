@@ -78,8 +78,7 @@ pub enum Milestone {
     /// Wooden doors on both doorways, a key lock on each when it lives
     /// alone, a sleeping bag and a box inside.
     Doors,
-    /// The stairs, the floor over the cupboard, its walls and the roof, in
-    /// twig: a roof before the long stone grind, as a player puts one on.
+    /// The floor over the cupboard, its walls and the roof, in twig: a roof before the long stone grind, as a player puts one on.
     Upstairs,
     /// The ground floor graded to stone.
     Stone,
@@ -575,8 +574,8 @@ struct Spec {
     dz: i8,
     level: u8,
     loc: u8,
-    /// `None`: not this body's to build (the feed, the blueprint's upstairs
-    /// box, which the box inside replaces).
+    /// `None`: not this body's to build (the feed, the flight and the box
+    /// upstairs, which the box inside replaces).
     stage: Option<Milestone>,
     /// Done when the pack has the spare for it; holds no milestone back.
     optional: bool,
@@ -675,13 +674,18 @@ fn spec(i: usize) -> Spec {
         optional: false,
     };
     match STARTER[i] {
+        // The box stands where the flight would, and the shard lays no
+        // flight through a box: three tries every two hours for ever, and
+        // all the work after it waiting. Upstairs is a roof here.
+        BaseOp::Place(Part::Stairs, dx, dz, level, loc)
+        | BaseOp::Upgrade(dx, dz, level, loc @ LOC_RISER_ZLO, _) => none(dx, dz, level, loc),
         BaseOp::Place(part, dx, dz, level, loc) => Spec {
             op: Op::Piece(part),
             dx,
             dz,
             level,
             loc,
-            stage: Some(if level == 0 && part != Part::Stairs {
+            stage: Some(if level == 0 {
                 Milestone::Shell
             } else {
                 Milestone::Upstairs
@@ -718,13 +722,11 @@ fn spec(i: usize) -> Spec {
             dz,
             level,
             loc,
-            stage: Some(
-                if material == MAT_STONE && level == 0 && loc != LOC_RISER_ZLO {
-                    Milestone::Stone
-                } else {
-                    Milestone::Wood
-                },
-            ),
+            stage: Some(if material == MAT_STONE && level == 0 {
+                Milestone::Stone
+            } else {
+                Milestone::Wood
+            }),
             optional: false,
         },
         BaseOp::Code(dx, dz, level, loc) => Spec {
@@ -2904,6 +2906,16 @@ impl Builder {
             .unwrap_or(Milestone::Done)
     }
 
+    /// The first op the milestone in hand still wants, for a report.
+    pub fn in_hand(&self) -> Option<impl std::fmt::Debug> {
+        let m = self.survey.milestone;
+        (0..OPS)
+            .filter(|&i| self.closed() & bit(i) == 0)
+            .map(spec)
+            .find(|s| s.stage == Some(m) && !s.optional)
+            .map(|s| (s.op, s.dx, s.dz, s.level, s.loc))
+    }
+
     /// What stands on the plot is what is done: a piece at its address,
     /// its own deployable at its, a grade the piece has reached, a lock on
     /// its door and the door locked, the better deployable in a swap's
@@ -4606,12 +4618,17 @@ mod tests {
         for i in 0..OPS {
             let s = spec(i);
             let Some(m) = s.stage else {
-                // Only the rent and the box the one inside replaces are
-                // passed over.
+                // Only the rent, and the box and the flight the box inside
+                // replaces, are passed over.
                 assert!(
                     matches!(
                         STARTER.get(i),
-                        Some(BaseOp::Feed(..) | BaseOp::Deploy(Kit::Box, ..))
+                        Some(
+                            BaseOp::Feed(..)
+                                | BaseOp::Deploy(Kit::Box, ..)
+                                | BaseOp::Place(Part::Stairs, ..)
+                                | BaseOp::Upgrade(_, _, _, LOC_RISER_ZLO, _)
+                        )
                     ),
                     "op {i} {:?} is never built",
                     STARTER.get(i)
