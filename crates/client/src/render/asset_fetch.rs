@@ -17,8 +17,9 @@
 //! is up a [`later`] file waits for it to end.
 //!
 //! [`retry_after_ms`] and [`later`] are the whole policy, pure and on every
-//! target, so `tests/web.rs` gates them natively. The reader itself is wasm-only and
-//! `client-web` registers it as the default source before `AssetPlugin`.
+//! target, so `tests/web.rs` gates them natively. The reader itself is
+//! wasm-only and `client-web` registers it as the default source before
+//! `AssetPlugin`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -61,7 +62,7 @@ const FIRST_HELD: [&str; 7] = [
 ];
 
 /// May this file arrive after the world is on screen? Every other tool,
-/// weapon, garment and skin, and the carcasses: about a quarter of the
+/// weapon, garment and skin, and the carcasses: about a third of the
 /// models' bytes. **Nothing the loading screen waits for may be here**, and
 /// no icon: the desktop's splash waits for those.
 pub fn later(path: &str) -> bool {

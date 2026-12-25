@@ -5,10 +5,11 @@
 //! counts frames or interpolates a bar toward 100% — the three ring builders
 //! each report how many of their cells are resident (`Ring`, `PropRing`,
 //! `ClutterRing`), THE GATE's model is the one download it waits for, the bar
-//! is the mean of the four, and the screen ends the instant all say full. That is the same observable-state settle the capture
-//! harness uses and for the same reason: a bar driven by a clock is a bar that
-//! lies on a slow box, and this repo's rule is that a gate — or a player —
-//! waits on state, never on milliseconds.
+//! is the mean of the four, and the screen ends the instant all say full.
+//! That is the same observable-state settle the capture harness uses and for
+//! the same reason: a bar driven by a clock is a bar that lies on a slow box,
+//! and this repo's rule is that a gate — or a player — waits on state, never
+//! on milliseconds.
 //!
 //! **Where it sits in the flow.** `Connecting` ends the moment the welcome
 //! lands, which is when the seed exists and therefore when `WorldId` can be

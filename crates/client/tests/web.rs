@@ -283,7 +283,7 @@ fn what_the_first_frame_shows_is_never_fetched_late() {
             if later(&rel) {
                 late += 1;
                 assert!(
-                    rel.starts_with("models/held/") || rel.starts_with("models/mob/fel/"),
+                    rel.starts_with("models/held/") || rel.ends_with("_carcass.glb"),
                     "{rel} is held back"
                 );
             }
