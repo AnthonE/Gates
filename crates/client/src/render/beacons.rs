@@ -66,11 +66,12 @@ const SHUT: Color = Color::srgb(1.0, 0.08, 0.05);
 const OPEN: Color = Color::srgb(0.15, 1.0, 0.3);
 
 /// The smoke column: puffs a second while it lies shut and once it is open,
-/// how long one lasts, and how fast it climbs, so it stands some 60 m.
-const PUFFS_SHUT: f32 = 3.2;
-const PUFFS_OPEN: f32 = 1.2;
-const PUFF_S: f32 = 15.0;
-const PUFF_RISE: f32 = 4.2;
+/// how long one lasts, and how fast it climbs, so it stands some 85 m,
+/// over any treetop.
+const PUFFS_SHUT: f32 = 4.4;
+const PUFFS_OPEN: f32 = 1.6;
+const PUFF_S: f32 = 17.0;
+const PUFF_RISE: f32 = 5.0;
 /// Past this the column is a hair on the haze and is not thrown.
 const SMOKE_FAR_M: f32 = 2_200.0;
 
@@ -741,7 +742,8 @@ pub fn stream(
 fn puff(fx: &mut Fx, n: u32, at: Vec3, weather: &super::weather::WeatherNow) {
     let side = |k| roll(n, k) * 2.0 - 1.0;
     let lean = weather.wind_dir * (0.6 + 2.6 * weather.wind);
-    let grey = 0.42 + 0.14 * roll(n, 4);
+    // Dark: it is looked for against the sky, and pale smoke is a cloud there.
+    let grey = 0.09 + 0.05 * roll(n, 4);
     let life = PUFF_S * (0.8 + 0.35 * roll(n, 0));
     fx.soft.spawn(Particle {
         left: life,
@@ -753,10 +755,10 @@ fn puff(fx: &mut Fx, n: u32, at: Vec3, weather: &super::weather::WeatherNow) {
             lean.y + side(2) * 0.35,
         )
         .into(),
-        size0: 0.55,
-        size1: 7.5,
-        c0: [grey, grey, grey * 1.02, 0.75],
-        c1: [grey * 1.25, grey * 1.25, grey * 1.28, 0.0],
+        size0: 0.8,
+        size1: 8.5,
+        c0: [grey, grey, grey * 1.02, 0.95],
+        c1: [grey * 1.8, grey * 1.8, grey * 1.85, 0.0],
         roll: roll(n, 5) * TAU,
         spin: side(6) * 0.18,
         cell: atlas::SMOKE + (n % 2) as u8,
