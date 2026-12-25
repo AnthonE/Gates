@@ -755,9 +755,14 @@ pub fn draw(mut reports: ResMut<Reports>, mut line: Query<&mut Text, With<Report
 ///
 /// Once a run: a second panic is the first one's echo, and each send may hold
 /// its thread for [`CRASH_TIMEOUT_S`].
+///
+/// **A player's crash is sent; a developer's is not.** A debug build, a film
+/// and a capture write their file and leave the intake to the people playing.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn install_panic_hook() {
     let dir = shot::dir();
+    let tool = |a: String| a == "--film" || a == "--capture";
+    let sends = !cfg!(debug_assertions) && !std::env::args().any(tool);
     let url = report::intake_url(crate::ui::names::PLATFORM_ORIGIN);
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -776,9 +781,11 @@ pub fn install_panic_hook() {
                 );
             }
         }
-        match post(&url, r.submission(None), CRASH_TIMEOUT_S) {
-            Ok(receipt) => eprintln!("gates: crash report sent, ref {}", receipt.id),
-            Err(why) => eprintln!("gates: crash report not sent: {why}"),
+        if sends {
+            match post(&url, r.submission(None), CRASH_TIMEOUT_S) {
+                Ok(receipt) => eprintln!("gates: crash report sent, ref {}", receipt.id),
+                Err(why) => eprintln!("gates: crash report not sent: {why}"),
+            }
         }
         previous(info);
     }));
