@@ -234,6 +234,19 @@ station = "none"
 seconds = 15
 inputs = [{ item = "item.wood", count = 200 }]
 
+# Rust's price.
+[[recipe]]
+id = "recipe.ladder_wood"
+output = "item.ladder_wood"
+blueprint = true
+count = 1
+station = "workbench1"
+seconds = 30
+inputs = [
+    { item = "item.wood", count = 300 },
+    { item = "item.rope", count = 3 },
+]
+
 # Crops v0: the bed is planks, no bench — a garden is a first-day thing.
 [[recipe]]
 id = "recipe.planter"

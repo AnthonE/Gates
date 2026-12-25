@@ -7460,6 +7460,7 @@ impl World {
                     } else if planted {
                         // Only a hand that could lift it hears it is planted.
                         let why = deploy::pick_up_hand(
+                            &self.deploy,
                             &self.pieces,
                             &self.deploys,
                             &self.players[slot],

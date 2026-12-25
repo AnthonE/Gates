@@ -920,6 +920,9 @@ pub enum DeployArchetype {
     /// A rug: a flat cloth floor piece, walked over. Its row's `comfort` is
     /// what it does.
     Rug,
+    /// A wooden ladder: a body climbs it, anyone stands one anywhere they may
+    /// build or raid, and anyone takes one away.
+    Ladder,
     /// A water catcher (farming v2): banks rain, fills a waterskin, waters
     /// the planters and ground plants in reach (`cooking.toml` `[farm]`).
     Catcher,

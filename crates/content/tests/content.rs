@@ -861,8 +861,8 @@ fn orphan_refs_refused() {
     );
     refuses(
         "loot.toml",
-        "{ item = \"item.rope\", weight = 200",
-        "{ item = \"item.ghost\", weight = 200",
+        "{ item = \"item.rope\", weight = 189",
+        "{ item = \"item.ghost\", weight = 189",
         "not an item",
     );
     refuses(
@@ -2548,8 +2548,9 @@ fn the_shipped_loot_tables_bake() {
         .expect("the barrel table is armed");
     // 19 → 12 when the barrel became Rust's: its twelve parts and nothing
     // else, one a barrel (2026-10-17); 16 with their tree's tank top and
-    // three deployables (2026-10-18); 23 with clothing v1's seven pieces.
-    assert_eq!(t.len, 23, "the barrel table lost or gained a row");
+    // three deployables (2026-10-18); 23 with clothing v1's seven pieces;
+    // 24 with the ladder.
+    assert_eq!(t.len, 24, "the barrel table lost or gained a row");
     assert_eq!((t.rolls_min, t.rolls_max), (1, 1));
     assert_eq!(t.hits, 3, "the barrel's hits came from content");
 
@@ -4299,7 +4300,7 @@ fn the_shipped_research_tree_bakes_with_its_edge_intact() {
 #[test]
 fn the_shipped_split_is_rusts() {
     let c = Content::load_dir(&content_dir()).expect("shipped content loads");
-    let want: [(&str, u32); 57] = [
+    let want: [(&str, u32); 58] = [
         ("item.gun_flashlight", 15),
         ("item.muzzle_brake", 30),
         ("item.muzzle_boost", 30),
@@ -4331,6 +4332,7 @@ fn the_shipped_split_is_rusts() {
         ("item.armor_hazmat_suit", 60),
         ("item.armor_boots_feet", 30),
         ("item.hammer_salvaged", 30),
+        ("item.ladder_wood", 15),
         ("item.barricade_wood", 15),
         ("item.barricade_barbed", 30),
         ("item.floor_spikes", 15),

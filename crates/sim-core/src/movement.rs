@@ -359,7 +359,7 @@ fn climb(
     let look = frame.pitch as f32 * (2.0 / 255.0) - 1.0;
     let vy = if push > CLIMB_DEAD && look >= -SWIM_PITCH_DEAD {
         CLIMB_SPEED
-    } else if push > CLIMB_DEAD || push < -CLIMB_DEAD {
+    } else if !(-CLIMB_DEAD..=CLIMB_DEAD).contains(&push) {
         -CLIMB_SPEED
     } else {
         0.0

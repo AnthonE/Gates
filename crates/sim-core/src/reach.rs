@@ -317,7 +317,11 @@ impl Target {
             x,
             z,
             base_y: crate::deploy::body_base_y(seed, haven, cols, rec, arch),
-            mid: crate::deploy::solid_vol(arch).map_or(LIFT_M, |(_, h, _)| h * 0.5),
+            mid: match crate::deploy::solid_vol(arch) {
+                Some((_, h, _)) => h * 0.5,
+                None if arch == crate::deploy::ARCH_LADDER => crate::deploy::LADDER_HAND_M,
+                None => LIFT_M,
+            },
             storey: true,
         }
     }

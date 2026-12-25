@@ -789,6 +789,7 @@ pub const NAMES: &[&str] = &[
     "garage_door",
     "wooden_double_door",
     "sheet_metal_double_door",
+    "wooden_ladder",
     "glass_window",
     "camp_fire",
     "wood_shutters",
@@ -841,6 +842,7 @@ fn parts(name: &str) -> Option<Vec<Part>> {
         "garage_door" => garage_door(),
         "wooden_double_door" => double_door(false),
         "sheet_metal_double_door" => double_door(true),
+        "wooden_ladder" => ladder(),
         "glass_window" => glass_window(),
         "camp_fire" => fire_pit(),
         "wood_shutters" => insert(sim_core::deploy::ARCH_WINDOW_SHUTTER, WOOD),
@@ -1756,6 +1758,27 @@ fn double_door(metal: bool) -> Vec<Part> {
             }
         }
         add([0.11, 0.1, 0.025], [0.0, 0.4, side * 0.075], DARK_STEEL);
+    }
+    out
+}
+
+/// A ladder, its top five rungs: the whole of it is five metres.
+fn ladder() -> Vec<Part> {
+    let mut out = Vec::new();
+    for side in [-1.0f32, 1.0] {
+        out.push(p(
+            cuboid(0.045, 1.0, 0.055),
+            WOOD,
+            xf([side * 0.2, 0.5, 0.0], [0.0; 3]),
+        ));
+    }
+    for k in 0..5 {
+        let y = 0.1 + k as f32 * 0.2;
+        let turn = [0.0, 0.0, 90.0];
+        out.push(p(cyl(0.02, 0.4), WOOD_LIGHT, xf([0.0, y, 0.0], turn)));
+        for side in [-1.0f32, 1.0] {
+            out.push(p(cyl(0.032, 0.03), ROPE, xf([side * 0.16, y, 0.0], turn)));
+        }
     }
     out
 }

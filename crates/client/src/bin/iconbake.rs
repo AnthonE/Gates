@@ -458,6 +458,7 @@ const SUBJECTS: &[Subject] = &[
     kit("garage_door", [90.0, 0.0, 0.0]),
     kit("wooden_double_door", [90.0, 0.0, 0.0]),
     kit("sheet_metal_double_door", [90.0, 0.0, 0.0]),
+    kit("wooden_ladder", [30.0, 0.0, 0.0]),
     kit("glass_window", [90.0, 0.0, 0.0]),
     kit("wood_shutters", [90.0, 0.0, 0.0]),
     kit("water_catcher", [0.0, 0.0, 0.0]),

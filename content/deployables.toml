@@ -54,6 +54,15 @@ placement = "any"
 matter = "wood"
 hp = 350
 
+# A ladder, five metres (`deploy::LADDER_H_M`): climbed rather than walked
+# into, stood in anyone's claim and taken away by anyone.
+[[deployable]]
+id = "item.ladder_wood"
+archetype = "ladder"
+placement = "any"
+matter = "wood"
+hp = 50
+
 # Rust's barbed barricade (their hp, 400) and floor spikes (100). The barbed
 # one is the barricade's wall with wire through it; the spikes are walked
 # over, and hurt the body standing on them (`World::prick_deploys`).

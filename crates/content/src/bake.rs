@@ -551,6 +551,7 @@ impl Content {
                     DeployArchetype::BarricadeBarbed => sim_core::deploy::ARCH_BARRICADE_BARBED,
                     DeployArchetype::FloorSpikes => sim_core::deploy::ARCH_FLOOR_SPIKES,
                     DeployArchetype::Rug => sim_core::deploy::ARCH_RUG,
+                    DeployArchetype::Ladder => sim_core::deploy::ARCH_LADDER,
                     DeployArchetype::Catcher => sim_core::deploy::ARCH_CATCHER,
                     DeployArchetype::Generator => sim_core::deploy::ARCH_GENERATOR,
                     DeployArchetype::Solar => sim_core::deploy::ARCH_SOLAR,

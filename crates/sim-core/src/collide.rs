@@ -1800,7 +1800,7 @@ pub fn ladder_at(
     }
     let (hw, hd) = crate::footprint::half_foot(ARCH_LADDER)?;
     let reach = CAPSULE_RADIUS_M + LADDER_REACH_M;
-    let mut best: Option<(f32, (u16, u16, u8, u8), Ladder)> = None;
+    let mut best: Option<(f32, u64, Ladder)> = None;
     for_near_deploys(cols, x, z, reach, |p| {
         if p.arch != ARCH_LADDER {
             return false;
@@ -1812,7 +1812,7 @@ pub fn ladder_at(
         if fabs(lx) > hw + LADDER_SIDE_M || off > hd + reach {
             return false;
         }
-        let key = (p.cx, p.cz, p.level, p.loc);
+        let key = crate::hull::grid_key(p.cx, p.cz, p.level, p.loc);
         let d2 = lx * lx + lz * lz;
         if best.is_some_and(|(b, k, _)| b < d2 || (b == d2 && k < key)) {
             return false;

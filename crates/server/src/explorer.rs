@@ -2226,6 +2226,12 @@ impl Survivor {
                 }
             }
         }
+        // Nor does it climb: a ladder on its own wall, or across its door,
+        // is walked past crouched, which takes no hold of the rungs, and one
+        // it did catch it lets go of.
+        if let Some((b, haven)) = body.zip(self.haven) {
+            pass_ladder(core, &haven, b, &mut f);
+        }
         // A bandage being wrapped on keeps the hand that began it up: a
         // switch would put it away unspent (`survival::tick_use`).
         if self.wrapping(view.newest_applied.unwrap_or_default()) {
@@ -11537,6 +11543,21 @@ fn visible(core: &mut ClientCore, haven: &Haven, body: &EntityState, target: Tar
     ) == Sight::Clear
 }
 
+/// The frame that takes a body past a ladder in its reach without climbing
+/// it: crouched on its feet, let go off them (`movement::step`).
+fn pass_ladder(core: &ClientCore, haven: &Haven, b: &EntityState, f: &mut InputFrame) {
+    let (x, z) = (b.qx as f32 * POS_XZ_Q, b.qz as f32 * POS_XZ_Q);
+    let y = b.qy as f32 * sim_core::movement::POS_Y_Q;
+    let (seed, cols) = (core.predict.seed(), core.pieces.cols());
+    if sim_core::collide::ladder_at(seed, haven, cols, x, z, y).is_some() {
+        f.buttons |= if b.grounded {
+            sim_core::input::BTN_CROUCH
+        } else {
+            sim_core::input::BTN_JUMP
+        };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -11615,6 +11636,60 @@ mod tests {
         assert_eq!(bot.turn, Turn::Lapsed);
         bot.sense_turn(&core, &near, &team, t0 + 3 + society::STRAY_SECS * TICK_HZ);
         assert_eq!(bot.turn, Turn::Loyal);
+    }
+
+    /// A ladder across its way does not take an agent up it: it walks
+    /// through on its feet, and caught on the rungs it lets go.
+    #[test]
+    fn a_ladder_in_the_way_is_walked_past_and_not_climbed() {
+        use sim_core::deploy::{DeployContent, DeployRec, ARCH_LADDER, PLACE_ANY};
+        let mut core = Box::new(ClientCore::new(SEED, 7, 0));
+        let mut buf = [0; protocol::MAX_EVENT_MSG_BYTES];
+        let mut dc = DeployContent::probe_fixture();
+        dc.defs[2].arch = ARCH_LADDER;
+        dc.defs[2].placement = PLACE_ANY;
+        let (n, _) = protocol::encode_event_deploy_defs(&dc, 0, 0, &mut buf).unwrap();
+        core.on_stream(&buf[..n]).unwrap();
+        let ladder = DeployRec {
+            cx: 682,
+            cz: 682,
+            row: 2,
+            ..DeployRec::default()
+        };
+        let n = protocol::encode_event_deploy_placed(&ladder, &mut buf).unwrap();
+        core.on_stream(&buf[..n]).unwrap();
+        let haven = terrain::haven(SEED);
+        let (x, z) = sim_core::deploy::cell_center(682, 682);
+        let walk = |heedless: bool| {
+            let mut occ = sim_core::occupy::Scratch::barren();
+            let mut body = sim_core::movement::Body::at(SEED, &haven, x, z - 1.0);
+            let (from, mut top) = (body.qy, body.qy);
+            for _ in 0..60 {
+                let state = EntityState {
+                    qx: body.qx,
+                    qy: body.qy,
+                    qz: body.qz,
+                    grounded: body.grounded,
+                    ..EntityState::default()
+                };
+                let mut f = InputFrame {
+                    move_z: 127,
+                    pitch: 128,
+                    ..InputFrame::default()
+                };
+                if !heedless {
+                    pass_ladder(&core, &haven, &state, &mut f);
+                }
+                let cols = core.pieces.cols();
+                sim_core::movement::step(SEED, &haven, cols, &mut occ.occupants(), &mut body, &f);
+                top = top.max(body.qy);
+            }
+            ((top - from) as f32 * sim_core::movement::POS_Y_Q, body.qz)
+        };
+        assert!(walk(true).0 > 2.0, "nothing here to climb");
+        let (rose, qz) = walk(false);
+        assert!(rose < 0.6, "it went up {rose} m");
+        assert!(qz > quant_xz(z + 1.0), "it never got past");
     }
 
     /// The catalog outgrew one u128 (127 rows filled it): ids on both

@@ -961,6 +961,11 @@ pub fn deploy_track(
             hide_deploy(&mut commands, ghost);
             return;
         };
+        let pose = if def.arch == sim_core::deploy::ARCH_LADDER {
+            place::square_ladder(&site, t, pose, ghost.deploy_turn)
+        } else {
+            pose
+        };
         let (t, pose) = place::body_slide(&site, def.placement, def.arch, t, pose);
         let probe = sim_core::deploy::DeployRec {
             cx: t.cx,

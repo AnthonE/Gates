@@ -9,12 +9,15 @@ use sim_core::build::{
     SHAPE_FOUNDATION, SHAPE_WALL,
 };
 use sim_core::collide::{ColIndex, WALL_THICKNESS_M};
-use sim_core::deploy::{solid_pose, DeployRec, ARCH_LADDER, LADDER_H_M};
+use sim_core::combat::CombatContent;
+use sim_core::deploy::{solid_pose, DeployContent, DeployRec, ARCH_LADDER, LADDER_H_M};
 use sim_core::footprint::{self, Pose};
+use sim_core::gather::ItemStack;
 use sim_core::input::{InputFrame, BTN_CROUCH, BTN_JUMP, BTN_SPRINT};
 use sim_core::movement::{self, Body, CLIMB_SPEED, DT, POS_XZ_Q, POS_Y_Q, STEP_UP};
 use sim_core::occupy::Scratch;
 use sim_core::terrain::{self, Haven};
+use sim_core::world::{Command, World};
 
 const SEED: u64 = 20260731;
 const CX: u16 = 682;
@@ -355,4 +358,137 @@ fn an_animal_does_not_climb() {
         movement::step_scaled(SEED, haven(), &r.cols, &mut occ, &mut r.b, &f, 1.0);
     }
     assert!((r.y() - y).abs() < STEP_UP);
+}
+
+/// A blow on a ladder against a wall is the ladder's, at the weapon's body
+/// damage; a blow beside it is the wall's.
+#[test]
+fn a_swing_at_a_ladder_on_a_wall_hits_the_ladder() {
+    let mut r = Rig::at_foot(SHAPE_WALL);
+    let (x, z) = ladder_xz();
+    let y = floor_y() + 1.0;
+    // Past the wall, from every distance a hand reaches it at.
+    for back in [0.5f32, 0.62, 0.71, 0.83, 0.94] {
+        for (aside, low) in [(0.0, true), (0.2, true), (0.6, false)] {
+            let ray = sim_core::melee::Ray {
+                o: ((x + aside) * 1000.0, y * 1000.0, (z - back) * 1000.0),
+                s: (0.0, 0.0, 1500.0),
+                len_mm: 1500.0,
+            };
+            let mut occ = r.sc.occupants();
+            let hit = sim_core::melee::world_cast(SEED, haven(), &r.cols, &mut occ, &ray).2;
+            assert_eq!(
+                hit.map(|h| (h.deploy, h.low)),
+                Some((low, low)),
+                "{back} {aside}"
+            );
+        }
+    }
+}
+
+// --- the shard --------------------------------------------------------------
+
+const PLAYER: u32 = 1;
+
+/// A shard with a ladder on open ground and `PLAYER` in front of it, both
+/// off the real verbs. Returns the ladder's place and its foot.
+fn shard() -> (World, (f32, f32), f32) {
+    let mut w = World::new(SEED);
+    w.combat = CombatContent::probe_fixture();
+    w.deploy = DeployContent::probe_fixture();
+    w.deploy.defs[1].arch = ARCH_LADDER;
+    let (x, z) = sim_core::deploy::cell_center(CX, CZ);
+    w.dev_spawn = Some((x, z - 1.0));
+    w.tick(&[Command::Join { id: PLAYER }]);
+    w.players[0].body = Body::at(SEED, haven(), x, z - 1.0);
+    w.players[0].inv[0] = ItemStack {
+        item: 3,
+        count: 1,
+        ..ItemStack::EMPTY
+    };
+    w.tick(&[Command::PlaceDeploy {
+        id: PLAYER,
+        row: 1,
+        cx: CX,
+        cz: CZ,
+        level: 0,
+        loc: LOC_PLANE,
+        pose: Pose::CENTRE,
+    }]);
+    assert_eq!(w.deploys.len(), 1, "the ladder did not place");
+    let rect = w.deploys.entries()[0].rect(ARCH_LADDER).unwrap();
+    let foot = sim_core::deploy::ground_base(SEED, haven(), &rect, true);
+    (w, (x, z), foot)
+}
+
+fn push(w: &mut World, seq: u16) {
+    w.tick(&[Command::Input {
+        id: PLAYER,
+        frame: InputFrame {
+            seq,
+            pitch: 128,
+            move_z: 127,
+            ..InputFrame::default()
+        },
+        favour: 0,
+    }]);
+}
+
+/// A rung caught at speed is a landing, and hurts like one.
+#[test]
+fn a_fall_caught_on_a_rung_still_hurts() {
+    let (mut w, (x, z), foot) = shard();
+    let hp = w.players[0].hp;
+    w.players[0].body = Body {
+        qx: movement::quant_xz(x),
+        qy: movement::quant_y(foot + 4.0),
+        qz: movement::quant_xz(z - 0.3),
+        qvy: movement::quant_vel(-15.0),
+        grounded: false,
+    };
+    push(&mut w, 2);
+    let p = &w.players[0];
+    assert!(!p.body.grounded && p.body.qvy == 0, "missed the rung");
+    assert!(p.hp < hp);
+}
+
+/// Hands that let go: a sleeper comes down off the rungs, and the ladder a
+/// loaded save holds is climbed like the one it was.
+#[test]
+fn a_sleeper_falls_off_and_a_loaded_ladder_climbs() {
+    let (mut w, (x, z), foot) = shard();
+    let up = |w: &World, i: usize| w.players[i].body.qy as f32 * POS_Y_Q - foot;
+    for seq in 2..60 {
+        push(&mut w, seq);
+    }
+    assert!(up(&w, 0) > 2.0);
+    w.tick(&[Command::Leave { id: PLAYER }]);
+    for _ in 0..60 {
+        w.tick(&[]);
+    }
+    assert!(w.players[0].body.grounded && up(&w, 0) < 0.6);
+
+    let mut buf = vec![0u8; sim_core::worldsave::WORLD_SAVE_MAX_BYTES];
+    let n = w.save_world(&mut buf).expect("save");
+    let mut l = World::new(SEED);
+    l.combat = CombatContent::probe_fixture();
+    l.deploy = w.deploy;
+    l.load(&buf[..n]).expect("load");
+    l.dev_spawn = Some((x, z - 1.0));
+    l.tick(&[Command::Join { id: PLAYER + 1 }]);
+    let slot = l.live_slot_of(PLAYER + 1).expect("joined");
+    l.players[slot].body = Body::at(SEED, haven(), x, z - 1.0);
+    for seq in 2..60 {
+        l.tick(&[Command::Input {
+            id: PLAYER + 1,
+            frame: InputFrame {
+                seq,
+                pitch: 128,
+                move_z: 127,
+                ..InputFrame::default()
+            },
+            favour: 0,
+        }]);
+    }
+    assert!(up(&l, slot) > 2.0, "{}", up(&l, slot));
 }
