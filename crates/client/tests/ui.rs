@@ -3200,9 +3200,11 @@ fn target(store: Store, row: u8, hp: u16, hp_max: u16) -> Target {
 
 #[test]
 fn the_ring_has_each_live_verb_once_including_rotate() {
-    assert_eq!(hammer::VERBS.len(), 5);
+    assert_eq!(hammer::VERBS.len(), 7);
     for v in [
-        HVerb::Upgrade,
+        HVerb::Grade(MAT_WOOD),
+        HVerb::Grade(MAT_STONE),
+        HVerb::Grade(MAT_METAL),
         HVerb::Repair,
         HVerb::Demolish,
         HVerb::PickUp,
@@ -3218,6 +3220,15 @@ fn the_ring_has_each_live_verb_once_including_rotate() {
             "a blank wedge is the dark-panel defect"
         );
         assert!(!hammer::blurb(v).is_empty());
+    }
+    // A slip off a grade must not take the wall down.
+    let n = hammer::VERBS.len();
+    let down = hammer::VERBS
+        .iter()
+        .position(|v| *v == HVerb::Demolish)
+        .unwrap();
+    for i in [(down + 1) % n, (down + n - 1) % n] {
+        assert!(!matches!(hammer::VERBS[i], HVerb::Grade(_)));
     }
 }
 
@@ -3300,43 +3311,57 @@ fn each_verb_acts_only_through_its_own_store() {
 }
 
 #[test]
-fn upgrade_picks_the_next_rung_the_way_u_does() {
-    let (defs, have) = hammer_piece_defs();
-    // Wood (row 0) upgrades into stone — `structure::next_material`'s
-    // answer, the same one press `U` sends.
-    assert_eq!(
+fn a_grade_wedge_sends_its_own_grade_from_any_lower_one() {
+    let (mut defs, _) = hammer_piece_defs();
+    defs.pieces[3] = PieceDef {
+        material: MAT_TWIG,
+        ..defs.pieces[0]
+    };
+    // A shape with no metal row.
+    defs.pieces[4] = PieceDef {
+        shape: SHAPE_FOUNDATION,
+        ..defs.pieces[0]
+    };
+    defs.piece_count = 5;
+    let act = |m, store, row, have| {
         hammer::act(
-            HVerb::Upgrade,
-            Some(&target(Store::Piece, 0, 500, 500)),
+            HVerb::Grade(m),
+            Some(&target(store, row, 500, 500)),
             &defs,
-            have
-        ),
-        Act::Upgrade {
-            cx: 7,
-            cz: 9,
-            level: 1,
-            loc: 2,
-            material: MAT_STONE
-        }
+            have,
+        )
+    };
+    let up = |material| Act::Upgrade {
+        cx: 7,
+        cz: 9,
+        level: 1,
+        loc: 2,
+        material,
+    };
+    // Twig goes straight to any grade, and a grade is one upgrade.
+    for m in [MAT_WOOD, MAT_STONE, MAT_METAL] {
+        assert_eq!(act(m, Store::Piece, 3, 5), up(m));
+    }
+    assert_eq!(act(MAT_METAL, Store::Piece, 0, 5), up(MAT_METAL));
+    // Sideways and down say why, and send nothing.
+    for m in [MAT_WOOD, MAT_STONE] {
+        assert_eq!(
+            act(m, Store::Piece, 1, 5),
+            Act::Say("already that grade or better")
+        );
+    }
+    assert_eq!(
+        act(MAT_METAL, Store::Piece, 4, 5),
+        Act::Say("no such grade for this piece")
     );
-    // Metal (row 2) is the top of the ladder.
+    // The metal row is still on its way.
     assert_eq!(
-        hammer::act(
-            HVerb::Upgrade,
-            Some(&target(Store::Piece, 2, 500, 500)),
-            &defs,
-            have
-        ),
-        Act::Say("nothing to upgrade into")
+        act(MAT_METAL, Store::Piece, 0, 2),
+        Act::Say("waiting for building details")
     );
     // A deployable has no ladder — `upgrade_near`'s own sentence.
     assert_eq!(
-        hammer::act(
-            HVerb::Upgrade,
-            Some(&target(Store::Deploy, 0, 500, 500)),
-            &defs,
-            have
-        ),
+        act(MAT_METAL, Store::Deploy, 0, 5),
         Act::Say("that is not a building piece")
     );
 }
@@ -3396,6 +3421,44 @@ fn rotate_sends_the_exact_stair_or_edge_address_and_refuses_other_targets() {
     ));
 }
 
+/// `U` repeats a grade the wheel really bought. A refused wedge used to be
+/// remembered too, and every press of `U` after it asked for stone.
+#[test]
+fn u_remembers_only_a_grade_the_wheel_bought_and_names_what_is_short() {
+    let (mut defs, _) = hammer_piece_defs();
+    defs.pieces[1].n_costs = 1;
+    defs.pieces[1].costs = [(2, 1300), (0, 0)];
+    let wood = target(Store::Piece, 0, 500, 500);
+    let stone = target(Store::Piece, 1, 500, 500);
+    let holding = |count| {
+        let mut inv = [ItemStack::default(); INV_SLOTS];
+        inv[0] = ItemStack {
+            item: 2,
+            count,
+            ..ItemStack::default()
+        };
+        inv
+    };
+    let grade = HVerb::Grade(MAT_STONE);
+    let picked = |v, near, n| hammer::picked(v, near, &defs, 3, &holding(n));
+    assert_eq!(picked(grade, Some(&wood), 1300), Some(MAT_STONE));
+    assert_eq!(picked(grade, Some(&wood), 1299), None, "a dimmed wedge");
+    assert_eq!(picked(grade, None, 1300), None, "no wall in reach");
+    assert_eq!(picked(grade, Some(&stone), 1300), None, "already stone");
+    assert_eq!(picked(HVerb::Rotate, Some(&wood), 1300), None);
+
+    let short = |n| {
+        let c = protocol::ItemCatalog::EMPTY;
+        hammer::short_of(&wood, &defs, 3, MAT_STONE, &c, &holding(n))
+    };
+    let why = short(40).expect("short of it");
+    assert!(
+        why.starts_with("Stone takes 1,300 #2, you have 40"),
+        "{why}"
+    );
+    assert_eq!(short(1300), None);
+}
+
 #[test]
 fn hammer_upgrade_quote_uses_the_received_matching_shape_and_inventory() {
     let (mut defs, _) = hammer_piece_defs();
@@ -3409,15 +3472,19 @@ fn hammer_upgrade_quote_uses_the_received_matching_shape_and_inventory() {
     };
     defs.pieces[1].shape = SHAPE_FOUNDATION;
     defs.piece_count = 4;
-    assert_eq!(hammer::upgrade_row(&piece, &defs, 3), None);
-    assert_eq!(hammer::upgrade_row(&piece, &defs, 4), Some(3));
+    assert_eq!(hammer::upgrade_row(&piece, &defs, 3, MAT_STONE), None);
+    assert_eq!(hammer::upgrade_row(&piece, &defs, 4, MAT_STONE), Some(3));
     let mut inv = [ItemStack::default(); INV_SLOTS];
     inv[0] = ItemStack {
         item: 2,
         count: 30,
         ..ItemStack::default()
     };
-    let (quote, n) = build::costs(&defs, hammer::upgrade_row(&piece, &defs, 4).unwrap(), &inv);
+    let (quote, n) = build::costs(
+        &defs,
+        hammer::upgrade_row(&piece, &defs, 4, MAT_STONE).unwrap(),
+        &inv,
+    );
     assert_eq!(n, 1);
     assert_eq!((quote[0].item, quote[0].units, quote[0].have), (2, 37, 30));
     assert!(quote[0].short());
@@ -6618,6 +6685,92 @@ mod quick {
             (args.from_kind, args.to_kind, args.count, args.bag),
             (CONT_WORLD, CONT_SELF, 60, BAG),
             "taking out of a crate stopped working, or lost its handle"
+        );
+    }
+
+    /// `3` over a slot: what it does with belt slot 3.
+    fn key(
+        kind: u8,
+        slot: usize,
+        inv: &[ItemStack; INV_SLOTS],
+        cont: &[ItemStack; INV_SLOTS],
+        worn: &[ItemStack],
+    ) -> Option<Quick> {
+        client::ui::slots::to_belt(BAG, false, kind, slot, 2, &catalog(), inv, cont, worn)
+    }
+
+    #[test]
+    fn a_belt_key_sends_the_stack_under_the_pointer_to_its_slot() {
+        let bare = [ItemStack::default(); WEAR_SLOTS];
+        let mut inv = empty();
+        inv[10] = stack(WOOD, 40);
+        // Into an empty belt slot, whole.
+        let args = sent(key(CONT_SELF, 10, &inv, &empty(), &bare).unwrap());
+        assert_eq!((args.to_kind, args.to_slot, args.count), (CONT_SELF, 2, 40));
+        // Onto its like: the room that is there, and a line when there is none.
+        inv[2] = stack(WOOD, 975);
+        let args = sent(key(CONT_SELF, 10, &inv, &empty(), &bare).unwrap());
+        assert_eq!(args.count, 25);
+        inv[2] = stack(WOOD, 1000);
+        assert_eq!(
+            key(CONT_SELF, 10, &inv, &empty(), &bare),
+            Some(Quick::Refused("that stack is full"))
+        );
+        // Onto something else: the whole stack, which the sim trades.
+        inv[2] = stack(HATCHET, 1);
+        let args = sent(key(CONT_SELF, 10, &inv, &empty(), &bare).unwrap());
+        assert_eq!(args.count, 40);
+        // Off the body.
+        let mut worn = bare;
+        worn[1] = stack(HATCHET, 1);
+        inv[2] = ItemStack::default();
+        let args = sent(key(CONT_WEAR, 1, &inv, &empty(), &worn).unwrap());
+        assert_eq!((args.from_kind, args.bag), (CONT_WEAR, 0));
+        // An empty slot says so, and the belt slot itself does nothing.
+        assert!(matches!(
+            key(CONT_SELF, 11, &inv, &empty(), &bare),
+            Some(Quick::Refused(_))
+        ));
+        assert_eq!(key(CONT_SELF, 2, &inv, &empty(), &bare), None);
+    }
+
+    /// Trading places puts the belt's stack into the container, which a crate
+    /// and a carcass do not take.
+    #[test]
+    fn a_belt_key_never_swaps_into_what_takes_nothing() {
+        use client::ui::slots::{refusal_text_in, to_belt};
+        let bare = [ItemStack::default(); WEAR_SLOTS];
+        let no_input = sim_core::inventory::REFUSE_M_NO_INPUT as u8;
+        let (mut inv, mut cont) = (empty(), empty());
+        cont[4] = stack(WOOD, 60);
+        assert_eq!(
+            sent(key(CONT_WORLD, 4, &inv, &cont, &bare).unwrap()).count,
+            60
+        );
+        inv[2] = stack(HATCHET, 1);
+        assert_eq!(
+            key(CONT_WORLD, 4, &inv, &cont, &bare),
+            Some(Quick::Refused(refusal_text_in(no_input, CONT_WORLD)))
+        );
+        // Your own bag trades; a carcass, the same kind, does not.
+        let bag = |take_only| {
+            to_belt(
+                BAG,
+                take_only,
+                CONT_BAG,
+                4,
+                2,
+                &catalog(),
+                &inv,
+                &cont,
+                &bare,
+            )
+            .unwrap()
+        };
+        assert_eq!(sent(bag(false)).count, 60);
+        assert_eq!(
+            bag(true),
+            Quick::Refused(refusal_text_in(no_input, CONT_BAG))
         );
     }
 

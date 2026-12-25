@@ -236,3 +236,128 @@ fn a_full_pool_refuses_the_newest_rather_than_stealing() {
         "the pool grew past its own cap, or a live flight was overwritten"
     );
 }
+
+/// A thrown spear flies as the spear, though it has left the hand by the
+/// frame its shot is heard, and the slot it flew in is an arrow's again.
+#[test]
+fn a_thrown_spear_is_drawn_as_itself_and_the_next_arrow_as_an_arrow() {
+    use std::time::Duration;
+
+    use bevy::prelude::*;
+    use bevy::time::TimePlugin;
+    use client::film::Recording;
+    use client::render::feed::{self, Feed};
+    use client::render::viewmodel::{self, Models};
+    use client::render::{tracer, Net};
+    use protocol::ItemRow;
+    use sim_core::gather::ItemStack;
+
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins.build().disable::<TimePlugin>(),
+        AssetPlugin::default(),
+    ))
+    .init_asset::<Mesh>()
+    .init_asset::<Image>()
+    .init_asset::<StandardMaterial>()
+    .insert_resource(Time::<()>::default())
+    .init_resource::<Feed>()
+    .init_resource::<Tracers>();
+    let (session, _lanes) = client::Session::replay(Recording {
+        welcome: protocol::Welcome {
+            player_id: 1,
+            seed: 7,
+            tick: 0,
+            dev: true,
+            blight_salt: 0,
+        },
+        watch: None,
+        entries: Vec::new(),
+    });
+    app.insert_non_send_resource(Net {
+        session,
+        sel: 0,
+        light: false,
+        stance: Default::default(),
+        farm_sent: None,
+    });
+    app.world_mut()
+        .run_system_cached(viewmodel::load_models)
+        .unwrap();
+    app.world_mut().run_system_cached(tracer::setup).unwrap();
+    app.add_systems(Update, (feed::drain, tracer::launch, tracer::fly).chain());
+    app.update();
+    let row = client::ui::hold::HELD_MODELS
+        .iter()
+        .position(|d| d.key == "wooden_spear")
+        .unwrap();
+    let (spear, mat) = app.world().resource::<Models>().row(row);
+    // Loaded, as far as `fly` asks.
+    app.world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .insert(spear.id(), Mesh::from(Cuboid::default()))
+        .unwrap();
+    app.world_mut()
+        .resource_mut::<Assets<StandardMaterial>>()
+        .insert(mat.id(), StandardMaterial::default())
+        .unwrap();
+
+    {
+        let mut net = app.world_mut().non_send_resource_mut::<Net>();
+        let core = &mut net.session.core;
+        let throws = ItemRow {
+            hurl_ticks: 15,
+            ..ItemRow::EMPTY
+        };
+        core.catalog.set(0, b"Wooden Spear", throws).unwrap();
+        core.catalog.count = 1;
+        core.inv[0] = ItemStack {
+            item: 0,
+            count: 1,
+            ..ItemStack::EMPTY
+        };
+    }
+    // The shot, then what is drawn a tenth of a second at a time: the mesh of
+    // each tracer showing, and the way its own +Y points.
+    let mut frame = |hold: bool, shoot: bool| -> Vec<(Handle<Mesh>, Vec3)> {
+        {
+            let mut net = app.world_mut().non_send_resource_mut::<Net>();
+            let core = &mut net.session.core;
+            core.inv[0].count = u16::from(hold);
+            if shoot {
+                let mut buf = [0u8; 64];
+                let n = protocol::encode_event_shot(1, 0, 128, 0, 667, 11, &mut buf).unwrap();
+                core.on_stream(&buf[..n]).unwrap();
+            }
+        }
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(200));
+        app.update();
+        let world = app.world_mut();
+        world
+            .query::<(&Mesh3d, &Transform, &Visibility)>()
+            .iter(world)
+            .filter(|(.., v)| **v == Visibility::Visible)
+            .map(|(m, t, _)| (m.0.clone(), t.rotation * Vec3::Y))
+            .collect()
+    };
+    assert!(frame(true, false).is_empty());
+    // It leaves the pack on the tick it flies.
+    let drawn = frame(false, true);
+    assert_eq!(drawn.len(), 1);
+    assert_eq!(drawn[0].0, spear);
+    let (fx, fz) = sim_core::yaw_dir(0);
+    assert!(
+        drawn[0].1.dot(Vec3::new(fx, 0.0, fz)) > 0.95,
+        "point first: {:?}",
+        drawn[0].1
+    );
+    // Out of its flight, and long after the hand let it go: an arrow.
+    for _ in 0..(sim_core::limits::MAX_ARROW_LIFE_TICKS / 6 + 2) {
+        frame(false, false);
+    }
+    let drawn = frame(false, true);
+    assert_eq!(drawn.len(), 1);
+    assert_ne!(drawn[0].0, spear);
+}

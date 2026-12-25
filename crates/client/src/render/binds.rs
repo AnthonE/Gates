@@ -252,6 +252,7 @@ pub enum Action {
     Crouch,
     Jump,
     FreeLook,
+    AutoRun,
     Interact,
     Reload,
     Torch,
@@ -324,7 +325,7 @@ const PEOPLE: &str = "TEAM AND CREW";
 const BELT: &str = "HOTBAR";
 const HELP: &str = "HELP";
 
-pub const COUNT: usize = 40;
+pub const COUNT: usize = 41;
 
 /// The defaults are the keys this client shipped with before binds existed.
 pub static SPECS: [Spec; COUNT] = [
@@ -373,6 +374,8 @@ pub static SPECS: [Spec; COUNT] = [
         MOVE,
         [k(KeyCode::AltLeft), None],
     ),
+    // Unbound until a player asks for it.
+    spec(Action::AutoRun, "auto_run", "AUTO-RUN", MOVE, [None, None]),
     spec(
         Action::Interact,
         "interact",
@@ -897,7 +900,10 @@ mod tests {
     fn the_defaults_bind_each_key_once_and_every_bind_is_allowed() {
         let mut seen = Vec::new();
         for s in &SPECS {
-            let optional = matches!(s.action, Action::MuteMic | Action::MuteVoices);
+            let optional = matches!(
+                s.action,
+                Action::MuteMic | Action::MuteVoices | Action::AutoRun
+            );
             assert!(
                 optional || s.default[0].is_some(),
                 "{} has no default",

@@ -370,6 +370,8 @@ pub struct Net {
     /// stack's `cond`. So a torch that runs dry goes dark on both sides
     /// off the same `SUB_INV`, with nothing stored anywhere to disagree.
     pub light: bool,
+    /// The movement keys latched down: a toggled crouch, auto-run.
+    pub stance: crate::ui::stance::Stance,
     /// The last farm verb this client sent: a tend's act, `None` after a
     /// seed was planted. `REFUSE_D_PLANT_ITEM` answers both, and the line
     /// says which hand it was (`ui::refusals::deploy_after`).

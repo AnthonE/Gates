@@ -1323,7 +1323,8 @@ pub fn hurl(
         flown: 0,
         hurled: thrown,
     };
-    // Drawn as an arrow's tracer until a client draws the weapon itself.
+    // The client knows it for a throw by what the shooter held
+    // (`render::tracer::thrown`).
     events.push(
         EV_SHOT,
         p.id,

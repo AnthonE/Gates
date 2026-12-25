@@ -171,7 +171,7 @@ pub const FIRST_HOUR: usize = 4;
 /// rebound them (`binds::Binds::relabel`).
 pub const TIPS: [&str; 10] = [
     "Hemp is the leafy plant that stands to your shoulder. Three of them make a sleeping bag.",
-    "Twig rots away in an hour. [U] turns a wall to wood.",
+    "Twig rots away in an hour. [U] upgrades the wall you look at.",
     "A door without a lock opens for anybody.",
     "THE GATE is safe ground. Reach it once and you can wake there.",
     "Hold [G] to open the island map. Right click marks a spot.",

@@ -84,7 +84,7 @@ pub const SHAPE_HI: [Handle<Image>; SHAPES.len()] = [
     uuid_handle!("7a1c4e20-91b3-4f6a-8c2d-11a0b3c4d6e8"),
 ];
 
-/// The hammer wheel's base ring — same band, five wedges
+/// The hammer wheel's base ring — same band, one wedge a verb
 /// (`ui::hammer::VERBS`).
 pub const HAMMER_BASE: Handle<Image> = uuid_handle!("7a1c4e20-91b3-4f6a-8c2d-11a0b3c4d5e7");
 
@@ -95,6 +95,8 @@ pub const HAMMER_HI: [Handle<Image>; crate::ui::hammer::VERBS.len()] = [
     uuid_handle!("7a1c4e20-91b3-4f6a-8c2d-11a0b3c4d5ea"),
     uuid_handle!("7a1c4e20-91b3-4f6a-8c2d-11a0b3c4d5eb"),
     uuid_handle!("7a1c4e20-91b3-4f6a-8c2d-11a0b3c4d5f2"),
+    uuid_handle!("7a1c4e20-91b3-4f6a-8c2d-11a0b3c4d5f3"),
+    uuid_handle!("7a1c4e20-91b3-4f6a-8c2d-11a0b3c4d5f4"),
 ];
 
 /// Which band a pixel is in, in texture units where `rim` maps to `TEX/2`.

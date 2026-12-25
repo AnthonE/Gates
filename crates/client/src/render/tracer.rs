@@ -48,6 +48,8 @@ use bevy::prelude::*;
 use super::bodies::Body;
 use super::feed::Feed;
 use super::{Net, WorldId};
+use crate::ui::hold::{HeldModelDef, HELD_MODELS};
+use protocol::ItemCatalog;
 use sim_core::limits::TICK_HZ;
 use sim_core::occupy::{Occupants, SlotCache};
 use sim_core::ranged::ARROW_EYE_MM;
@@ -108,6 +110,8 @@ struct Flight {
     /// A rocket rather than an arrow (guns v1): drawn fat, trailing smoke
     /// and burning at the tail.
     rocket: bool,
+    /// The `ui::hold::HELD_MODELS` row of a thrown spear: drawn as itself.
+    hurled: Option<usize>,
 }
 
 /// The pool. Entities are spawned once and reused.
@@ -115,6 +119,8 @@ struct Flight {
 pub struct Tracers {
     slots: [Flight; TRACERS],
     entities: Vec<Entity>,
+    /// What an arrow is drawn with, put back on a slot a spear flew in.
+    shaft: (Handle<Mesh>, Handle<StandardMaterial>),
     /// The slot the last claim took.
     last: usize,
 }
@@ -209,6 +215,7 @@ impl Tracers {
             linger: 0.0,
             carry: 0.0,
             rocket: false,
+            hurled: None,
         };
         self.last = ix;
         true
@@ -218,6 +225,41 @@ impl Tracers {
     pub fn rocket_last(&mut self) {
         self.slots[self.last].rocket = true;
     }
+
+    /// Draw the flight just claimed as the thrown weapon of held model `row`.
+    pub fn hurled_last(&mut self, row: usize) {
+        self.slots[self.last].hurled = Some(row);
+    }
+}
+
+/// How long after a throw the hand is still taken for the thrower's, seconds:
+/// the spear leaves the pack on the tick it flies.
+const THROWN_S: f64 = 0.5;
+
+/// The weapon a flown shot was, if it was thrown: what the shooter holds
+/// `now`, or what they held a moment ago (`then`) when that is a spear and the
+/// hand has nothing to shoot with since.
+pub fn thrown(catalog: &ItemCatalog, now: Option<u16>, then: Option<u16>) -> Option<u16> {
+    let hurls = |i: &u16| catalog.row(*i as usize).hurls();
+    let shoots = |i: u16| {
+        catalog.row(i as usize).draws()
+            || crate::ui::hold::is_crossbow(catalog, i)
+            || super::audio::gun_cue(catalog, Some(i)).is_some()
+    };
+    match now {
+        Some(i) if hurls(&i) => Some(i),
+        Some(i) if shoots(i) => None,
+        _ => then.filter(hurls),
+    }
+}
+
+/// Where a thrown weapon is drawn with its point at `tip`, flying along
+/// `dir`: a held model's frame, the foot at the origin and the point up +Y.
+pub fn hurled_transform(tip: Vec3, dir: Vec3, def: &HeldModelDef) -> Transform {
+    let shaft = Transform::from_translation(tip - dir * (LEN_M * 0.5))
+        .with_rotation(Quat::from_rotation_arc(Vec3::Y, -dir));
+    super::structures::arrow_as_model(shaft, LEN_M, def.height_m * def.scale)
+        .with_scale(Vec3::splat(def.scale))
 }
 
 /// A rocket in flight is drawn this much fatter and longer than an arrow.
@@ -248,6 +290,7 @@ pub fn setup(
         unlit: true,
         ..default()
     });
+    pool.shaft = (mesh.clone(), material.clone());
     pool.entities = (0..TRACERS)
         .map(|_| {
             commands
@@ -268,11 +311,26 @@ pub fn setup(
 /// single-consumer and a second caller would silently starve the first. That
 /// is CLAUDE.md's clean-merge trap, and this module is exactly the kind of
 /// second reader that caused it.
-pub fn launch(mut pool: ResMut<Tracers>, feed: Res<Feed>, net: NonSend<Net>) {
+pub fn launch(
+    mut pool: ResMut<Tracers>,
+    feed: Res<Feed>,
+    net: NonSend<Net>,
+    time: Res<Time>,
+    // The spear this player last held, and when.
+    mut spear: Local<Option<(u16, f64)>>,
+) {
+    let core = &net.session.core;
+    let now = time.elapsed_secs_f64();
+    let own = {
+        let s = core.inv[(net.sel as usize).min(core.inv.len() - 1)];
+        (s.count > 0).then_some(s.item)
+    };
+    if let Some(i) = own.filter(|&i| core.catalog.row(i as usize).hurls()) {
+        *spear = Some((i, now));
+    }
     if feed.shots().is_empty() {
         return;
     }
-    let core = &net.session.core;
     let at = core.render_tick();
     let mut rs = client_core::interp::RemoteState::default();
 
@@ -318,15 +376,26 @@ pub fn launch(mut pool: ResMut<Tracers>, feed: Res<Feed>, net: NonSend<Net>) {
             speed_mmpt,
             drop_mmpt2,
         );
-        // A rocket launcher's round flies as a rocket.
-        let held = if shooter == core.player_id && !core.spectating() {
-            let s = core.inv[(net.sel as usize).min(core.inv.len() - 1)];
-            (s.count > 0).then_some(s.item)
+        if !claimed {
+            continue;
+        }
+        // A rocket launcher's round flies as a rocket, and a thrown spear as
+        // itself. The snapshot of a body is usually older than its throw; the
+        // earlier sample is for one that is not.
+        let (held, then) = if shooter == core.player_id && !core.spectating() {
+            let recent = spear.filter(|&(_, t)| now - t < THROWN_S);
+            (own, recent.map(|(i, _)| i))
         } else {
-            rs.held
+            let held = rs.held;
+            let back = at - THROWN_S * f64::from(TICK_HZ);
+            let seen = core.interp.sample(shooter, back, &mut rs);
+            (held, rs.held.filter(|_| seen))
         };
-        if claimed
-            && super::audio::gun_cue(&core.catalog, held) == Some(crate::sound::Cue::ShotRocket)
+        let row = thrown(&core.catalog, held, then)
+            .and_then(|i| crate::ui::hold::held_model_of(&core.catalog, Some(i)));
+        if let Some(row) = row {
+            pool.hurled_last(row);
+        } else if super::audio::gun_cue(&core.catalog, held) == Some(crate::sound::Cue::ShotRocket)
         {
             pool.rocket_last();
         }
@@ -349,17 +418,27 @@ pub fn fly(
     bodies: Query<(&Body, &GlobalTransform)>,
     animals: Query<&GlobalTransform, With<super::mobs::Animal>>,
     mut cache: Local<Box<SlotCache>>,
-    mut q: Query<(&mut Transform, &mut Visibility)>,
+    mut q: Query<(
+        &mut Transform,
+        &mut Visibility,
+        &mut Mesh3d,
+        &mut MeshMaterial3d<StandardMaterial>,
+    )>,
     mut fx: Option<ResMut<super::fx::Fx>>,
+    models: Option<Res<super::viewmodel::Models>>,
+    (meshes, materials): (Res<Assets<Mesh>>, Res<Assets<StandardMaterial>>),
 ) {
     let dt = time.delta_secs();
     let ticks = dt * TICK_HZ as f32;
     // Disjoint field borrows rather than a per-frame clone of the entity list.
     let Tracers {
-        entities, slots, ..
+        entities,
+        slots,
+        shaft,
+        ..
     } = &mut *pool;
     for (ix, entity) in entities.iter().enumerate() {
-        let Ok((mut tf, mut vis)) = q.get_mut(*entity) else {
+        let Ok((mut tf, mut vis, mut mesh, mut mat)) = q.get_mut(*entity) else {
             continue;
         };
         let f = &mut slots[ix];
@@ -471,6 +550,37 @@ pub fn fly(
         // rotation is from +Y onto the velocity — an arrow drawn upright
         // while flying flat is the tell that this was skipped.
         let dir = Vec3::new(f.vx as f32, f.vy as f32, f.vz as f32).normalize_or_zero();
+        // A thrown spear, once its model has loaded: point first, and not
+        // until its whole length is out of the thrower's eye.
+        let spear = f.hurled.and_then(|i| {
+            let (mh, mt) = models.as_deref()?.row(i);
+            (meshes.contains(mh.id()) && materials.contains(mt.id())).then_some((i, (mh, mt)))
+        });
+        let want = spear.as_ref().map_or(&*shaft, |(_, drawn)| drawn);
+        if mesh.0 != want.0 {
+            mesh.0 = want.0.clone();
+        }
+        if mat.0 != want.1 {
+            mat.0 = want.1.clone();
+        }
+        if let Some((i, _)) = spear {
+            let def = &HELD_MODELS[i];
+            let stuck = stopped == Some(true);
+            let tip = if stuck { pos + dir * STUCK_M } else { pos };
+            *tf = hurled_transform(tip, dir, def);
+            let flown = f32::from(sim_core::limits::MAX_ARROW_LIFE_TICKS - f.life)
+                * Vec3::new(f.vx as f32, f.vy as f32, f.vz as f32).length()
+                / MM_PER_M;
+            let show = if stuck || flown > def.height_m * def.scale {
+                Visibility::Visible
+            } else {
+                Visibility::Hidden
+            };
+            if *vis != show {
+                *vis = show;
+            }
+            continue;
+        }
         if stopped == Some(true) {
             // Head in the trunk, shaft out behind it, as it will stand.
             pos -= dir * (LEN_M * 0.5 - STUCK_M);
@@ -504,5 +614,61 @@ pub fn fly(
         if *vis != Visibility::Visible {
             *vis = Visibility::Visible;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol::ItemRow;
+
+    /// A spear, a bow and a rock.
+    fn catalog() -> ItemCatalog {
+        let mut c = ItemCatalog::EMPTY;
+        let row = |hurl_ticks, draw_ticks| ItemRow {
+            hurl_ticks,
+            draw_ticks,
+            ..ItemRow::EMPTY
+        };
+        let rows = [
+            ("Wooden Spear", row(15, 0)),
+            ("Hunting Bow", row(0, 15)),
+            ("Rock", row(0, 0)),
+        ];
+        for (i, (name, row)) in rows.into_iter().enumerate() {
+            c.set(i, name.as_bytes(), row).unwrap();
+        }
+        c.count = 3;
+        c
+    }
+
+    #[test]
+    fn a_shot_is_a_spear_by_what_the_hand_held() {
+        let c = catalog();
+        let (spear, bow, rock) = (Some(0), Some(1), Some(2));
+        assert_eq!(thrown(&c, spear, None), spear, "still in the hand");
+        assert_eq!(thrown(&c, None, spear), spear, "gone from it already");
+        assert_eq!(thrown(&c, rock, spear), spear, "and a rock drawn since");
+        assert_eq!(thrown(&c, bow, spear), None, "a bow drawn since shot it");
+        assert_eq!(thrown(&c, bow, None), None);
+        assert_eq!(thrown(&c, None, bow), None);
+    }
+
+    #[test]
+    fn a_thrown_spear_flies_point_first() {
+        let def = HELD_MODELS
+            .iter()
+            .find(|d| d.key == "wooden_spear")
+            .unwrap();
+        let (tip, dir) = (Vec3::new(3.0, 2.0, 1.0), Vec3::new(0.6, 0.0, 0.8));
+        let t = hurled_transform(tip, dir, def);
+        let at = |y: f32| t.transform_point(Vec3::Y * y);
+        assert!(
+            at(def.height_m).abs_diff_eq(tip, 1e-4),
+            "{:?}",
+            at(def.height_m)
+        );
+        let foot = tip - dir * def.height_m * def.scale;
+        assert!(at(0.0).abs_diff_eq(foot, 1e-4), "{:?}", at(0.0));
     }
 }

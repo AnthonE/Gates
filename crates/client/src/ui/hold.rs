@@ -151,6 +151,22 @@ pub enum Click {
     /// The wire tool: pick a part's output, then another's input
     /// (`render::wires`).
     Wire,
+    /// A charge: plant it on the structure under the crosshair
+    /// (`verbs::throw_near`), as `X` does.
+    Charge,
+}
+
+/// The items a left click plants, by stem.
+const CHARGE_STEMS: [&str; 3] = [
+    "satchel_charge",
+    "timed_explosive_charge",
+    "beancan_grenade",
+];
+
+/// Is this stack a charge?
+fn is_charge(catalog: &ItemCatalog, stack: ItemStack) -> bool {
+    core::str::from_utf8(catalog.name(stack.item as usize))
+        .is_ok_and(|n| CHARGE_STEMS.contains(&stem(n).as_str()))
 }
 
 impl Click {
@@ -195,6 +211,8 @@ pub fn click_of(
         Click::Eat
     } else if is_seed(catalog, stack) {
         Click::Plant
+    } else if is_charge(catalog, stack) {
+        Click::Charge
     } else if crate::ui::structure::row_for_item(deploys, deploys_have, stack).is_some() {
         Click::Deploy
     } else {
@@ -290,6 +308,10 @@ pub fn hand_hint(
         }
         Click::Plant => plant_hint(catalog, research, stack, crate::ui::farm::PlantAim::None),
         Click::Build | Click::Deploy => String::new(),
+        Click::Charge => format!(
+            "{}   (left click: plant it on the wall or door you are looking at)",
+            name()
+        ),
         Click::Wire => {
             "[LMB] A PART'S OUTPUT, THEN ANOTHER'S INPUT  ·  [RMB] PULL A PART'S WIRES".to_string()
         }
@@ -2288,6 +2310,38 @@ mod tests {
             click_of(&b.catalog, &b.research, &b.deploys, 0, one(BOX)),
             Click::Swing
         );
+    }
+
+    /// A left click plants a charge and the line under it says so; the
+    /// ammunition beside them on the belt is not one.
+    #[test]
+    fn a_charge_in_hand_is_planted() {
+        let c = catalog_with(&[
+            "Satchel Charge",
+            "Timed Explosive Charge",
+            "Beancan Grenade",
+            "Rocket",
+        ]);
+        let r = sim_core::research::ResearchContent::EMPTY;
+        let d = sim_core::deploy::DeployContent::EMPTY;
+        for i in 0..3 {
+            assert_eq!(click_of(&c, &r, &d, 0, one(i)), Click::Charge, "{i}");
+        }
+        assert!(!Click::Charge.swings());
+        assert_eq!(click_of(&c, &r, &d, 0, one(3)), Click::Swing);
+        assert_eq!(
+            hand_hint(&c, &r, Click::Charge, one(0), false),
+            "SATCHEL CHARGE   (left click: plant it on the wall or door you are looking at)"
+        );
+        // The three the shipped content plants, by the names it gives them.
+        let items = include_str!("../../../../content/items.toml");
+        for name in [
+            "Satchel Charge",
+            "Timed Explosive Charge",
+            "Beancan Grenade",
+        ] {
+            assert!(items.contains(&format!("name = \"{name}\"")), "{name}");
+        }
     }
 
     /// A seed in hand plants (farming v2): the planter's catalog roles call

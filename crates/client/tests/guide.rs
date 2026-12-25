@@ -90,6 +90,7 @@ fn boot() -> (App, Replay) {
         session,
         sel: 0,
         light: false,
+        stance: Default::default(),
         farm_sent: None,
     });
     let content = content::Content::load_dir(std::path::Path::new("../../content")).unwrap();

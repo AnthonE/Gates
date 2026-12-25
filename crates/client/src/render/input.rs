@@ -302,6 +302,7 @@ pub fn gather(
         // **And the crouch, as it was when the panel opened** (v83): a player
         // looting a box from behind cover stays down, and Ctrl inside the
         // inventory is its "grab one" modifier, not a stance.
+        net.stance.run = false;
         let sel = net.sel;
         let lit = if net.light { BTN_LIGHT } else { 0 };
         let crouch = net.session.core.buttons() & BTN_CROUCH;
@@ -336,11 +337,22 @@ pub fn gather(
     if binds.pressed(Action::Left, &keys, &mouse) {
         right -= 1;
     }
+    // **Auto-run**: forward and sprint, held down by its key until that key,
+    // forward or back is pressed, or anything takes the legs.
+    let running = net.stance.run(
+        binds.just_pressed(Action::AutoRun, &keys, &mouse),
+        binds.just_pressed(Action::Forward, &keys, &mouse)
+            || binds.just_pressed(Action::Back, &keys, &mouse),
+    );
+    if running {
+        fwd = 1;
+    }
     // The door keypad types with letters (`S` is its SET), so the body
     // stands still while it is up rather than stepping back on every code.
     if pad.as_ref().is_some_and(|p| p.0.is_open()) {
         fwd = 0;
         right = 0;
+        net.stance.run = false;
     }
     // **The probe drives here or it does not drive at all.** A capture run
     // with a verb pass hands its intent in through the same two axes and
@@ -359,7 +371,7 @@ pub fn gather(
     };
 
     let mut buttons = probe.map_or(0u8, |i| i.buttons);
-    if binds.pressed(Action::Sprint, &keys, &mouse) {
+    if binds.pressed(Action::Sprint, &keys, &mouse) || net.stance.run {
         buttons |= BTN_SPRINT;
     }
     if binds.pressed(Action::Jump, &keys, &mouse) {
@@ -374,7 +386,16 @@ pub fn gather(
     // forward — closes the tab, and no page can stop it
     // (`client-web/web/app.js` guards the close; `Z` is the key that never
     // asks it).
-    if binds.pressed(Action::Crouch, &keys, &mouse) {
+    //
+    // Held, or a toggle by the setting. In the water the key is a dive
+    // (`movement::step`), and a dive is always held.
+    let swimming = sim_core::movement::swimming_at(net.session.core.predict.position()[1]);
+    if net.stance.crouch(
+        settings.crouch_toggle,
+        swimming,
+        binds.just_pressed(Action::Crouch, &keys, &mouse),
+        binds.pressed(Action::Crouch, &keys, &mouse),
+    ) {
         buttons |= BTN_CROUCH;
     }
     // Hotbar 1–6. `set_input` clamps into range, so an out-of-range key
@@ -502,7 +523,6 @@ pub fn gather(
     // (`ranged::hurl`), and the body walks as a drawn bow does. Not from the
     // water: a swimmer's spear only swings (`hurl` refuses it there), so an
     // aim held would hide from the arm a swing the sim takes.
-    let swimming = sim_core::movement::swimming_at(core.predict.position()[1]);
     let draws = crate::ui::hold::draw_in_hand(&core.catalog, &core.inv, sel).is_some()
         || crate::ui::hold::sights_in_hand(&core.catalog, &core.inv, sel)
         || (crate::ui::hold::hurl_in_hand(&core.catalog, &core.inv, sel) && !swimming);
@@ -582,6 +602,7 @@ pub fn gather(
     }
     if downed {
         buttons &= !(BTN_SPRINT | BTN_JUMP);
+        net.stance = Default::default();
     }
 
     net.session.core.set_input(

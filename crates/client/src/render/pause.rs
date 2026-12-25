@@ -135,6 +135,7 @@ pub fn enter(
     // stop for this menu, and zeroing the latch put the flame out for the
     // sim and every other player while this screen kept drawing it lit.
     if let Some(mut net) = net {
+        net.stance.run = false;
         let sel = net.sel;
         let lit = if net.light {
             sim_core::input::BTN_LIGHT

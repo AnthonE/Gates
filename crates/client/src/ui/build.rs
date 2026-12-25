@@ -195,11 +195,9 @@ pub fn material_label(material: u8) -> &'static str {
 ///
 /// **Nothing is lost by pinning it.** `sim_core::build::upgrade` has existed
 /// since the build slice, `ACT_UPGRADE` is on the wire, and the client
-/// already sends it — `U` takes the piece you are looking at one rung up via
-/// `structure::next_material`. So stone and metal are reached the way the
-/// reference reaches them, by upgrading, rather than by being placed
-/// directly. What is still owed is that `U` should be a hammer wheel;
-/// `NOW.md` §0p2 carries it.
+/// already sends it — the hammer's wheel (`ui::hammer`) picks the grade and
+/// `U` repeats it. So stone and metal are reached the way the reference
+/// reaches them, by upgrading, rather than by being placed directly.
 pub const PLACE_MATERIAL: u8 = MATERIALS[0];
 
 /// The wheel's two radii, in pixels of the drawn wheel. Proposed defaults

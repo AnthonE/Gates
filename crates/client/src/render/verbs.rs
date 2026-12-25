@@ -906,7 +906,8 @@ pub fn keys(
         }
     }
     if on(Action::Upgrade) {
-        upgrade_near(&net, &near.0, &mut toast);
+        let last = ui.as_ref().and_then(|u| u.last_grade);
+        upgrade_near(&net, &near.0, last, &mut toast);
     }
     // **`R` is modal on the hand since reload v1: hammer repairs, anything
     // else reloads.** `R` is the genre's reload key and the reference's, so
@@ -1000,6 +1001,11 @@ pub fn keys(
             crate::ui::hold::Click::Eat | crate::ui::hold::Click::Read
         ) {
             use_slot(&net, &mut toast, &mut bite, now, net.sel);
+        }
+        // A charge goes on the wall you are looking at: Rust's left click,
+        // and `X` below still does it.
+        if click == crate::ui::hold::Click::Charge {
+            throw_near(&net, &near.0, &mut toast);
         }
     }
     if on(Action::ThrowCharge) {
@@ -1827,13 +1833,14 @@ fn demolish_near(net: &Net, near: &Option<Target>, toast: &mut Toast) {
     });
 }
 
-/// `U` — take the nearest piece one rung up the material ladder.
+/// `U` — upgrade the nearest piece to the grade last picked on the hammer's
+/// wheel, or one rung up (`structure::grade_for_u`).
 ///
 /// Deployables have no ladder, so a nearest that resolved to one is reported
 /// rather than sent: `ACT_UPGRADE` addresses the piece store only, and the
 /// grid lets a door and its doorway share an address, so "upgrade the thing
 /// in front of me" is genuinely ambiguous at exactly one kind of spot.
-fn upgrade_near(net: &Net, near: &Option<Target>, toast: &mut Toast) {
+fn upgrade_near(net: &Net, near: &Option<Target>, last: Option<u8>, toast: &mut Toast) {
     let Some(t) = near else {
         toast.warn("nothing to upgrade in reach");
         return;
@@ -1843,12 +1850,24 @@ fn upgrade_near(net: &Net, near: &Option<Target>, toast: &mut Toast) {
         return;
     }
     let core = &net.session.core;
-    let Some(material) = structure::next_material(&core.piece_defs, core.piece_defs_have, t.row)
+    let Some(material) =
+        structure::grade_for_u(&core.piece_defs, core.piece_defs_have, t.row, last)
     else {
         // `REFUSE_B_TIER`'s own sentence, said before the round trip.
         toast.warn("nothing to upgrade into");
         return;
     };
+    if let Some(why) = crate::ui::hammer::short_of(
+        t,
+        &core.piece_defs,
+        core.piece_defs_have,
+        material,
+        &core.catalog,
+        &core.inv,
+    ) {
+        toast.warn(why);
+        return;
+    }
     let (cx, cz, level, loc) = (t.cx, t.cz, t.level, t.loc);
     send(net, toast, "upgrade", |buf| {
         protocol::encode_action_upgrade(cx, cz, level, loc, material, buf)

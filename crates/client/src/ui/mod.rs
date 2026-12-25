@@ -118,6 +118,7 @@ pub mod servers;
 pub mod skins;
 pub mod slots;
 pub mod spectate;
+pub mod stance;
 pub mod streamer;
 pub mod structure;
 pub mod swing;
