@@ -12384,7 +12384,7 @@ mod tests {
         assert_eq!(bot.memory.last.unwrap().outcome, Outcome::Done);
         // A full queue takes nothing more.
         let core = bot.core.as_mut().unwrap();
-        core.jobs = [(1, 50), (1, 50), (1, 50), (1, 50)];
+        core.jobs = [(1, 50); CRAFT_QUEUE];
         core.jobs_count = CRAFT_QUEUE as u8;
         assert!(!bot.summary(&view, 1).unwrap().offers(Goal::Craft(hatchet)));
     }
