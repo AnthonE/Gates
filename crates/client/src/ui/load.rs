@@ -33,7 +33,7 @@
 //! it takes a first snapshot later than the whole ring build for the bar to
 //! reach full at the origin and the world to open around an unplaced player.
 //!
-//! So [`Progress::placed`] gates the other four fields rather than sitting
+//! So [`Progress::placed`] gates the other fields rather than sitting
 //! beside them: unplaced reads 0.0 and is never [`done`](Progress::done),
 //! whatever the rings happen to say.
 
@@ -60,6 +60,10 @@ pub struct Progress {
     /// The far mesh, which is one build rather than a ring and so is a bit
     /// rather than a fraction.
     pub far: bool,
+    /// THE GATE's dressed model, landed or given up on: one download, the
+    /// largest the world waits for, and drawn at any distance. True on an
+    /// island with no town.
+    pub town: bool,
     /// Render pipelines still compiling (`render::pipelines`). Not part of
     /// the bar, because their total is not known up front, but the screen
     /// does not end until it is zero: a world drawn before its pipelines are
@@ -77,12 +81,13 @@ impl Progress {
             scatter: (0, 1),
             clutter: (0, 1),
             far: false,
+            town: false,
             pipelines: 0,
         }
     }
 
-    /// 0.0 to 1.0. The mean of the three rings, so no single ring can carry
-    /// the bar to full while another has not started — and flat zero until
+    /// 0.0 to 1.0. The mean of the three rings and THE GATE's model, so no
+    /// one of them can carry the bar to full without the others — and flat zero until
     /// the server has placed us, because a ring that is filling around an
     /// unplaced eye is filling in the wrong place and its count is not
     /// progress toward anything.
@@ -91,12 +96,17 @@ impl Progress {
             return 0.0;
         }
         let f = |(a, b): (usize, usize)| (a as f32 / b.max(1) as f32).clamp(0.0, 1.0);
-        (f(self.ground) + f(self.scatter) + f(self.clutter)) / 3.0
+        (f(self.ground) + f(self.scatter) + f(self.clutter) + f32::from(u8::from(self.town))) / 4.0
     }
 
-    /// Placed, every ring resident and the far mesh built. Everything but
-    /// the pipelines.
+    /// Placed, every ring resident, the far mesh built and THE GATE's model
+    /// in. Everything but the pipelines.
     pub fn built(&self) -> bool {
+        self.island() && self.town
+    }
+
+    /// What this client builds itself, against what it downloads.
+    fn island(&self) -> bool {
         self.placed
             && self.far
             && self.ground.0 >= self.ground.1
@@ -114,8 +124,10 @@ impl Progress {
     pub fn stage(&self) -> &'static str {
         if !self.placed {
             "Waiting for the server"
-        } else if !self.built() {
+        } else if !self.island() {
             "Building the island"
+        } else if !self.town {
+            "Fetching THE GATE"
         } else if self.pipelines > 0 {
             "Preparing shaders"
         } else {
@@ -146,5 +158,42 @@ impl Progress {
             line.push_str(&format!("      SHADERS {}", self.pipelines));
         }
         line
+    }
+}
+
+/// Seconds each loading tip stays up.
+pub const TIP_S: f32 = 6.0;
+
+/// How many of [`TIPS`] are for somebody's first hour. They come first.
+pub const FIRST_HOUR: usize = 4;
+
+/// Short lines under the bar. Bracketed keys are rewritten if the player
+/// rebound them (`binds::Binds::relabel`).
+pub const TIPS: [&str; 10] = [
+    "Hemp is the tall green plant. Three of them make a sleeping bag.",
+    "Twig rots away in an hour. [U] turns a wall to wood.",
+    "A door without a lock opens for anybody.",
+    "THE GATE is safe ground. Reach it once and you can wake there.",
+    "Hold [G] to open the island map. Right click marks a spot.",
+    "[TAB] opens your inventory, [Q] opens crafting.",
+    "Crouch ([CTRL]) to move quietly. Animals listen for footsteps.",
+    "[O] shows the works the whole server is switching back on.",
+    "Press [T] to chat. [N] invites the player you are looking at to a team.",
+    "A hearth claims the ground around it. Keep it fed.",
+];
+
+/// The tip on screen `shown_s` seconds into a visit. `visit` is any number
+/// that differs between visits: each part of the list starts at its own place
+/// in it, so a wait too short for the whole list still shows a different line
+/// next time, and the first-hour lines always lead.
+pub fn tip(visit: u64, shown_s: f32) -> &'static str {
+    let n = (shown_s.max(0.0) / TIP_S) as usize % TIPS.len();
+    let (first, rest) = TIPS.split_at(FIRST_HOUR);
+    let turn =
+        |part: &[&'static str], n: usize| part[(visit as usize % part.len() + n) % part.len()];
+    if n < FIRST_HOUR {
+        turn(first, n)
+    } else {
+        turn(rest, n - FIRST_HOUR)
     }
 }

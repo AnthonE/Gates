@@ -12,9 +12,15 @@
 //! time, and otherwise hands Bevy an error, which fails that one asset and
 //! keeps the session alive. 403 and 404 are still "not found", as in Bevy's.
 //!
-//! [`retry_after_ms`] is the whole policy, pure and on every target, so
-//! `tests/web.rs` gates it natively. The reader itself is wasm-only and
+//! It also keeps what the first frame does not show out of the first frame's
+//! way: a page asks for every model in one burst, so while the loading screen
+//! is up a [`later`] file waits for it to end.
+//!
+//! [`retry_after_ms`] and [`later`] are the whole policy, pure and on every
+//! target, so `tests/web.rs` gates them natively. The reader itself is wasm-only and
 //! `client-web` registers it as the default source before `AssetPlugin`.
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// How one try at a file failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,12 +48,49 @@ pub fn retry_after_ms(attempt: u32, failed: Failed) -> Option<u32> {
     BACKOFF_MS.get(attempt as usize).copied()
 }
 
+/// The held models a new body can see before it owns anything: the spawn kit,
+/// and the ones that lie on the ground (`props::PICKUP_GLB`).
+const FIRST_HELD: [&str; 7] = [
+    "bat.glb",
+    "torch.glb",
+    "stone.glb",
+    "metal_ore.glb",
+    "sulfur_ore.glb",
+    "wood.glb",
+    "mushrooms.glb",
+];
+
+/// May this file arrive after the world is on screen? Every other tool,
+/// weapon, garment and skin, and the carcasses: about a quarter of the
+/// models' bytes. **Nothing the loading screen waits for may be here**, and
+/// no icon: the desktop's splash waits for those.
+pub fn later(path: &str) -> bool {
+    match path.split_once("models/held/") {
+        Some((_, name)) => !FIRST_HELD.contains(&name),
+        None => path.ends_with("_carcass.glb"),
+    }
+}
+
+/// Up while the loading screen is ([`hold`], [`open`]).
+static HOLDING: AtomicBool = AtomicBool::new(false);
+
+/// The loading screen is up: keep the [`later`] files back.
+pub fn hold() {
+    HOLDING.store(true, Ordering::Relaxed);
+}
+
+/// The world is on screen: let them go.
+pub fn open() {
+    HOLDING.store(false, Ordering::Relaxed);
+}
+
 #[cfg(target_arch = "wasm32")]
 pub use wasm::{bytes, source};
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
 
     use bevy::asset::io::{
@@ -57,7 +100,7 @@ mod wasm {
     use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_futures::JsFuture;
 
-    use super::{retry_after_ms, Failed};
+    use super::{later, retry_after_ms, Failed, HOLDING};
     use crate::net::web::js_err;
 
     /// The default asset source for a page: files under `root`, relative to
@@ -109,6 +152,29 @@ mod wasm {
         let _ = JsFuture::from(wait).await;
     }
 
+    /// How often a held-back file looks again, and the longest it waits: a
+    /// path in [`later`] that turns out to be needed costs that and no more.
+    const HOLD_POLL_MS: u32 = 250;
+    const HOLD_MAX_MS: u32 = 60_000;
+
+    /// The gap between held-back files once they go. Each is parsed and its
+    /// maps decoded on the page's one thread, so a hundred at once would
+    /// stall the first seconds of play.
+    const HOLD_GAP_MS: u32 = 40;
+
+    /// Wait out the loading screen, then for this file's turn.
+    async fn wait_for_world() {
+        static TURN: AtomicU32 = AtomicU32::new(0);
+        let mut waited = 0;
+        while HOLDING.load(Ordering::Relaxed) && waited < HOLD_MAX_MS {
+            sleep_ms(HOLD_POLL_MS).await;
+            waited += HOLD_POLL_MS;
+        }
+        if waited > 0 {
+            sleep_ms(TURN.fetch_add(1, Ordering::Relaxed) * HOLD_GAP_MS).await;
+        }
+    }
+
     /// One file's whole body, with the reader's retries: `None` once it has
     /// failed for good. For the bytes the game reads itself rather than
     /// through Bevy (the sound bank's recordings, `render::audio`).
@@ -131,6 +197,9 @@ mod wasm {
     impl RetryingReader {
         async fn fetch(&self, path: PathBuf) -> Result<VecReader, AssetReaderError> {
             let url = path.to_string_lossy().into_owned();
+            if later(&url) {
+                wait_for_world().await;
+            }
             let mut attempt = 0;
             loop {
                 let (failed, why) = match once(&url).await {

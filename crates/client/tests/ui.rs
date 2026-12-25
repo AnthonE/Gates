@@ -1057,6 +1057,7 @@ fn built(placed: bool) -> Progress {
         scatter: (25, 25),
         clutter: (81, 81),
         far: true,
+        town: true,
         pipelines: 0,
     }
 }
@@ -1087,6 +1088,7 @@ fn the_bar_does_not_move_before_the_server_places_you() {
         scatter: (0, 25),
         clutter: (0, 81),
         far: false,
+        town: false,
         pipelines: 0,
     };
     assert_eq!(half.fraction(), 0.0);
@@ -1094,7 +1096,7 @@ fn the_bar_does_not_move_before_the_server_places_you() {
     // The same counters, placed: now the mean is the mean.
     let mut placed = half;
     placed.placed = true;
-    assert!((placed.fraction() - 1.0 / 3.0).abs() < 1e-6);
+    assert_eq!(placed.fraction(), 0.25);
 }
 
 #[test]
@@ -1125,6 +1127,47 @@ fn a_built_world_waits_for_its_pipelines() {
     assert_eq!(p.stage(), "Preparing shaders");
     p.pipelines = 0;
     assert!(p.done());
+}
+
+#[test]
+fn a_built_island_still_waits_for_the_gate_and_says_so() {
+    // The town is one 9 MB download, and the last to land on an ordinary
+    // line: the bar used to stand at 100% over "Entering" for all of it.
+    let mut p = built(true);
+    p.town = false;
+    p.pipelines = 3;
+    assert!(
+        !p.built(),
+        "a stalled pipeline count must not skip the town"
+    );
+    assert!(!p.done());
+    assert_eq!(p.fraction(), 0.75);
+    assert_eq!(p.stage(), "Fetching THE GATE");
+    // While there is island left to build, that is what it says.
+    p.clutter.0 = 0;
+    assert_eq!(p.stage(), "Building the island");
+}
+
+#[test]
+fn a_loading_tip_turns_over_and_the_first_hour_leads() {
+    use client::ui::load::{tip, FIRST_HOUR, TIPS, TIP_S};
+
+    for visit in [0, 3, 7, 1_798_163_201] {
+        let seen: Vec<_> = (0..TIPS.len())
+            .map(|n| tip(visit, n as f32 * TIP_S + 0.1))
+            .collect();
+        for (n, line) in seen.iter().enumerate() {
+            let first = TIPS[..FIRST_HOUR].contains(line);
+            assert_eq!(first, n < FIRST_HOUR, "visit {visit}, tip {n}: {line}");
+        }
+        let mut all = seen.clone();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), TIPS.len(), "visit {visit} repeats a tip");
+        assert_eq!(tip(visit, TIP_S * TIPS.len() as f32 + 0.1), seen[0]);
+    }
+    // A short wait still shows the next visit something else.
+    assert_ne!(tip(7, 0.0), tip(8, 0.0));
 }
 
 // ---------------------------------------------------------------------------

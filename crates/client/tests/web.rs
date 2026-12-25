@@ -225,3 +225,69 @@ fn a_broken_download_is_retried_and_a_missing_file_is_not() {
         "the reader is registered after DefaultPlugins"
     );
 }
+
+/// Which files a page may leave until the world is on screen
+/// (`asset_fetch::later`). The tree itself is the table: a model added to the
+/// wrong side of it shows up here.
+#[test]
+fn what_the_first_frame_shows_is_never_fetched_late() {
+    use client::render::asset_fetch::later;
+    use client::render::{props, town};
+
+    for path in [
+        "models/held/assault_rifle.glb",
+        "models/held/skins/ember_hatchet.glb",
+        "models/held/burlap_hood.glb",
+        "assets/models/held/hammer.glb",
+        "models/mob/fel/wolf_c_carcass.glb",
+    ] {
+        assert!(later(path), "{path} is in front of the first frame");
+    }
+    assert!(!later(town::TOWN_GLB), "the loading screen waits for this");
+    for (what, path, _) in props::PICKUP_GLB {
+        assert!(!later(path), "{what:?} lies on the ground: {path}");
+    }
+    // What the page warms is what it wants first.
+    let js = include_str!("../../client-web/web/app.js");
+    let list = js
+        .split_once("const WARM = [")
+        .and_then(|(_, r)| r.split_once("];"))
+        .expect("app.js has its WARM list")
+        .0;
+    let warm: Vec<_> = list.split('"').skip(1).step_by(2).collect();
+    assert!(warm.contains(&town::TOWN_GLB) && warm.contains(&"models/held/torch.glb"));
+    for path in &warm {
+        assert!(!later(path), "warmed and then held back: {path}");
+    }
+
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets"));
+    for path in &warm {
+        assert!(assets.join(path).is_file(), "no {path}");
+    }
+    // Everything outside the hand and the carcasses loads first: icons (the
+    // desktop's splash waits for them), shaders, textures, sites, props.
+    let mut dirs = vec![assets.to_path_buf()];
+    let mut late = 0;
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                dirs.push(p);
+                continue;
+            }
+            let rel = p
+                .strip_prefix(assets)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if later(&rel) {
+                late += 1;
+                assert!(
+                    rel.starts_with("models/held/") || rel.starts_with("models/mob/fel/"),
+                    "{rel} is held back"
+                );
+            }
+        }
+    }
+    assert!(late > 100, "only {late} files wait: the held models moved");
+}
