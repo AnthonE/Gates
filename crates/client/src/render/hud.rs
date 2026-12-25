@@ -1198,9 +1198,10 @@ fn claim_chip(
 
 /// What the hand's line adds to a ghost with no complaint of its own while
 /// you stand on somebody's ground. The ghost stays green: it stands up to
-/// a reach away, and its red is always a true refusal.
-fn claimed(core: &client_core::core::ClientCore) -> &'static str {
-    if core.claim.1 {
+/// a reach away, and its red is always a true refusal. Nothing for a ladder
+/// (`arch`, of a held deployable): that goes up on anyone's ground.
+fn claimed(blocked: bool, arch: Option<u8>) -> &'static str {
+    if blocked && arch != Some(sim_core::deploy::ARCH_LADDER) {
         "  — CLAIMED BY A HEARTH"
     } else {
         ""
@@ -3063,21 +3064,23 @@ pub fn update(
             // `R` turns only what stands freely; a door, a lock or an
             // insert goes where its doorway or box says. Kept while red,
             // when a turn is often what makes it fit.
-            let turns =
+            let def =
                 crate::ui::structure::row_for_item(&core.deploy_defs, core.deploy_defs_have, held)
-                    .is_some_and(|row| {
-                        matches!(
-                            core.deploy_defs.defs[row as usize].placement,
-                            sim_core::deploy::PLACE_GROUND
-                                | sim_core::deploy::PLACE_FOUNDATION
-                                | sim_core::deploy::PLACE_ANY
-                        )
-                    });
+                    .map(|row| core.deploy_defs.defs[row as usize]);
+            let turns = def.is_some_and(|d| {
+                matches!(
+                    d.placement,
+                    sim_core::deploy::PLACE_GROUND
+                        | sim_core::deploy::PLACE_FOUNDATION
+                        | sim_core::deploy::PLACE_ANY
+                )
+            });
+            let claimed = claimed(core.claim.1, def.map(|d| d.arch));
             match (why.is_empty(), turns) {
                 (true, true) => {
-                    format!("PLACE  {name}   (left click · [R] turn){}", claimed(core))
+                    format!("PLACE  {name}   (left click · [R] turn){claimed}")
                 }
-                (true, false) => format!("PLACE  {name}   (left click){}", claimed(core)),
+                (true, false) => format!("PLACE  {name}   (left click){claimed}"),
                 (false, true) => format!("PLACE  {name}  — {}   ([R] turn)", why.to_uppercase()),
                 (false, false) => format!("PLACE  {name}  — {}", why.to_uppercase()),
             }
@@ -3150,7 +3153,7 @@ pub fn update(
                             level,
                             height,
                             keys,
-                            claimed(core)
+                            claimed(core.claim.1, None)
                         )
                     } else {
                         format!(
@@ -6319,6 +6322,17 @@ mod tests {
         assert_eq!(claim_chip(own, false, false), None);
         assert_eq!(claim_chip(own, true, true), None, "UPKEEP says it");
         assert_eq!(claim_chip((false, false), true, false), None);
+    }
+
+    /// The hand's line warns of a refusal, and a ladder is not refused.
+    #[test]
+    fn a_ladder_in_hand_is_not_warned_off_a_claim() {
+        use sim_core::deploy::{ARCH_BOX, ARCH_LADDER};
+        assert_eq!(claimed(true, Some(ARCH_LADDER)), "");
+        for arch in [None, Some(ARCH_BOX)] {
+            assert!(claimed(true, arch).contains("CLAIMED"));
+            assert_eq!(claimed(false, arch), "");
+        }
     }
 
     /// Upkeep v2's readout: the hours are the least billed material's, an

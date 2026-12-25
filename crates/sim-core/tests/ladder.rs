@@ -6,7 +6,7 @@
 
 use sim_core::build::{
     self, BUILD_CELL_M, LEVEL_H_M, LOC_EDGE_ZLO, LOC_PLANE, SHAPE_DOORWAY, SHAPE_FLOOR,
-    SHAPE_FOUNDATION, SHAPE_WALL,
+    SHAPE_FOUNDATION, SHAPE_FRAME, SHAPE_HALF_WALL, SHAPE_LOW_WALL, SHAPE_WALL, SHAPE_WINDOW,
 };
 use sim_core::collide::{ColIndex, WALL_THICKNESS_M};
 use sim_core::combat::CombatContent;
@@ -119,6 +119,19 @@ impl Rig {
         );
     }
 
+    /// A step with a strafe in it.
+    fn drive(&mut self, yaw: u16, move_x: i8, move_z: i8) {
+        let f = InputFrame {
+            yaw,
+            pitch: 128,
+            move_x,
+            move_z,
+            ..InputFrame::default()
+        };
+        let mut occ = self.sc.occupants();
+        movement::step(SEED, haven(), &self.cols, &mut occ, &mut self.b, &f);
+    }
+
     fn steps(&mut self, n: usize, yaw: u16, move_z: i8, buttons: u16) {
         for _ in 0..n {
             self.step(yaw, move_z, buttons);
@@ -192,6 +205,109 @@ fn a_ladder_is_climbed_onto_the_roof_and_down_again() {
         assert!(ticks < 400, "never down: {}", r.y());
     }
     assert!((r.y() - foot).abs() < 0.3);
+}
+
+/// At an angle, or forward with a strafe held: anything that takes hold goes
+/// all the way up. Only a push along the rungs steps off the side.
+#[test]
+fn a_climb_at_an_angle_reaches_the_roof() {
+    let (x, z) = ladder_xz();
+    for deg in [-55.0f32, -30.0, -24.0, 24.0, 30.0, 55.0] {
+        let yaw = (deg / 360.0 * 65536.0) as i32 as u16;
+        let (fx, fz) = sim_core::yaw_dir(yaw);
+        let mut r = Rig::at_foot(SHAPE_WALL);
+        // Walking at the middle of the ladder.
+        r.b = Body::at(SEED, haven(), x - fx / fz * 0.8, z - 0.8);
+        let ticks = (0..300).find(|_| {
+            r.step(yaw, 127, 0);
+            r.on_roof()
+        });
+        assert!(ticks.is_some(), "{deg}: at {} of {}", r.y(), roof_y());
+    }
+    for strafe in [-127, 127] {
+        let mut r = Rig::at_foot(SHAPE_WALL);
+        r.climb_to(1.0);
+        let up = (0..300).find(|_| {
+            r.drive(IN, strafe, 127);
+            r.on_roof()
+        });
+        assert!(up.is_some(), "{strafe}: at {} of {}", r.y(), roof_y());
+
+        let mut r = Rig::at_foot(SHAPE_WALL);
+        r.climb_to(2.0);
+        let at = r.x();
+        r.drive(IN, strafe, 0);
+        let pace = (r.x() - at).abs() / DT;
+        assert!((pace - movement::RUNG_SPEED).abs() < 0.01, "{pace}");
+        for _ in 0..60 {
+            r.drive(IN, strafe, 0);
+        }
+        assert!(r.b.grounded, "a sideways push steps off");
+    }
+}
+
+/// A wall with no floor behind its top, straight on and at an angle: up,
+/// level across it, and down the far side as off any edge.
+#[test]
+fn a_ladder_takes_a_body_over_a_wall_with_no_roof() {
+    let line = CZ as f32 * BUILD_CELL_M;
+    for (shape, high) in [
+        (SHAPE_WALL, LEVEL_H_M),
+        (SHAPE_WINDOW, LEVEL_H_M),
+        (SHAPE_DOORWAY, LEVEL_H_M),
+        (SHAPE_FRAME, LEVEL_H_M),
+        (SHAPE_HALF_WALL, LEVEL_H_M * 0.5),
+        (SHAPE_LOW_WALL, LEVEL_H_M / 3.0),
+    ] {
+        for yaw in [IN, 0x1800, 0xE800] {
+            let (x, z) = ladder_xz();
+            let mut cols = ColIndex::new();
+            put(&mut cols, CX, CZ, 0, LOC_PLANE, SHAPE_FOUNDATION);
+            put(&mut cols, CX, CZ, 0, LOC_EDGE_ZLO, shape);
+            stand_ladder(&mut cols, x, z);
+            let mut r = Rig::new(cols, x, z - 0.5);
+            let (mut top, mut ticks) = (f32::MIN, 0);
+            while !(r.b.grounded && r.z() > line) {
+                r.step(yaw, 127, 0);
+                top = top.max(r.y());
+                ticks += 1;
+                assert!(ticks < 200, "{shape} {yaw}: {} {}", r.y(), r.z() - line);
+            }
+            let over = top - floor_y() - high;
+            assert!((-0.011..0.08).contains(&over), "{shape} {yaw}: {over}");
+            assert!((r.y() - floor_y()).abs() < 0.011);
+        }
+    }
+}
+
+/// Astride the wall it stays put, and goes back the way it came.
+#[test]
+fn a_body_on_top_of_a_wall_holds_and_turns_back() {
+    let (x, z) = ladder_xz();
+    let mut cols = ColIndex::new();
+    put(&mut cols, CX, CZ, 0, LOC_PLANE, SHAPE_FOUNDATION);
+    put(&mut cols, CX, CZ, 0, LOC_EDGE_ZLO, SHAPE_WALL);
+    stand_ladder(&mut cols, x, z);
+    let mut r = Rig::new(cols, x, z - 0.5);
+    let line = CZ as f32 * BUILD_CELL_M;
+    for _ in 0..200 {
+        if r.z() > line {
+            break;
+        }
+        r.step(IN, 127, 0);
+    }
+    let at = r.b;
+    r.steps(30, IN, 0, 0);
+    assert_eq!(r.b, at);
+    assert!(r.holding() && r.y() >= roof_y());
+    let mut ticks = 0;
+    while !r.b.grounded {
+        r.step(OUT, 127, 0);
+        assert_eq!(r.b.qvy, 0, "fell");
+        ticks += 1;
+        assert!(ticks < 200);
+    }
+    assert!(r.z() < z);
 }
 
 #[test]

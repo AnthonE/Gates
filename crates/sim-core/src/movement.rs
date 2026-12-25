@@ -120,13 +120,18 @@ pub const SWIM_CLIMB_M: f32 = 1.8;
 
 /// Up and down a ladder, m/s.
 pub const CLIMB_SPEED: f32 = 1.8;
-/// Along a ladder's rungs, m/s: 0.4 of a walk.
-pub const RUNG_SPEED: f32 = 1.12;
+/// Along a ladder's rungs, m/s: one position quantum a step.
+pub const RUNG_SPEED: f32 = 0.9;
 /// How square to a ladder the look must be to take hold of it, as a cosine:
 /// 60° either side. Walking past one along a wall does not.
 pub const LADDER_FACING: f32 = 0.5;
 /// How much of a full step into (or off) a ladder climbs it.
 const CLIMB_DEAD: f32 = 0.35;
+/// How far under the feet the top of a wall may be for a climber to be at
+/// it: more than a step climbs, less than the thinnest beam.
+const CREST_M: f32 = 0.1;
+/// How far behind a ladder's middle the wall it leans on is looked for.
+const LEAN_M: f32 = 0.5;
 
 /// Feet at `feet_y` are swimming.
 #[inline]
@@ -324,10 +329,13 @@ struct Climb {
 /// head rather than up the last of it. Crouched it walks on through, which
 /// is the way into a doorway somebody stood one across. Having hold, it goes
 /// up while it pushes into the ladder (down, looking well down) and down while
-/// it pushes away, whichever way it faces, and jumping lets go.
+/// it pushes away, whichever way it faces, and jumping lets go. Only a push
+/// that does neither goes along the rungs and off the side.
 ///
 /// It stays just clear of what the ladder leans on, so the head goes past a
 /// roof's edge and not into it, until there is a floor there to step over to.
+/// Where a wall ends with no floor behind it, the push carries the body level
+/// across its top and it drops down the far side.
 #[allow(clippy::too_many_arguments)]
 fn climb(
     seed: u64,
@@ -384,11 +392,31 @@ fn climb(
             stand = half;
         }
     }
+    // Up on the top of a wall with nothing to stand on: over it, level. The
+    // ladder's middle is this side of the wall, so past it the wall is behind.
+    let (mx, mz) = (x + l.ix * l.off, z + l.iz * l.off);
+    let crest = |side: f32| {
+        let (bx, bz) = (mx + l.ix * side * LEAN_M, mz + l.iz * side * LEAN_M);
+        let wall = |at: f32| collide::shot_blocked(seed, haven, cols, mx, mz, bx, bz, at, 0.0);
+        wall(y - CREST_M) && !wall(y) && !collide::blocked(seed, haven, cols, mx, mz, bx, bz, y)
+    };
+    if (vy > 0.0 && over.is_none() && crest(1.0)) || (holding && crest(-1.0)) {
+        let pace = push * WALK_SPEED * DT;
+        return Some(Climb {
+            dx: l.ix * pace,
+            dz: l.iz * pace,
+            vy: 0.0,
+            top: l.top,
+            over: None,
+        });
+    }
     let near = (l.off - stand).clamp(-WALK_SPEED * DT, WALK_SPEED * DT);
+    // Going up or down, a push at an angle does not walk it off the side.
+    let along = if vy == 0.0 { RUNG_SPEED * DT } else { 0.0 };
     let (sx, sz) = (wish.0 - l.ix * push, wish.1 - l.iz * push);
     Some(Climb {
-        dx: l.ix * near + sx * RUNG_SPEED * DT,
-        dz: l.iz * near + sz * RUNG_SPEED * DT,
+        dx: l.ix * near + sx * along,
+        dz: l.iz * near + sz * along,
         vy,
         top: l.top,
         over,
