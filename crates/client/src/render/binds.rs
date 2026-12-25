@@ -616,7 +616,7 @@ pub const FIXED: [(&str, &str); 14] = [
     ("LOOK", "Mouse (click to capture the pointer)"),
     (
         "USE / ATTACK",
-        "Left Mouse: swings, eats, places what is in your hand",
+        "Left Mouse: swings, eats, places what is in your hand; held, throws a grenade",
     ),
     (
         "AIM / BUILD",

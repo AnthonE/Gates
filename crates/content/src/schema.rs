@@ -689,8 +689,8 @@ pub struct Weapon {
 }
 
 /// A throw, `[weapon.throw]`. A grenade's is the left button held for
-/// `windup_ms`; a melee weapon's, the right mouse held for it, a click, and the weapon itself flies as an arrow does, to
-/// lie where it comes down. What it takes off a wall and what a head or a
+/// `windup_ms`; a melee weapon's, the right mouse held for it, then a click.
+/// The weapon itself flies as an arrow does, to lie where it comes down. What it takes off a wall and what a head or a
 /// leg is worth stay the row's own `structure`, `headshot_pct` and
 /// `limb_pct`.
 #[derive(Debug, Clone, Deserialize)]

@@ -123,7 +123,7 @@ const FEATHER: Mat = m(0xece6d8, 0.8, 0.0, Tex::Weave);
 const FEATHER_RED: Mat = m(0xb83a30, 0.8, 0.0, Tex::Weave);
 const FEATHER_BLUE: Mat = m(0x3a6ab8, 0.8, 0.0, Tex::Weave);
 const SOIL: Mat = m(0x4a3524, 1.0, 0.0, Tex::Speckle);
-const OLIVE: Mat = m(0x4a5632, 0.62, 0.15, Tex::Speckle);
+const OLIVE: Mat = m(0x76854a, 0.62, 0.1, Tex::Speckle);
 const TARP: Mat = m(0x5e6a3a, 0.9, 0.0, Tex::Weave);
 const LEAF: Mat = m(0x5f9a3a, 0.55, 0.0, Tex::Plain);
 const KERNEL: Mat = m(0xeec44a, 0.45, 0.0, Tex::Plain);
@@ -769,6 +769,7 @@ pub const NAMES: &[&str] = &[
     "road_signs",
     "tech_trash",
     "electric_fuse",
+    "f1_grenade",
     "blueprint",
     "pistol_round",
     "medical_syringe",
@@ -1331,15 +1332,17 @@ fn f1_grenade() -> Vec<Part> {
             xf([-0.003, 0.108, 0.0235], [0.0, 0.0, 78.0]),
         ),
     ];
-    // The cuts down it, sunk so that only the groove's floor shows dark.
+    // The cuts down it, following the egg and sunk to its grooves.
     for k in 0..8 {
         let a = (k as f32 + 0.5) * std::f32::consts::TAU / 8.0;
-        out.push(p(
-            cuboid(0.0022, 0.066, 0.004),
-            BLACK,
-            Transform::from_xyz(a.cos() * (wide - 0.0014), half, a.sin() * (wide - 0.0014))
-                .with_rotation(Quat::from_rotation_y(-a + std::f32::consts::FRAC_PI_2)),
-        ));
+        let path: Vec<Vec3> = (0..=16)
+            .map(|i| {
+                let y = 0.007 + i as f32 / 16.0 * 0.078;
+                let r = egg(y).max(0.012) - 0.0004;
+                Vec3::new(a.cos() * r, y, a.sin() * r)
+            })
+            .collect();
+        out.push(p(tube(&path, |_| 0.0011, 6), BLACK, Transform::IDENTITY));
     }
     out
 }

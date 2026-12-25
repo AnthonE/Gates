@@ -1177,11 +1177,8 @@ pub const HELD_MODELS: [HeldModelDef; 137] = [
         0.160,
         0.45,
         1.00,
-    )
-    .stroked(Stroke::Chop),
-    HeldModelDef::upright("f1_grenade", "", 0.130, 0.40, 1.00)
-        .stroked(Stroke::Chop)
-        .built(),
+    ),
+    HeldModelDef::upright("f1_grenade", "", 0.126, 0.40, 1.00).built(),
     // The beancan's body until it has its own.
     HeldModelDef::upright(
         SIGNAL_STEM,
