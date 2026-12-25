@@ -1473,6 +1473,9 @@ pub use voice::{
 ///
 /// A deployable's archetype is 6 bits (`ARCH_BITS`): the large box (31) and
 /// the double doors (32).
+///
+/// A catalog row carries one bit after `hurl_ticks`: whether what is thrown is
+/// a grenade (`ItemRow::lob`).
 pub const PROTO_VER: u16 = 159;
 
 /// Low bits of a player id that name its connection slot (v155). The rest,

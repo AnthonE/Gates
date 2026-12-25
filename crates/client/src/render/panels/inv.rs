@@ -82,9 +82,8 @@ use crate::ui::research::{self as research_ui, TableLine, UseAs};
 use crate::ui::slots::{
     container_bar, container_cols, container_name, container_title, count_badge, ghost_origin,
     looting, move_args, pip_fraction, quick_move_stack, refusal_text, refusal_text_in, spoken_kind,
-    supply_crate, take_only_bag, take_only_refused, takes_deposits, wear_slot_label,
-    wearable_here, world_container_title, worn_pct, worn_ward, worn_warmth, Drag, Grab, Quick,
-    Sweep,
+    supply_crate, take_only_bag, take_only_refused, takes_deposits, wear_slot_label, wearable_here,
+    world_container_title, worn_pct, worn_ward, worn_warmth, Drag, Grab, Quick, Sweep,
 };
 use sim_core::oven::OvenLayout;
 

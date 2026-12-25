@@ -69,8 +69,21 @@ pub struct SwingCadence {
     /// none. A hit landing before it may be the spear's, not a swing's.
     flying: f64,
     /// The aim was held for a throw on the last [`Self::hurl`]: the sim's
-    /// `Player::draw_on`, which says whether an aim carries on.
+    /// `Player::draw_on`, which says whether an aim carries on. For a
+    /// grenade ([`Self::lob`]) it is the left button that was held.
     aiming: bool,
+    /// This press has thrown its grenade (`Player::trigger_spent`).
+    spent: bool,
+}
+
+/// What the arm does with a grenade in hand ([`SwingCadence::lob`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lob {
+    Rest,
+    /// Drawn back, the windup running.
+    Winding,
+    /// It went this frame.
+    Thrown,
 }
 
 impl SwingCadence {
@@ -100,6 +113,28 @@ impl SwingCadence {
         self.next = tick_est + SWING_INTERVAL_TICKS as f64;
         self.flying = tick_est + f64::from(MAX_ARROW_LIFE_TICKS);
         true
+    }
+
+    /// One frame with a grenade in hand (`ranged::lob`): `held` is
+    /// `BTN_PRIMARY`, `windup` the row's `hurl_ticks`. One press throws one.
+    /// Call it, not [`Self::hurl`] or [`Self::poll`], on such a frame.
+    pub fn lob(&mut self, held: bool, tick_est: f64, windup: u8) -> Lob {
+        let began = held && !self.aiming;
+        self.aiming = held;
+        if began {
+            self.spent = false;
+            self.next = self.next.max(tick_est + f64::from(windup));
+        }
+        if !held || self.spent {
+            return Lob::Rest;
+        }
+        if tick_est < self.next {
+            return Lob::Winding;
+        }
+        self.spent = true;
+        self.next = tick_est + SWING_INTERVAL_TICKS as f64;
+        self.flying = tick_est + f64::from(MAX_ARROW_LIFE_TICKS);
+        Lob::Thrown
     }
 
     /// May a hit landing now be a spear this hand threw? While one can
@@ -233,6 +268,23 @@ mod tests {
             "a reconnect after a long-running shard left the arm on a cooldown \
              measured in somebody else's ticks"
         );
+    }
+
+    /// A grenade goes when the windup is up, one to a press, and a press let
+    /// go early throws none (`ranged::lob`).
+    #[test]
+    fn a_press_throws_one_grenade_after_its_windup() {
+        const WINDUP: u8 = 12;
+        let mut c = SwingCadence::default();
+        assert_eq!(c.lob(true, 100.0, WINDUP), Lob::Winding);
+        assert_eq!(c.lob(false, 105.0, WINDUP), Lob::Rest);
+        assert_eq!(c.lob(true, 106.0, WINDUP), Lob::Winding);
+        assert_eq!(c.lob(true, 117.9, WINDUP), Lob::Winding, "from the press");
+        assert_eq!(c.lob(true, 118.0, WINDUP), Lob::Thrown);
+        assert_eq!(c.lob(true, 118.0 + 2.0 * IVL, WINDUP), Lob::Rest, "held on");
+        assert_eq!(c.lob(false, 200.0, WINDUP), Lob::Rest);
+        assert_eq!(c.lob(true, 201.0, WINDUP), Lob::Winding);
+        assert_eq!(c.lob(true, 213.0, WINDUP), Lob::Thrown);
     }
 
     /// The spear's two pushes (`ranged::hurl`): an aim let go before its

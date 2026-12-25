@@ -831,7 +831,9 @@ impl Content {
                     w.id, w.range_m
                 )
             })?;
-            if reach_cm == 0 {
+            // A grenade with none is thrown and never planted.
+            let thrown_only = w.kind == WeaponKind::Throwable && w.throw.is_some();
+            if reach_cm == 0 && !thrown_only {
                 return Err(format!("bake: `{}` has no reach", w.id));
             }
             let structure = u16::try_from(w.structure)
@@ -841,6 +843,25 @@ impl Content {
             }
             let damage = u16::try_from(w.damage)
                 .map_err(|_| format!("bake: `{}` damage {} overflows u16", w.id, w.damage))?;
+            // The spear's throw, or a grenade's, in the round's units (`bake_ammo`):
+            // `validate` held every number to what the sim can fly.
+            if let Some(t) = &w.throw {
+                let rate2 = TICK_HZ * TICK_HZ;
+                let hurl = HurlDef {
+                    speed_mmpt: u16::try_from(t.speed_mps * 1000 / TICK_HZ)
+                        .map_err(|_| format!("bake: `{}` throw speed overflows u16", w.id))?,
+                    drop_mmpt2: u16::try_from((t.drop_mps2 * 1000 + rate2 / 2) / rate2)
+                        .map_err(|_| format!("bake: `{}` throw drop overflows u16", w.id))?,
+                    damage: u16::try_from(t.damage)
+                        .map_err(|_| format!("bake: `{}` throw damage overflows u16", w.id))?,
+                    windup_ticks: u8::try_from(u64::from(t.windup_ms) * u64::from(TICK_HZ) / 1000)
+                        .map_err(|_| format!("bake: `{}` throw windup overflows a byte", w.id))?,
+                };
+                if hurl.speed_mmpt == 0 || hurl.damage == 0 || hurl.windup_ticks == 0 {
+                    return Err(format!("bake: `{}` throws nothing", w.id));
+                }
+                cc.hurl[idx] = hurl;
+            }
             if w.kind == WeaponKind::Throwable {
                 // Seconds → ticks, the reach column's treatment: the
                 // division lives here so the sim reads an integer it never
@@ -919,25 +940,6 @@ impl Content {
                 lit_bonus,
                 wear,
             };
-            // The spear's throw, in the round's units (`bake_ammo`):
-            // `validate` held every number to what the sim can fly.
-            if let Some(t) = &w.throw {
-                let rate2 = TICK_HZ * TICK_HZ;
-                let hurl = HurlDef {
-                    speed_mmpt: u16::try_from(t.speed_mps * 1000 / TICK_HZ)
-                        .map_err(|_| format!("bake: `{}` throw speed overflows u16", w.id))?,
-                    drop_mmpt2: u16::try_from((t.drop_mps2 * 1000 + rate2 / 2) / rate2)
-                        .map_err(|_| format!("bake: `{}` throw drop overflows u16", w.id))?,
-                    damage: u16::try_from(t.damage)
-                        .map_err(|_| format!("bake: `{}` throw damage overflows u16", w.id))?,
-                    windup_ticks: u8::try_from(u64::from(t.windup_ms) * u64::from(TICK_HZ) / 1000)
-                        .map_err(|_| format!("bake: `{}` throw windup overflows a byte", w.id))?,
-                };
-                if hurl.speed_mmpt == 0 || hurl.damage == 0 || hurl.windup_ticks == 0 {
-                    return Err(format!("bake: `{}` throws nothing", w.id));
-                }
-                cc.hurl[idx] = hurl;
-            }
         }
         Ok(cc)
     }

@@ -123,6 +123,7 @@ const FEATHER: Mat = m(0xece6d8, 0.8, 0.0, Tex::Weave);
 const FEATHER_RED: Mat = m(0xb83a30, 0.8, 0.0, Tex::Weave);
 const FEATHER_BLUE: Mat = m(0x3a6ab8, 0.8, 0.0, Tex::Weave);
 const SOIL: Mat = m(0x4a3524, 1.0, 0.0, Tex::Speckle);
+const OLIVE: Mat = m(0x4a5632, 0.62, 0.15, Tex::Speckle);
 const TARP: Mat = m(0x5e6a3a, 0.9, 0.0, Tex::Weave);
 const LEAF: Mat = m(0x5f9a3a, 0.55, 0.0, Tex::Plain);
 const KERNEL: Mat = m(0xeec44a, 0.45, 0.0, Tex::Plain);
@@ -819,6 +820,7 @@ fn parts(name: &str) -> Option<Vec<Part>> {
         "road_signs" => road_signs(),
         "tech_trash" => tech_trash(),
         "electric_fuse" => fuse(),
+        "f1_grenade" => f1_grenade(),
         "blueprint" => blueprint(),
         "pistol_round" => rounds(),
         "medical_syringe" => syringe(),
@@ -1268,6 +1270,77 @@ fn sewing() -> Vec<Part> {
         STEEL,
         xf([0.02, 0.012, 0.09], [90.0, 0.0, 70.0]),
     ));
+    out
+}
+
+/// An F1: an olive egg cut into blocks, the fuse in its neck, the lever down
+/// its side and the pin's ring across it. Foot at the origin.
+fn f1_grenade() -> Vec<Part> {
+    // The egg, six bands with a groove between each.
+    let (half, wide) = (0.046f32, 0.029f32);
+    let egg = |y: f32| {
+        let v = ((y - half) / half).clamp(-1.0, 1.0);
+        wide * (1.0 - v.abs().powf(2.6)).max(0.0).powf(0.5)
+    };
+    let mut profile = vec![(0.0, 0.0), (0.012, 0.001)];
+    let bands = 6;
+    for i in 0..bands {
+        let (y0, y1) = (0.004 + i as f32 * 0.0142, 0.004 + (i + 1) as f32 * 0.0142);
+        profile.push((egg(y0 + 0.003).max(0.012), y0 + 0.002));
+        profile.push((egg(y1 - 0.003).max(0.012), y1 - 0.002));
+        if i + 1 < bands {
+            profile.push((egg(y1) - 0.0035, y1));
+        }
+    }
+    profile.push((0.0, 2.0 * half));
+    let mut out = vec![
+        p(lathe(&profile, 40), OLIVE, Transform::IDENTITY),
+        // The neck and the fuse's head.
+        p(cyl(0.0115, 0.014), OLIVE, xf([0.0, 0.094, 0.0], [0.0; 3])),
+        p(cyl(0.0095, 0.018), STEEL, xf([0.0, 0.108, 0.0], [0.0; 3])),
+        p(
+            cuboid(0.02, 0.009, 0.013),
+            STEEL,
+            xf([0.002, 0.119, 0.0], [0.0; 3]),
+        ),
+        // The lever: over the head, then down the side.
+        p(
+            cuboid(0.03, 0.0022, 0.011),
+            DARK_STEEL,
+            xf([0.012, 0.1245, 0.0], [0.0; 3]),
+        ),
+        p(
+            cuboid(0.0022, 0.034, 0.011),
+            DARK_STEEL,
+            xf([0.0295, 0.109, 0.0], [0.0, 0.0, 9.0]),
+        ),
+        p(
+            cuboid(0.0022, 0.048, 0.011),
+            DARK_STEEL,
+            xf([0.0325, 0.069, 0.0], [0.0, 0.0, -1.5]),
+        ),
+        // The pin through the head and its ring.
+        p(
+            cyl(0.0016, 0.026),
+            STEEL,
+            xf([-0.003, 0.114, 0.0], [90.0, 0.0, 0.0]),
+        ),
+        p(
+            torus(0.0014, 0.0115),
+            STEEL,
+            xf([-0.003, 0.108, 0.0235], [0.0, 0.0, 78.0]),
+        ),
+    ];
+    // The cuts down it, sunk so that only the groove's floor shows dark.
+    for k in 0..8 {
+        let a = (k as f32 + 0.5) * std::f32::consts::TAU / 8.0;
+        out.push(p(
+            cuboid(0.0022, 0.066, 0.004),
+            BLACK,
+            Transform::from_xyz(a.cos() * (wide - 0.0014), half, a.sin() * (wide - 0.0014))
+                .with_rotation(Quat::from_rotation_y(-a + std::f32::consts::FRAC_PI_2)),
+        ));
+    }
     out
 }
 

@@ -430,7 +430,7 @@ pub static SPECS: [Spec; COUNT] = [
     spec(
         Action::ThrowCharge,
         "throw_charge",
-        "THROW A CHARGE",
+        "PLANT A CHARGE",
         HANDS,
         [k(KeyCode::KeyX), None],
     ),

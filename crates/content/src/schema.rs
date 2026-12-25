@@ -682,13 +682,14 @@ pub struct Weapon {
     /// How a firearm handles — trigger, pellets, cone, falloff, recoil.
     /// Required on every firearm and refused on everything else.
     pub gun: Option<GunSpec>,
-    /// The weapon thrown (Rust's spear): only on a melee row
-    /// (`sim_core::combat::HurlDef`, `ranged::hurl`).
+    /// The weapon thrown: Rust's spear on a melee row (`ranged::hurl`), a
+    /// grenade on a throwable one (`ranged::lob`; `range_m = 0` there is one
+    /// that cannot be planted). `sim_core::combat::HurlDef`.
     pub throw: Option<ThrowSpec>,
 }
 
-/// A melee weapon's throw, `[weapon.throw]`: the right mouse held for
-/// `windup_ms`, a click, and the weapon itself flies as an arrow does, to
+/// A throw, `[weapon.throw]`. A grenade's is the left button held for
+/// `windup_ms`; a melee weapon's, the right mouse held for it, a click, and the weapon itself flies as an arrow does, to
 /// lie where it comes down. What it takes off a wall and what a head or a
 /// leg is worth stay the row's own `structure`, `headshot_pct` and
 /// `limb_pct`.
@@ -702,7 +703,7 @@ pub struct ThrowSpec {
     pub drop_mps2: u32,
     /// What it hits a body or an animal for.
     pub damage: u32,
-    /// Milliseconds the right mouse must be held before it can be thrown.
+    /// Milliseconds the button must be held before it can be thrown.
     pub windup_ms: u32,
 }
 

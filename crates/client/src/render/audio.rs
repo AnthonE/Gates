@@ -1705,7 +1705,13 @@ pub fn shots(
         // a firearm. Which projectile weapon is the hand's: a crossbow is
         // heard as one (`projectile_cue`).
         let mut cue = shot_cue(speed_mmpt, low);
+        // Slower than any arrow is a throw (a spear, a grenade): the arm's
+        // whoosh, and your own arm has made it already (`viewmodel`).
+        let thrown = cue == Cue::ShotBow && speed_mmpt < THROWN_MMPT;
         let at = if shooter == core.player_id {
+            if thrown && !core.spectating() {
+                continue;
+            }
             // Your gunshot was heard when it broke; the shard's word on it
             // is not a second report.
             if protocol::shot_is_gun(speed_mmpt, low) && !core.spectating() {
@@ -1751,10 +1757,17 @@ pub fn shots(
         } else {
             continue;
         };
+        if thrown && cue == Cue::ShotBow {
+            cue = Cue::Swing;
+        }
         let d = eye.pos.distance(Vec3::from(at));
         sound.play(Request::at(far_layer(cue, d), at));
     }
 }
+
+/// Slower than this out of the hand, mm a tick (30 m/s), was thrown: the
+/// slowest arrow leaves at 50 m/s and the hardest throw at 22.
+const THROWN_MMPT: u16 = 1000;
 
 /// A flying shot's cue by what loosed it: a crossbow in the hand is a
 /// crossbow, a rocket launcher a rocket's launch, anything else that flies

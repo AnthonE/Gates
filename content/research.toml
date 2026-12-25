@@ -202,6 +202,12 @@ item = "item.revolver"
 cost = 30
 requires = "item.pistol_ammo"
 
+# Their F1 descends from the beancan, which is our tier 1: a cross-tier link,
+# so a root of the second tree.
+[[research]]
+item = "item.grenade_f1"
+cost = 60
+
 # Rust's guns (guns v1): the pistols and SMGs off the revolver's line, the
 # shotgun off the pistol round, the launcher on its own.
 [[research]]

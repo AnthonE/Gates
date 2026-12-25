@@ -2033,6 +2033,7 @@ pub fn decode_into(w: &mut World, blob: &[u8]) -> Result<(), WorldSaveError> {
             },
             expires,
             dir,
+            lit: cond != 0 && w.combat.held_lob(item).is_some(),
         };
     }
 

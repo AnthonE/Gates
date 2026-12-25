@@ -602,7 +602,8 @@ pub fn resolve(
     if aimed.0.is_none() {
         let mark = core.beacons[sim_core::beacon::BEACON_COFFER].as_ref();
         let tick = core.server_tick_est();
-        let coffer = interact::resolve_coffer([x, y, z], core.haven(), mark, core.coffer_cold, tick);
+        let coffer =
+            interact::resolve_coffer([x, y, z], core.haven(), mark, core.coffer_cold, tick);
         if coffer.verb != interact::Verb::None {
             aimed.0 = coffer;
         }
@@ -1930,6 +1931,12 @@ fn repair_near(net: &Net, near: &Option<Target>, toast: &mut Toast) -> bool {
 /// client carries no fuse table and inventing one would be a countdown that
 /// disagrees with the charge.
 fn throw_near(net: &Net, near: &Option<Target>, toast: &mut Toast) {
+    let core = &net.session.core;
+    let held = core.inv[(net.sel as usize).min(core.inv.len() - 1)];
+    if crate::ui::hold::only_thrown(&core.catalog, held) {
+        toast.warn("hold left click to throw it");
+        return;
+    }
     let Some(t) = near else {
         toast.warn("nothing to plant one on");
         return;
@@ -2111,7 +2118,11 @@ fn take_or_pull(
                 core.interp.sample(id, at, &mut rs).then_some((rs.x, rs.z))
             }
         },
-        |g| lying.is_none_or(|r| r((g.qx, g.qy, g.qz), g.dir)),
+        // A lit grenade is in nobody's reach (`GroundItems::in_reach`).
+        |g| {
+            !core.catalog.row(g.item as usize).live(g.cond)
+                && lying.is_none_or(|r| r((g.qx, g.qy, g.qz), g.dir))
+        },
     );
     pick.stamp_teaches(&core.research);
     pick

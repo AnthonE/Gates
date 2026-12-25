@@ -777,13 +777,18 @@ pub struct Hurled {
     pub qx: i32,
     pub qy: i32,
     pub qz: i32,
-    /// The item, as it left the hand.
+    /// The item, as it left the hand. A grenade's ([`lob`]) carries the
+    /// ticks left on its fuse in `cond`, zero if it ran out in the air, and
+    /// its thrower in `data`.
     pub stack: ItemStack,
     /// The way it was flying if it **stuck** in the world (a trunk, a wall,
     /// the dirt), `spent::stick_dir`'s byte an axis. Zero for one that
     /// falls: out of a body or an animal, off a drum, out of flight.
     pub dir: [i8; 3],
 }
+
+/// How far over the ground a grenade lying on it looks out from, millimetres.
+pub const LOB_EYE_MM: u16 = 300;
 
 /// Where an exploding round came down, handed to `World` to blow up
 /// (`charge::blast`) for [`Ignite`]'s reason: a blast needs the piece and
@@ -799,6 +804,10 @@ pub struct Boom {
     pub blast: crate::combat::RoundBlast,
     /// The piece it struck, if it struck one: it takes the whole blast.
     pub struck: Option<Struck>,
+    /// A grenade's: how far over the spot it looks out from, millimetres.
+    /// What is behind a wall from there is not hurt. `None` for a rocket,
+    /// which reaches everything in its radius.
+    pub eye_mm: Option<u16>,
 }
 
 impl Lit {
@@ -821,6 +830,7 @@ impl Lit {
             item: 0,
             blast: crate::combat::RoundBlast::NONE,
             struck: None,
+            eye_mm: None,
         }; MAX_ARROWS],
         nb: 0,
         hurls: [Hurled {
@@ -1253,7 +1263,7 @@ pub fn hurl(
     room: bool,
 ) -> bool {
     let Some((def, melee)) = cc.held_hurl(held_item(p)) else {
-        return false;
+        return lob(tick, cc, arrows, events, p, room);
     };
     if crate::movement::swimming(&p.body) || p.frame.buttons & BTN_AIM == 0 {
         return false;
@@ -1300,11 +1310,90 @@ pub fn hurl(
     if (thrown.item as usize) < cc.cond_max.len() && cc.cond_max[thrown.item as usize] > 0 {
         thrown.cond = thrown.cond.saturating_sub(melee.wear);
     }
+    arrows.a[ix] = Arrow {
+        structure: melee.structure,
+        head_pct: melee.head_pct,
+        limb_pct: melee.limb_pct,
+        ..thrown_arrow(p, &def, thrown, events)
+    };
+    true
+}
 
+/// **Throw the grenade in hand** (`CombatContent::held_lob`): the left button
+/// held for the row's windup, and one leaves the hand, live. It knocks what
+/// it hits for the throw's `damage` and stops there; its fuse runs from the
+/// throw, in the air and on the ground (`World::land_hurls`, `arm_lobs`).
+///
+/// Always `true` with a grenade in hand: it is never swung. One press throws
+/// one (`Player::trigger_spent`), so a button held a moment long does not
+/// send the next after it.
+fn lob(
+    tick: u64,
+    cc: &CombatContent,
+    arrows: &mut Arrows,
+    events: &mut EventQueue,
+    p: &mut Player,
+    room: bool,
+) -> bool {
+    let Some((def, charge)) = cc.held_lob(held_item(p)) else {
+        return false;
+    };
+    if p.frame.buttons & BTN_PRIMARY == 0 {
+        p.trigger_spent = false;
+        return true;
+    }
+    let held_on = p.draw_on == tick;
+    p.draw_on = tick + 1;
+    if !held_on {
+        p.trigger_spent = false;
+        p.next_swing = p.next_swing.max(tick + u64::from(def.windup_ticks));
+    }
+    if p.trigger_spent || tick < p.next_swing {
+        return true;
+    }
+    p.trigger_spent = true;
+    p.next_swing = tick + crate::gather::SWING_INTERVAL_TICKS;
+    // Space first, `hurl`'s rule: refused, it stays in the hand.
+    let Some(ix) = arrows.free_for(p.id).filter(|_| room) else {
+        return true;
+    };
+    let sel = (p.frame.sel as usize).min(INV_SLOTS - 1);
+    let thrown = ItemStack {
+        count: 1,
+        ..p.inv[sel]
+    };
+    p.inv[sel].count -= 1;
+    if p.inv[sel].count == 0 {
+        p.inv[sel] = ItemStack::EMPTY;
+    }
+    arrows.a[ix] = Arrow {
+        // One over the fuse: the tick it is thrown on flies too, and `land`
+        // reads what is left as `life - 1` wherever it stops.
+        life: charge.fuse_ticks.saturating_add(1),
+        ..thrown_arrow(p, &def, thrown, events)
+    };
+    true
+}
+
+/// `thrown` leaving `p`'s hand along the look, and the `EV_SHOT` that says
+/// so. It hits for the throw's own damage and nothing on a wall. The client
+/// knows it for a throw by what the shooter held (`render::tracer::thrown`).
+fn thrown_arrow(
+    p: &Player,
+    def: &crate::combat::HurlDef,
+    thrown: ItemStack,
+    events: &mut EventQueue,
+) -> Arrow {
     let (fx, fz) = yaw_dir(p.frame.yaw);
     let (ch, sv) = pitch_dir(p.frame.pitch);
     let speed = def.speed_mmpt as f32;
-    arrows.a[ix] = Arrow {
+    events.push(
+        EV_SHOT,
+        p.id,
+        (p.frame.yaw as u32) << 8 | p.frame.pitch as u32,
+        (def.speed_mmpt as u32) << 16 | def.drop_mmpt2 as u32,
+    );
+    Arrow {
         qx: p.body.qx * (POS_XZ_Q * MM_PER_M) as i32,
         qy: p.body.qy * (POS_Y_Q * MM_PER_M) as i32 + eye_mm(p.crouched()),
         qz: p.body.qz * (POS_XZ_Q * MM_PER_M) as i32,
@@ -1316,22 +1405,13 @@ pub fn hurl(
         item: thrown.item,
         round: thrown.item,
         damage: def.damage,
-        structure: melee.structure,
-        head_pct: melee.head_pct,
-        limb_pct: melee.limb_pct,
+        structure: 0,
+        head_pct: 100,
+        limb_pct: 100,
         life: MAX_ARROW_LIFE_TICKS,
         flown: 0,
         hurled: thrown,
-    };
-    // The client knows it for a throw by what the shooter held
-    // (`render::tracer::thrown`).
-    events.push(
-        EV_SHOT,
-        p.id,
-        (p.frame.yaw as u32) << 8 | p.frame.pitch as u32,
-        (def.speed_mmpt as u32) << 16 | def.drop_mmpt2 as u32,
-    );
-    true
+    }
 }
 
 /// Retire a stopped arrow: break it, or hand it to `spent` to come to rest
@@ -1369,6 +1449,21 @@ fn land(
     // keeps only a round): it comes down whole, where it stopped, for
     // `World` to lay. Out of a body it falls; only one that met the world
     // stays stuck where it went in.
+    if a.hurled.count > 0 && cc.held_lob(a.hurled.item).is_some() {
+        // A grenade falls where it stopped, its fuse still running.
+        lit.hurl(Hurled {
+            qx: a.qx,
+            qy: a.qy,
+            qz: a.qz,
+            stack: ItemStack {
+                cond: a.life.saturating_sub(1),
+                data: a.owner,
+                ..a.hurled
+            },
+            dir: [0; 3],
+        });
+        return;
+    }
     if a.hurled.count > 0 {
         lit.hurl(Hurled {
             qx: a.qx,
@@ -1393,6 +1488,7 @@ fn land(
             item: a.item,
             blast,
             struck,
+            eye_mm: None,
         });
         return;
     }

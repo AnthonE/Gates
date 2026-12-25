@@ -2932,6 +2932,14 @@ impl ClientCore {
         self.gitems.entries()
     }
 
+    /// The thrown grenades lying with their fuses burning
+    /// (`GroundItemRec::lit`), which are nobody's to pick up.
+    pub fn lit_grenades(&self) -> impl Iterator<Item = &WireGItem> {
+        self.ground_items()
+            .iter()
+            .filter(|g| self.catalog.row(g.item as usize).live(g.cond))
+    }
+
     /// The arrows standing in bodies — which body, and where in it and which
     /// way in its own frame (wire v94).
     pub fn lodged(&self) -> &[WireLodged] {

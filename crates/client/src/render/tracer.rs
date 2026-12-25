@@ -110,8 +110,11 @@ struct Flight {
     /// A rocket rather than an arrow (guns v1): drawn fat, trailing smoke
     /// and burning at the tail.
     rocket: bool,
-    /// The `ui::hold::HELD_MODELS` row of a thrown spear: drawn as itself.
+    /// The `ui::hold::HELD_MODELS` row of a thrown spear or grenade: drawn as
+    /// itself.
     hurled: Option<usize>,
+    /// It is a grenade: it tumbles, and is gone when it blows.
+    lob: bool,
 }
 
 /// The pool. Entities are spawned once and reused.
@@ -216,6 +219,7 @@ impl Tracers {
             carry: 0.0,
             rocket: false,
             hurled: None,
+            lob: false,
         };
         self.last = ix;
         true
@@ -227,9 +231,37 @@ impl Tracers {
     }
 
     /// Draw the flight just claimed as the thrown weapon of held model `row`.
-    pub fn hurled_last(&mut self, row: usize) {
-        self.slots[self.last].hurled = Some(row);
+    pub fn hurled_last(&mut self, row: usize, lob: bool) {
+        let f = &mut self.slots[self.last];
+        (f.hurled, f.lob) = (Some(row), lob);
     }
+
+    /// Something blew up at `at` (metres): a grenade drawn there was it.
+    pub fn blown(&mut self, at: Vec3) {
+        for f in self.slots.iter_mut().filter(|f| f.lob && f.life != 0) {
+            let p = Vec3::new(f.qx as f32, f.qy as f32, f.qz as f32) / MM_PER_M;
+            if p.distance(at) < BLOWN_M {
+                f.linger = f32::MIN_POSITIVE;
+            }
+        }
+    }
+}
+
+/// How far a drawn grenade may be from its own blast, metres: a few ticks of
+/// flight.
+const BLOWN_M: f32 = 3.0;
+
+/// How fast a grenade tumbles, radians a tick.
+const TUMBLE: f32 = 0.42;
+
+/// Where a grenade is drawn with its middle at `at`, `ticks` into a flight
+/// along `dir`: end over end about the axis across it.
+pub fn tumbled(at: Vec3, dir: Vec3, ticks: f32, def: &HeldModelDef) -> Transform {
+    let across = Vec3::Y.cross(dir).try_normalize().unwrap_or(Vec3::X);
+    let turn = Quat::from_axis_angle(across, ticks * TUMBLE);
+    Transform::from_translation(at - turn * Vec3::Y * (def.height_m * def.scale * 0.5))
+        .with_rotation(turn)
+        .with_scale(Vec3::splat(def.scale))
 }
 
 /// How long after a throw the hand is still taken for the thrower's, seconds:
@@ -328,6 +360,15 @@ pub fn launch(
     if let Some(i) = own.filter(|&i| core.catalog.row(i as usize).hurls()) {
         *spear = Some((i, now));
     }
+    for i in feed.impacts() {
+        if i.kind == sim_core::ranged::IMPACT_BLAST {
+            pool.blown(Vec3::new(
+                i.qx as f32 * sim_core::movement::POS_XZ_Q,
+                i.qy as f32 * sim_core::movement::POS_Y_Q,
+                i.qz as f32 * sim_core::movement::POS_XZ_Q,
+            ));
+        }
+    }
     if feed.shots().is_empty() {
         return;
     }
@@ -391,10 +432,12 @@ pub fn launch(
             let seen = core.interp.sample(shooter, back, &mut rs);
             (held, rs.held.filter(|_| seen))
         };
-        let row = thrown(&core.catalog, held, then)
-            .and_then(|i| crate::ui::hold::held_model_of(&core.catalog, Some(i)));
-        if let Some(row) = row {
-            pool.hurled_last(row);
+        let row = thrown(&core.catalog, held, then).and_then(|i| {
+            let row = crate::ui::hold::held_model_of(&core.catalog, Some(i))?;
+            Some((row, core.catalog.row(i as usize).lob))
+        });
+        if let Some((row, lob)) = row {
+            pool.hurled_last(row, lob);
         } else if super::audio::gun_cue(&core.catalog, held) == Some(crate::sound::Cue::ShotRocket)
         {
             pool.rocket_last();
@@ -534,6 +577,8 @@ pub fn fly(
                 *vis = Visibility::Hidden;
                 continue;
             }
+            // A grenade falls from where it stopped, already on the wire.
+            Some(true) if f.lob => f.linger = LINGER_S * 0.4,
             Some(true) => f.linger = LINGER_S,
             None if f.life == 0 => {
                 *vis = Visibility::Hidden;
@@ -566,12 +611,18 @@ pub fn fly(
         if let Some((i, _)) = spear {
             let def = &HELD_MODELS[i];
             let stuck = stopped == Some(true);
-            let tip = if stuck { pos + dir * STUCK_M } else { pos };
-            *tf = hurled_transform(tip, dir, def);
-            let flown = f32::from(sim_core::limits::MAX_ARROW_LIFE_TICKS - f.life)
-                * Vec3::new(f.vx as f32, f.vy as f32, f.vz as f32).length()
-                / MM_PER_M;
-            let show = if stuck || flown > def.height_m * def.scale {
+            let ticks = f32::from(sim_core::limits::MAX_ARROW_LIFE_TICKS - f.life);
+            *tf = if f.lob {
+                tumbled(pos, dir, ticks + f.carry, def)
+            } else {
+                let tip = if stuck { pos + dir * STUCK_M } else { pos };
+                hurled_transform(tip, dir, def)
+            };
+            let flown =
+                ticks * Vec3::new(f.vx as f32, f.vy as f32, f.vz as f32).length() / MM_PER_M;
+            // A grenade is out of the thrower's face, not only out of the eye.
+            let clear = if f.lob { 0.6 } else { def.height_m * def.scale };
+            let show = if stuck || flown > clear {
                 Visibility::Visible
             } else {
                 Visibility::Hidden
@@ -652,6 +703,31 @@ mod tests {
         assert_eq!(thrown(&c, bow, spear), None, "a bow drawn since shot it");
         assert_eq!(thrown(&c, bow, None), None);
         assert_eq!(thrown(&c, None, bow), None);
+    }
+
+    /// Its middle rides the flight whatever way up it is, and it turns.
+    #[test]
+    fn a_grenade_tumbles_about_its_middle_and_goes_with_its_blast() {
+        let def = HELD_MODELS.iter().find(|d| d.key == "f1_grenade").unwrap();
+        let (at, dir) = (Vec3::new(3.0, 2.0, 1.0), Vec3::new(0.6, 0.0, 0.8));
+        for t in [0.0, 3.0, 7.5] {
+            let tf = tumbled(at, dir, t, def);
+            let mid = tf.transform_point(Vec3::Y * def.height_m * 0.5);
+            assert!(mid.abs_diff_eq(at, 1e-4), "{mid:?}");
+        }
+        let up = tumbled(at, dir, 7.5, def).rotation * Vec3::Y;
+        assert!(up.y < 0.0, "over by now: {up:?}");
+
+        let mut pool = Tracers::default();
+        for lob in [true, false] {
+            assert!(pool.claim([10.0, 5.0, 10.0], 0, 128, 566, 11));
+            pool.hurled_last(0, lob);
+        }
+        pool.blown(Vec3::new(30.0, 5.0, 10.0));
+        assert!(pool.slots[..2].iter().all(|f| f.linger == 0.0));
+        pool.blown(Vec3::new(10.0, 6.0, 11.0));
+        assert!(pool.slots[0].linger > 0.0, "the grenade that blew");
+        assert_eq!(pool.slots[1].linger, 0.0, "a spear in the same place");
     }
 
     #[test]

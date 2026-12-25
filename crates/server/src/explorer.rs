@@ -6745,6 +6745,7 @@ impl Survivor {
             if (p[0] - around[0]).hypot(p[2] - around[1]) > PICK_AROUND_M
                 || self.loot_job.skips(g.id)
                 || best.is_some_and(|(b, ..)| d >= b)
+                || core.catalog.row(g.item as usize).live(g.cond)
             {
                 continue;
             }

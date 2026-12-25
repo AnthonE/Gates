@@ -52,7 +52,7 @@ use super::route::{into_deeper_water, Route, Step};
 use super::tracks::{aims_at, clear_line, eye_m, Band, Heard, Sight};
 use super::tracks::{Sound, Species, Track, Tracks, AIM_MISS_M, CLOSING_MPS};
 use super::wiki::{Book, Page};
-use super::{aim, cover};
+use super::{aim, cover, doors};
 use client_core::core::ClientCore;
 use protocol::{EntityState, BAG_KIND_PACK};
 use sim_core::backpack::LOOT_REACH_M;
@@ -162,6 +162,12 @@ pub const PAIR_TICKS: u32 = 3 * TICK_HZ / 2;
 /// person's startle. A blow that lands is answered at once, as it always
 /// was, and a shot while already running from fire keeps it running.
 pub const STARTLE_TICKS: u32 = TICK_HZ / 4;
+
+/// A lit grenade this near is run from: past the widest blast
+/// (`limits::BLAST_MAX_CM`) by a stride or two.
+const GRENADE_NEAR_M: f32 = sim_core::limits::BLAST_MAX_CM as f32 * 0.01 + 2.0;
+/// ...for this long, which is past any thrown fuse.
+const GRENADE_RUN_TICKS: u32 = 4 * TICK_HZ;
 /// Turned toward a blow this long ago and nobody found who struck it: it
 /// came from further off than a swing, and is run from as a shot is. About
 /// what slow hands take to come round and the eyes to pick a body out.
@@ -648,6 +654,8 @@ pub struct Combat {
     /// Since when a shot at a weaving player has been ready but for the
     /// moment in its weave.
     held_shot: Option<u32>,
+    /// The lit grenade by me, and since when ([`Self::dodge_grenade`]).
+    grenade: Option<(u32, u32)>,
     /// A bred brain making the fight-or-run call ([`Combat::set_tactics`]).
     tactics: Option<Box<sim_core::genome::Net>>,
     /// Its last choice: the choice, since when, and against which body.
@@ -777,6 +785,7 @@ impl Combat {
             drawer: None,
             glance: None,
             held_shot: None,
+            grenade: None,
             tactics: None,
             tactic: None,
             rng: Pcg32::new(0, 0),
@@ -1061,6 +1070,7 @@ impl Combat {
         self.size_up(tracks, kit.book, me, tick);
         self.listen(tracks, kit, me, tick);
         self.take_fire(me, tick);
+        self.dodge_grenade(core, kit, me, tick);
         match self.mode {
             Mode::Idle | Mode::Downed | Mode::Heal => {
                 self.mode = Mode::Idle;
@@ -1148,6 +1158,41 @@ impl Combat {
                 });
             }
         }
+    }
+
+    /// A grenade hissing on the ground near enough to hurt, with no wall
+    /// between: drop everything and run from it, once a startle has passed.
+    fn dodge_grenade(&mut self, core: &ClientCore, kit: &Kit, me: [f32; 3], tick: u32) {
+        let near = core
+            .lit_grenades()
+            .map(|g| {
+                let at = [g.qx as f32, g.qy as f32, g.qz as f32];
+                let at = [at[0] * POS_XZ_Q, at[1] * POS_Y_Q, at[2] * POS_XZ_Q];
+                (flat(me, at).hypot(at[1] - me[1]), g.id, at)
+            })
+            .filter(|n| n.0 <= GRENADE_NEAR_M)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, id, at)) = near.filter(|_| !in_zone(kit, me)) else {
+            self.grenade = None;
+            return;
+        };
+        let since = match self.grenade {
+            Some((was, since)) if was == id => since,
+            _ => tick,
+        };
+        self.grenade = Some((id, since));
+        // Taken up once: the run goes on by itself.
+        if tick.wrapping_sub(since) != STARTLE_TICKS
+            || doors::walled_between(core, [me[0], me[2]], [at[0], at[2]])
+        {
+            return;
+        }
+        self.run(
+            Mode::Escape,
+            tick.wrapping_sub(FLEE_TICKS - GRENADE_RUN_TICKS),
+            yaw_toward(me[0] - at[0], me[2] - at[2]),
+        );
+        (self.threat, self.cover, self.draw) = (None, None, None);
     }
 
     /// Take up a shot at me once the startle has passed, at once if a blow
@@ -3504,6 +3549,58 @@ mod tests {
             home_ground: false,
             town,
         }
+    }
+
+    /// A grenade with its fuse burning by its feet is run from after a
+    /// startle, straight away from it; one gone out, or lying further off
+    /// than it reaches, is not.
+    #[test]
+    fn a_lit_grenade_is_run_from_and_a_dud_is_not() {
+        let book = book();
+        let kit = spear_kit(&book, Town::NONE);
+        let mut catalog = protocol::ItemCatalog::EMPTY;
+        let row = protocol::ItemRow {
+            hurl_ticks: 12,
+            lob: true,
+            ..protocol::ItemRow::EMPTY
+        };
+        catalog.set(0, b"F1 Grenade", row).unwrap();
+        catalog.count = 1;
+        let runs = |east_m: f32, cond: u16| {
+            let mut core = Box::new(ClientCore::new(1, 1, 0));
+            core.catalog = catalog;
+            let recs = [protocol::event::WireGItem {
+                id: 5,
+                qx: (east_m / POS_XZ_Q) as i32,
+                count: 1,
+                cond,
+                ..Default::default()
+            }];
+            let mut buf = [0u8; protocol::MAX_EVENT_MSG_BYTES];
+            let n = protocol::encode_event_gitem_sync(true, &recs, &mut buf).unwrap();
+            core.on_stream(&buf[..n]).unwrap();
+            assert_eq!(core.ground_items().len(), 1);
+            let mut tracks = Tracks::new();
+            tracks.reset(1, 1);
+            tracks.place([0.0; 3]);
+            let mut route = Route::new();
+            let body = EntityState::default();
+            let mut combat = Combat::new(Temperament::Defensive);
+            for tick in 10..10 + STARTLE_TICKS {
+                let a = combat.assess(&mut core, &body, &tracks, &mut route, &kit, tick);
+                assert_eq!(a, Assess::Calm, "startled, at {tick}");
+            }
+            let tick = 10 + STARTLE_TICKS;
+            combat.assess(&mut core, &body, &tracks, &mut route, &kit, tick);
+            combat.retreat().map(|(_, away)| away)
+        };
+        let away = runs(2.0, 60).expect("it runs");
+        assert!(
+            off(away, yaw_toward(-1.0, 0.0)) <= GLANCE_CONE,
+            "along {away}"
+        );
+        assert_eq!(runs(2.0, 0), None, "a dud");
+        assert_eq!(runs(9.0, 60), None, "too far off to hurt");
     }
 
     /// Shot at by a body it has not seen, it does what a person does:
