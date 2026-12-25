@@ -29,7 +29,7 @@ use sim_core::collide::{Part, PART_BITS};
 use sim_core::combat::{ARMOR_MAX_PCT, HURT_SECTORS, WEAR_NONE};
 use sim_core::craft::{CraftContent, CraftJob, RecipeDef, CLASS_MAX, CLASS_OTHER, STATION_MAX};
 use sim_core::deploy::{
-    BagAnchor, DeployContent, DeployDef, DeployRec, ARCH_LIGHT, BAG_CAP, MATTER_MAX, PLACE_FRAME,
+    BagAnchor, DeployContent, DeployDef, DeployRec, ARCH_MAX, BAG_CAP, MATTER_MAX, PLACE_FRAME,
 };
 use sim_core::frame::Frame;
 use sim_core::gather::ItemStack;
@@ -1192,8 +1192,9 @@ const DEPLOY_DEFS_COUNT_BITS: u32 = 4;
 /// values are now forgeable, so the decoder range-checks the field — the
 /// same shape `PLACEMENT_BITS` took one version earlier, and for the same
 /// reason: a width with slack is a width that has to be policed.
-/// Widened 4 → 5 in wire v97 for `ARCH_BARRICADE` = 16.
-const ARCH_BITS: u32 = 5;
+/// Widened 4 → 5 in wire v97 for `ARCH_BARRICADE` = 16, and 5 → 6 in v159
+/// for `ARCH_DOUBLE_DOOR` = 32.
+const ARCH_BITS: u32 = 6;
 /// Widened 2 → 3 in wire v28: `PLACE_DOOR` is the fifth placement class
 /// (lock v1) and two bits held exactly four. Three of the eight values
 /// are now forgeable, so the decoder range-checks the field, which two
@@ -4126,7 +4127,7 @@ pub fn encode_event_deploy_defs(
     // content can bake.
     w.write(heat_radius_cm as u32, 16)?;
     for def in dc.defs[first..first + count].iter() {
-        if def.arch > ARCH_LIGHT || def.placement > PLACE_FRAME || def.hp == 0 {
+        if def.arch > ARCH_MAX || def.placement > PLACE_FRAME || def.hp == 0 {
             return Err(WireError::Range);
         }
         if def.n_costs as usize > MAX_DEPLOY_COSTS || def.matter > MATTER_MAX {
@@ -7620,7 +7621,7 @@ pub fn decode_event(buf: &[u8]) -> Result<EventMsg, WireError> {
                 let matter = r.read(MATTER_BITS)? as u8;
                 let item = r.read(16)? as u16;
                 let n_costs = r.read(DEPLOY_COSTS_BITS)? as u8;
-                if arch > ARCH_LIGHT
+                if arch > ARCH_MAX
                     || placement > PLACE_FRAME
                     || hp == 0
                     || n_costs as usize > MAX_DEPLOY_COSTS
@@ -12075,15 +12076,17 @@ mod wire_domains {
             home: "deploy.rs",
             prefix: "pub const ARCH_",
             ty: ": u8 = ",
-            exempt: &[],
+            // The bound itself, `ARCH_MAX`, is not an archetype.
+            exempt: &["MAX"],
             // 17 → 18 at wire v99: `ARCH_PLANTER`; 19 at v103: `ARCH_TURRET`;
             // 20 at v118: `ARCH_VENDING`; 22 at v123: the barbed barricade and
             // the floor spikes; 23 at v126: the rug; 24 at v135: the water
             // catcher.
             min_members: 24,
             bits: ARCH_BITS,
-            // 23 -> 30 at wire v150: electricity's seven parts.
-            live_max: 30,
+            // 23 -> 30 at wire v150: electricity's seven parts; -> 32 at v159:
+            // the large box and the double doors.
+            live_max: 32,
         },
         Domain {
             what: "deploy matter",

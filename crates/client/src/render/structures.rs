@@ -396,7 +396,7 @@ pub fn deploy_size(arch: usize) -> Vec3 {
 // so these transfer 1:1 with no scale conversion. Nothing in the sim reads
 // this table — `deploy_size` has two callers, the build ghost and its test —
 // so a row is a render fact and moving one costs no wire byte and no replay.
-const DEPLOY: [([f32; 3], Color, f32, f32); 31] = [
+const DEPLOY: [([f32; 3], Color, f32, f32); sim_core::deploy::ARCH_MAX as usize + 1] = [
     // 0 · sleeping bag. A human-length bedroll laid flat: it must be longer
     // than a player is tall or it reads as a floor mat. 1.2 was shorter than
     // the body that spawns on it. The 0.32 thickness is the pillow end, not
@@ -421,9 +421,7 @@ const DEPLOY: [([f32; 3], Color, f32, f32); 31] = [
     // 2 · storage box. A chest is wider than deep; the old square 1.0 x 1.0
     // footprint is why it read as a cube. the reference `storageandtoolchest`
     // shows the same shape language — clearly wide, clearly shallow.
-    // ⚠ `box_small` and `box_large` share this archetype, so they draw at one
-    // size. Splitting them costs an `ARCH_*` and a `PROTO_VER` bump; filed in
-    // §open rather than taken here.
+    // The large box is row 31.
     (
         [1.2, 0.65, 0.7],
         Color::srgb(0.478, 0.361, 0.227),
@@ -589,6 +587,20 @@ const DEPLOY: [([f32; 3], Color, f32, f32); 31] = [
     ([0.3, 0.2, 0.2], Color::srgb(0.302, 0.302, 0.322), 0.6, 0.5),
     ([0.3, 0.2, 0.2], Color::srgb(0.302, 0.322, 0.302), 0.6, 0.5),
     ([0.4, 0.15, 0.4], Color::srgb(0.851, 0.820, 0.702), 0.4, 0.2),
+    // 31 · large box: half as long again as the small one and waist high,
+    // `DEPLOY_VOL`'s row, in its wood.
+    ([1.9, 0.9, 0.9], Color::srgb(0.478, 0.361, 0.227), 0.85, 0.0),
+    // 32 · double doors: the garage door's rectangle, both leaves shut.
+    (
+        [
+            WALL_THICKNESS_M * 0.5,
+            LEVEL_H_M - FRAME_RIM_M,
+            BUILD_CELL_M - 2.0 * FRAME_RIM_M,
+        ],
+        Color::srgb(0.420, 0.290, 0.169),
+        0.82,
+        0.0,
+    ),
 ];
 
 /// The death backpack (`backpack.rs`) — a low canvas bundle where a body
@@ -2498,6 +2510,8 @@ pub const DEPLOY_ASSET: [Option<&str>; DEPLOY.len()] = [
     Some("models/deploy/splitter.glb"),  // 28 splitter
     Some("models/deploy/combiner.glb"),  // 29 root combiner
     Some("models/deploy/light.glb"),     // 30 ceiling light
+    None,                                // 31 large box
+    None,                                // 32 double doors: `double_door_mesh`
 ];
 
 /// The auto turret's steel base, which the town's sentries stand on too

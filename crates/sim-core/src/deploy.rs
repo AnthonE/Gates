@@ -206,6 +206,14 @@ pub const ARCH_SPLITTER: u8 = 28;
 pub const ARCH_COMBINER: u8 = 29;
 /// A ceiling light: lit with its draw met, the rest passed on.
 pub const ARCH_LIGHT: u8 = 30;
+/// The large storage box: a chest of its own size with the widest store
+/// ([`box_slots`]).
+pub const ARCH_BOX_LARGE: u8 = 31;
+/// Double doors: two leaves for a wall frame. The sim treats them as the
+/// garage door; wood or metal is the row's matter.
+pub const ARCH_DOUBLE_DOOR: u8 = 32;
+/// The last archetype: what every table is sized by and the wire bounds on.
+pub const ARCH_MAX: u8 = ARCH_DOUBLE_DOOR;
 
 /// The blocked volume of each archetype, `[w, h, d]` full extents in
 /// metres, centred on the deploy's cell centre with its base at the
@@ -228,7 +236,7 @@ pub const ARCH_LIGHT: u8 = 30;
 /// the comparison that item said could not exist while the sim had no
 /// table. Sim truth now: a row here is a collision change (wall 5 —
 /// `test_replay` moves with it, deliberately).
-pub const DEPLOY_VOL: [[f32; 3]; 31] = [
+pub const DEPLOY_VOL: [[f32; 3]; ARCH_MAX as usize + 1] = [
     [0.0, 0.0, 0.0],     // 0 bag — walk-over
     [1.54, 1.8, 0.92],   // 1 hearth — Rust's cupboard, as tall as you
     [1.2, 0.65, 0.7],    // 2 box
@@ -260,6 +268,8 @@ pub const DEPLOY_VOL: [[f32; 3]; 31] = [
     [0.0, 0.0, 0.0],     // 28 splitter — walk-over
     [0.0, 0.0, 0.0],     // 29 root combiner — walk-over
     [0.0, 0.0, 0.0],     // 30 ceiling light — hangs, walk-over
+    [1.9, 0.9, 0.9],     // 31 large box
+    [0.0, 0.0, 0.0],     // 32 double doors — edge insert
 ];
 
 /// The blocked volume of `arch` as `(half_w, h, half_d)`, or `None` for

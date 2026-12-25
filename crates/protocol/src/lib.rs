@@ -1460,6 +1460,9 @@ pub use voice::{
 ///
 /// `SUB_WORK_DEF` carries one bit after `countdown`: the island ends
 /// `works::LAST_LEAD_TICKS` after this work's hour (`WorkDef::ends`).
+///
+/// A deployable's archetype is 6 bits (`ARCH_BITS`): the large box (31) and
+/// the double doors (32).
 pub const PROTO_VER: u16 = 159;
 
 /// Low bits of a player id that name its connection slot (v155). The rest,
