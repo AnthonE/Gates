@@ -375,6 +375,9 @@ pub const PENDING_REMOVALS_CAP: usize = 256;
 /// beside its empty-hand code (`protocol::HELD_NONE`). Every per-item table
 /// in `World` grows with it.
 pub const MAX_ITEM_DEFS: usize = 192;
+/// Items refilled by a cell rather than mended (`craft::ChargeDef`). The bake
+/// refuses a fifth.
+pub const MAX_CHARGED: usize = 4;
 
 /// Rounds one weapon may list in `weapons.toml`'s `ammo` (`RangedDef::ammo`).
 ///

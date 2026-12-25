@@ -640,7 +640,7 @@ fn alone_with(k: usize, n: usize) -> (World, Landmark, usize) {
 
 /// One tick with player 1 held at local (`lx`, `lz`) of the lab's floor,
 /// walking on the spot if `gait` says so.
-fn hold(w: &mut World, m: &Landmark, at: (f32, f32, f32), gait: i8, buttons: u16) {
+fn hold(w: &mut World, m: &Landmark, at: (f32, f32, f32), gait: i8, buttons: u8) {
     w.players[0].body = stand(m, at.0, at.1, at.2);
     let seq = w.tick as u16;
     w.tick(&[Command::Input {
@@ -651,6 +651,7 @@ fn hold(w: &mut World, m: &Landmark, at: (f32, f32, f32), gait: i8, buttons: u16
             move_z: gait,
             ..InputFrame::default()
         },
+        favour: 0,
     }]);
 }
 
@@ -666,7 +667,7 @@ fn off(w: &World, m: &Landmark, slot: usize, at: (f32, f32, f32)) -> f32 {
 #[test]
 fn a_lurcher_hears_steps_and_nothing_else() {
     let at = (2.0, FLOOR_Y, -0.8);
-    let noticed = |gait: i8, buttons: u16| {
+    let noticed = |gait: i8, buttons: u8| {
         let (mut w, m, slot) = alone_with(1, 0);
         assert_eq!(w.mobs.m[slot].kind, mob::MOB_LURCHER);
         for _ in 0..20 * TICK_HZ {
@@ -693,8 +694,8 @@ fn a_lurcher_hears_steps_and_nothing_else() {
 /// were and finds nobody.
 #[test]
 fn a_lurcher_loses_who_stops_and_goes_to_the_last_step() {
-    let last = (4.0, FLOOR_Y, -1.6);
-    let aside = (8.2, FLOOR_Y, 0.3);
+    let last = (2.5, FLOOR_Y, -1.6);
+    let aside = (6.8, FLOOR_Y, 0.3);
     let (mut w, m, slot) = alone_with(1, 0);
     let mut t = 0;
     while w.mobs.m[slot].target != 0 || off(&w, &m, slot, last) > 4.5 {

@@ -128,6 +128,14 @@ pub struct Item {
     /// `condition_max = 0`: one field cannot be both.
     #[serde(default)]
     pub cond_carries: Option<CondCarries>,
+    /// The item that refills this one's condition, one a go
+    /// (`sim_core::craft::ChargeDef`), where no recipe makes it and so no
+    /// bench can mend it. Absent is an item that takes no charge.
+    #[serde(default)]
+    pub charged_by: Option<String>,
+    /// How much of `condition_max` one puts back, per cent.
+    #[serde(default)]
+    pub charge_pct: u32,
 }
 
 /// An item whose stack `cond` is data (`sim_core::gather::GatherContent::cond_cap`).

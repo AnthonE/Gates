@@ -21,12 +21,10 @@
 //! for `viewmodel_arms.rs`'s reason: a number typed into a gate is a second
 //! copy of the thing under test.
 
-use client::render::mobs::{PIG_H_M, PIG_LEN_M, STAG_H_M, STAG_LEN_M, WOLF_H_M, WOLF_LEN_M};
 use client::render::dwellers::{LURCHER_SCALE, WARDEN_SCALE};
+use client::render::mobs::{PIG_H_M, PIG_LEN_M, STAG_H_M, STAG_LEN_M, WOLF_H_M, WOLF_LEN_M};
 use client::render::stray::SCALE;
-use sim_core::mob::{
-    MOB_CARRIER, MOB_LURCHER, MOB_PIG, MOB_STAG, MOB_STRAY, MOB_WARDEN, MOB_WOLF,
-};
+use sim_core::mob::{MOB_CARRIER, MOB_LURCHER, MOB_PIG, MOB_STAG, MOB_STRAY, MOB_WARDEN, MOB_WOLF};
 
 /// The baked roster, off `content/`.
 fn mobs() -> sim_core::mob::MobContent {

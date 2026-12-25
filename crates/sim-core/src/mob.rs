@@ -963,7 +963,7 @@ impl MobContent {
             habitat_pm: [0; terrain::BIOMES],
             body_r_cm: 93,
             body_h_cm: 133,
-            orbit_cm: 300,
+            orbit_cm: 400,
             hear: Self::LAB_EARS,
             ..c.defs[MOB_STRAY as usize]
         };

@@ -252,3 +252,4 @@ more (`ci/bake_icons.py` fetches from GitHub).
 | `humming_blade.png` | `lorc/broadsword`, the longsword's recoloured |
 | `still_helm.png` | `lorc/visored-helm`, the coffee can's recoloured |
 | `bright_draught.png` | `lorc/standing-potion`, the tonic's recoloured |
+| `warm_cell.png` | `ci/icons/strange_gear.py` (ours) |

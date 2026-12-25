@@ -1193,10 +1193,9 @@ fn leash(slot: usize, def: &MobDef) -> (i64, f32) {
     match crate::mob::guard_leash_cm(slot) {
         Some(cm) => (cm, terrain::LAND_MIN_H),
         // Its row's leash if that is the shorter: the warden keeps close.
-        None if crate::mob::is_lab_slot(slot) => (
-            crate::lab::LEASH_CM.min(def.roam_cm),
-            terrain::LAND_MIN_H,
-        ),
+        None if crate::mob::is_lab_slot(slot) => {
+            (crate::lab::LEASH_CM.min(def.roam_cm), terrain::LAND_MIN_H)
+        }
         None => (def.roam_cm, terrain::BEACH_MAX_H),
     }
 }

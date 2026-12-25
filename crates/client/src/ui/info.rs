@@ -178,7 +178,11 @@ pub fn stats(row: ItemRow, stack: ItemStack, loaded: Option<u16>) -> Vec<Stat> {
     if row.cond_max > 0 {
         let pct = (stack.cond as u32 * 100 / row.cond_max as u32).min(100);
         out.push(Stat {
-            label: "CONDITION",
+            label: if row.charged_by != 0 {
+                "CHARGE"
+            } else {
+                "CONDITION"
+            },
             value: format!("{pct}%"),
             frac: Some(pct as f32 / 100.0),
         });
@@ -204,7 +208,8 @@ pub enum Act {
     Attach,
     /// Take the gun in hand's attachment `bit` off.
     Detach(u8),
-    /// Mend this worn item at a workbench (`craft::repair_item`).
+    /// Mend this worn item at a workbench, or refill it from a cell
+    /// (`craft::repair_item`, both).
     Repair,
     Split,
     Drop,
@@ -239,7 +244,8 @@ pub struct Ctx {
     /// The stack is the gun in hand, and the attachment bit in each of its
     /// slots (`combat::MOD_*`).
     pub fitted: [Option<u8>; 4],
-    /// The stack is worn and a recipe prices its mend ([`Repair::Quote`]).
+    /// The stack is worn and there is a way to mend it ([`Repair::Quote`],
+    /// [`Repair::Charge`]).
     pub repair: bool,
 }
 
@@ -277,7 +283,8 @@ pub fn actions(row: ItemRow, stack: ItemStack, ctx: Ctx) -> Vec<(Act, &'static s
             out.push((Act::Unload, "Unload ammo"));
         }
         if ctx.repair {
-            out.push((Act::Repair, "Repair"));
+            let charged = row.charged_by != 0;
+            out.push((Act::Repair, if charged { "Charge" } else { "Repair" }));
         }
         if stack.count > 1 && ctx.room {
             out.push((Act::Split, "Split stack"));
@@ -294,6 +301,9 @@ pub enum Repair {
     Nothing,
     /// Worn, and no recipe makes it (loot only): it can never be mended.
     Never,
+    /// Worn, and one of this item puts some back, bench or none
+    /// (`craft::ChargeDef`).
+    Charge(u16),
     /// Worn: recipe row `recipe` prices the mend at `rows[..n]`, the sim's
     /// own `craft::repair_cost`.
     Quote {
@@ -303,11 +313,16 @@ pub enum Repair {
     },
 }
 
-/// The bench repair of `stack`, whose item's ceiling is `cond_max`, priced
-/// off the client's recipe table (the drip carries the share, wire v157).
-pub fn repair(cc: &CraftContent, cond_max: u16, stack: ItemStack) -> Repair {
+/// The repair of `stack`, whose catalog row is `row`: what refills it, or
+/// the bench's price off the client's recipe table (the drip carries the
+/// share, wire v157).
+pub fn repair(cc: &CraftContent, row: &ItemRow, stack: ItemStack) -> Repair {
+    let cond_max = row.cond_max;
     if stack.count == 0 || cond_max == 0 || stack.cond >= cond_max || cc.repair_pct == 0 {
         return Repair::Nothing;
+    }
+    if let Some(cell) = row.charge_cell() {
+        return Repair::Charge(cell);
     }
     let Some(recipe) = repair_recipe(cc, stack.item) else {
         return Repair::Never;
@@ -333,6 +348,10 @@ pub fn repair_line(catalog: &ItemCatalog, repair: Repair) -> Option<String> {
     match repair {
         Repair::Nothing => None,
         Repair::Never => Some("Nothing makes it, so it cannot be repaired.".to_string()),
+        Repair::Charge(cell) => Some(format!(
+            "Takes one {}",
+            crate::ui::craft::item_label(catalog, cell)
+        )),
         Repair::Quote { rows, n, .. } => {
             let cost: Vec<String> = rows[..n]
                 .iter()
@@ -343,6 +362,16 @@ pub fn repair_line(catalog: &ItemCatalog, repair: Repair) -> Option<String> {
             Some(format!("Repair at a workbench: {}", cost.join(", ")))
         }
     }
+}
+
+/// Why the shard would refuse this charge: no `cell` in the pack.
+pub fn charge_blocked(
+    inv: &[ItemStack; INV_SLOTS],
+    catalog: &ItemCatalog,
+    cell: u16,
+) -> Option<String> {
+    (sim_core::craft::inv_count(inv, cell) == 0)
+        .then(|| format!("it takes a {}", crate::ui::craft::item_label(catalog, cell)))
 }
 
 /// Why the shard would refuse this mend where the player stands, in its own
@@ -429,25 +458,29 @@ mod tests {
             cond: 0,
             ..ItemStack::default()
         };
-        let Repair::Quote { recipe, rows, n } = repair(&cc, 100, worn) else {
+        let row = |cond_max| ItemRow {
+            cond_max,
+            ..ItemRow::EMPTY
+        };
+        let Repair::Quote { recipe, rows, n } = repair(&cc, &row(100), worn) else {
             panic!("a broken item a recipe makes is quoted");
         };
         assert_eq!((recipe, n), (1, 2));
         assert_eq!(&rows[..n], &[(1, 1), (2, 1)], "20% of each, rounded up");
         assert_eq!(
-            repair(&cc, 100, ItemStack { cond: 100, ..worn }),
+            repair(&cc, &row(100), ItemStack { cond: 100, ..worn }),
             Repair::Nothing
         );
-        assert_eq!(repair(&cc, 0, worn), Repair::Nothing, "never wears");
+        assert_eq!(repair(&cc, &row(0), worn), Repair::Nothing, "never wears");
         assert_eq!(
-            repair(&cc, 100, ItemStack { item: 9, ..worn }),
+            repair(&cc, &row(100), ItemStack { item: 9, ..worn }),
             Repair::Never
         );
         let unbaked = CraftContent {
             repair_pct: 0,
             ..cc
         };
-        assert_eq!(repair(&unbaked, 100, worn), Repair::Nothing);
+        assert_eq!(repair(&unbaked, &row(100), worn), Repair::Nothing);
 
         let acts = actions(
             ItemRow::EMPTY,
@@ -470,6 +503,53 @@ mod tests {
             acts.iter().all(|a| a.0 != Act::Repair),
             "only from the pack"
         );
+    }
+
+    /// Gear that runs on a cell is never told a bench could mend it, nor that
+    /// nothing can: its bar is its charge, the verb is Charge, and the line
+    /// names the cell, which a press without one says it wants.
+    #[test]
+    fn the_card_offers_a_charge_for_what_no_bench_mends() {
+        let cc = CraftContent::probe_fixture();
+        let mut catalog = ItemCatalog::default();
+        catalog.set(4, b"Warm Cell", ItemRow::EMPTY).unwrap();
+        let gear = ItemRow {
+            cond_max: 100,
+            stack_max: 1,
+            charged_by: 5,
+            ..ItemRow::EMPTY
+        };
+        // Item 9: no recipe makes it.
+        let low = ItemStack {
+            item: 9,
+            count: 1,
+            cond: 40,
+            ..ItemStack::default()
+        };
+        let mend = repair(&cc, &gear, low);
+        assert_eq!(mend, Repair::Charge(4));
+        assert_eq!(
+            repair_line(&catalog, mend).as_deref(),
+            Some("Takes one Warm Cell")
+        );
+        let full = ItemStack { cond: 100, ..low };
+        assert_eq!(repair(&cc, &gear, full), Repair::Nothing);
+        let card = Ctx {
+            repair: true,
+            ..ctx(CONT_SELF)
+        };
+        assert!(actions(gear, low, card).contains(&(Act::Repair, "Charge")));
+        assert!(stats(gear, low, None).iter().any(|s| s.label == "CHARGE"));
+        let mut inv = [ItemStack::default(); INV_SLOTS];
+        assert!(charge_blocked(&inv, &catalog, 4)
+            .unwrap()
+            .contains("Warm Cell"));
+        inv[3] = ItemStack {
+            item: 4,
+            count: 1,
+            ..ItemStack::default()
+        };
+        assert_eq!(charge_blocked(&inv, &catalog, 4), None);
     }
 
     /// The card says why a mend would be refused, in the shard's order.

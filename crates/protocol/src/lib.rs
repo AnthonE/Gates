@@ -1474,6 +1474,9 @@ pub use voice::{
 /// Two species live in the labs (`mob::MOB_LURCHER`, `mob::MOB_WARDEN`): the
 /// heli's and the sentries' kinds move up two (7, 8), a bag's look widens to
 /// four bits, and `BAG_KIND_BODY` and `BAG_KIND_CRATE` move to 8 and 9.
+///
+/// A catalog row carries `charged_by` in 8 bits after `hurl_ticks`: the item
+/// that refills it, plus one (`craft::ChargeDef`).
 pub const PROTO_VER: u16 = 159;
 
 /// Low bits of a player id that name its connection slot (v155). The rest,

@@ -29,7 +29,8 @@
 use crate::deploy::{DeployContent, Deploys, ARCH_FURNACE};
 use crate::gather::{inv_add_spilling, GatherContent, ItemStack};
 use crate::limits::{
-    CRAFT_COUNT_MAX, CRAFT_QUEUE, INV_SLOTS, MAX_ITEM_DEFS, MAX_RECIPES, MAX_RECIPE_INPUTS,
+    CRAFT_COUNT_MAX, CRAFT_QUEUE, INV_SLOTS, MAX_CHARGED, MAX_ITEM_DEFS, MAX_RECIPES,
+    MAX_RECIPE_INPUTS,
 };
 use crate::world::{EventQueue, Player, EV_CRAFT_DONE, EV_CRAFT_REFUSED};
 
@@ -227,6 +228,28 @@ pub struct CraftContent {
     /// `globals.item_repair_cost_pct`). Zero is an unbaked table, and a
     /// repair refuses there rather than mending free.
     pub repair_pct: u16,
+    /// The gear no recipe makes that runs on a cell instead ([`ChargeDef`]).
+    pub charges: [ChargeDef; MAX_CHARGED],
+}
+
+/// A worn item refilled by spending another: strange gear and the Warm Cell.
+/// Its condition is its charge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChargeDef {
+    pub gear: u16,
+    /// What fills it, one a go.
+    pub cell: u16,
+    /// Condition one of them puts back, hundredths of a point. Zero is an
+    /// empty row.
+    pub points: u16,
+}
+
+impl ChargeDef {
+    pub const NONE: Self = Self {
+        gear: 0,
+        cell: 0,
+        points: 0,
+    };
 }
 
 impl CraftContent {
@@ -236,7 +259,16 @@ impl CraftContent {
         recipes: [RecipeDef::INERT; MAX_RECIPES],
         recipe_count: 0,
         repair_pct: 0,
+        charges: [ChargeDef::NONE; MAX_CHARGED],
     };
+
+    /// What `item` is refilled by, if it is.
+    pub fn charge_of(&self, item: u16) -> Option<ChargeDef> {
+        self.charges
+            .iter()
+            .find(|c| c.points > 0 && c.gear == item)
+            .copied()
+    }
 
     /// Synthetic table for the parity/replay/alloc gates, over the gather
     /// probe fixture's 8 items (fixture, not game content). **Row 2 is
@@ -729,6 +761,10 @@ pub fn repair_cost(
 /// item's full ceiling: Rust also lowers that ceiling on each repair, which
 /// needs a per-stack field we do not have. A success says nothing of its
 /// own, `skin::reskin`'s way: the inventory diff carries the new condition.
+///
+/// Gear that runs on a cell ([`ChargeDef`]) is refilled here instead, by
+/// spending one from the pack: no bench, no blueprint, and no more than its
+/// ceiling.
 #[allow(clippy::too_many_arguments)]
 pub fn repair_item(
     cc: &CraftContent,
@@ -748,6 +784,15 @@ pub fn repair_item(
     let cond_max = gc.cond_max_of(stack.item);
     if cond_max == 0 || stack.cond >= cond_max || cc.repair_pct == 0 {
         events.push(EV_CRAFT_REFUSED, p.id, REFUSE_CR_RECIPE, 0);
+        return;
+    }
+    if let Some(c) = cc.charge_of(stack.item) {
+        if inv_count(&p.inv, c.cell) == 0 {
+            events.push(EV_CRAFT_REFUSED, p.id, REFUSE_CR_INPUTS, 0);
+            return;
+        }
+        inv_take(&mut p.inv, c.cell, 1);
+        p.inv[s].cond = stack.cond.saturating_add(c.points).min(cond_max);
         return;
     }
     let Some(recipe) = repair_recipe(cc, stack.item) else {
@@ -1104,6 +1149,47 @@ mod tests {
             (37, 9),
             "nothing taken"
         );
+    }
+
+    /// Gear that runs on a cell takes exactly one a go, no bench and no
+    /// blueprint, up to its ceiling and never past it, keeping its skin; whole
+    /// it takes none, and with none in the pack it says it is short.
+    #[test]
+    fn a_cell_refills_what_no_recipe_makes() {
+        let (mut cc, gc) = repair_fixture();
+        // Item 0 wears and nothing makes it; item 1 fills three-fifths of it.
+        let gc = GatherContent {
+            cond_max: {
+                let mut c = gc.cond_max;
+                c[0] = 1000;
+                c
+            },
+            ..gc
+        };
+        cc.charges[1] = ChargeDef {
+            gear: 0,
+            cell: 1,
+            points: 600,
+        };
+        let dc = DeployContent::probe_fixture();
+        let mut p = player(&[(4, 1), (1, 3)]);
+        p.inv[5] = worn(0, 0);
+        let go = |p: &mut Player| {
+            let mut ev = EventQueue::default();
+            repair_item(&cc, &gc, &dc, &Deploys::new(), p, 5, &mut ev);
+            ev.entries().first().map(|e| (e.code, e.b))
+        };
+        assert_eq!(go(&mut p), None);
+        assert_eq!((p.inv[5], inv_count(&p.inv, 1)), (worn(0, 600), 2));
+        assert_eq!(go(&mut p), None);
+        assert_eq!((p.inv[5], inv_count(&p.inv, 1)), (worn(0, 1000), 1));
+        assert_eq!(go(&mut p), Some((EV_CRAFT_REFUSED, REFUSE_CR_RECIPE)));
+        assert_eq!(inv_count(&p.inv, 1), 1, "a cell spent on a whole one");
+        p.inv[5].cond = 999;
+        assert_eq!(go(&mut p), None);
+        p.inv[5].cond = 10;
+        assert_eq!(go(&mut p), Some((EV_CRAFT_REFUSED, REFUSE_CR_INPUTS)));
+        assert_eq!(p.inv[5].cond, 10);
     }
 
     /// Each refusal, in `enqueue`'s order, spends nothing: no bench, a

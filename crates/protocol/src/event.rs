@@ -1425,6 +1425,10 @@ pub struct ItemRow {
     /// for anything that is not thrown. The client holds `BTN_AIM` for it
     /// as for a bow (`render::input`) and takes no swing while it is held.
     pub hurl_ticks: u8,
+    /// What refills it (v159, `craft::ChargeDef`): the item index + 1, 0 for
+    /// anything that takes no charge. Its condition is its charge then, and
+    /// the item card's Repair spends one of these.
+    pub charged_by: u8,
     /// How a gun handles (v126, `combat::Gun`), for the client to kick its
     /// own view on the shot it fires and to draw it the instant the trigger
     /// breaks rather than a round trip later. `None` on all but firearms.
@@ -1617,6 +1621,7 @@ impl ItemRow {
         class: CLASS_OTHER,
         damage: 0,
         hurl_ticks: 0,
+        charged_by: 0,
         gun: None,
         attach: None,
     };
@@ -1629,6 +1634,11 @@ impl ItemRow {
     /// Is this a melee weapon the right mouse winds up to throw?
     pub fn hurls(&self) -> bool {
         self.hurl_ticks > 0
+    }
+
+    /// The item that refills this one, if one does.
+    pub fn charge_cell(&self) -> Option<u16> {
+        self.charged_by.checked_sub(1).map(u16::from)
     }
 
     /// Does the eat verb accept this item? `ConsumableDef::is_food`'s rule
@@ -1666,6 +1676,7 @@ impl ItemRow {
             && (self.nock_ticks == 0 || self.draw_ticks > 0)
             && u32::from(self.oven) < 1 << OVEN_ROLE_BITS
             && self.class <= CLASS_MAX
+            && self.charged_by as usize <= MAX_ITEM_DEFS
             && self.gun.is_none_or(|g| g.coherent())
             && self.attach.is_none_or(|m| m.coherent())
     }
@@ -3358,6 +3369,8 @@ pub fn encode_event_catalog(
         w.write(row.damage as u32, 16)?;
         // The throw's windup (v157): ticks in a byte, the draw's posture.
         w.write(row.hurl_ticks as u32, 8)?;
+        // What refills it (v159), an item + 1.
+        w.write(row.charged_by as u32, 8)?;
         // A gun's handling (v126), behind a presence bit.
         w.write_bit(row.gun.is_some())?;
         if let Some(g) = row.gun {
@@ -7242,6 +7255,7 @@ pub fn decode_event(buf: &[u8]) -> Result<EventMsg, WireError> {
                     class: r.read(ITEM_CLASS_BITS)? as u8,
                     damage: r.read(16)? as u16,
                     hurl_ticks: r.read(8)? as u8,
+                    charged_by: r.read(8)? as u8,
                     gun: if r.read_bit()? {
                         let rate_ticks = r.read(8)? as u8;
                         let reload_ticks = r.read(GUN_RELOAD_BITS)? as u16;
@@ -9865,6 +9879,8 @@ mod tests {
                 damage: u16::MAX - 5 * i as u16,
                 // The throw's windup (v157) at the byte's corner.
                 hurl_ticks: u8::MAX - 7 * i as u8,
+                // The charge (v159) at the item index's corner.
+                charged_by: MAX_ITEM_DEFS as u8 - i as u8,
                 gun: None,
                 attach: None,
             };

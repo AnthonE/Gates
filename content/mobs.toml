@@ -664,6 +664,7 @@ sleep_pct = 0
 # does (`lab::over`).
 hear_m = { gun = 60, bow = 20, strike = 40, blast = 100 }
 drops = [
+  { item = "item.strange_cell", count = 1 },
   { item = "item.bone_frags", count = 25 },
 ]
 
@@ -704,10 +705,11 @@ give_up_tries = 3
 heal_after_seconds = 60
 heal_seconds = 20
 howl_seconds = 20
-orbit_m = 3
+orbit_m = 4
 sleep_pct = 0
 hear_m = { gun = 60, bow = 20, strike = 40, blast = 100 }
 drops = [
+  { item = "item.strange_cell", count = 3 },
   { item = "item.bone_frags", count = 60 },
   { item = "item.leather", count = 40 },
 ]

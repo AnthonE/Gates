@@ -1029,11 +1029,12 @@ enum Pending {
         to: u32,
     },
     /// The bench repair of inventory `slot`, which held `item`
-    /// (`encode_action_repair_item`): answered by the slot coming back
-    /// whole, or a craft refusal.
+    /// at `cond` (`encode_action_repair_item`): answered by its condition
+    /// going up, or a craft refusal.
     Repair {
         slot: u8,
         item: u16,
+        cond: u16,
     },
     /// My bag at this address to teammate `to` (`encode_action_bag_give`),
     /// with `had` of mine there when it went: answered by my own-bag list
@@ -4684,16 +4685,14 @@ impl Survivor {
     /// The bench repair (`Goal::Repair`): the worst-worn thing the pack can
     /// pay to mend at the workbench in reach ([`repair_pick`]), sent as the
     /// item card's Repair (`encode_action_repair_item`). The shard says
-    /// nothing of a mend that lands (`craft::repair_item`): the slot coming
-    /// back whole is the answer, a craft refusal the no. One item a goal.
+    /// nothing of a mend that lands (`craft::repair_item`): the slot's
+    /// condition going up is the answer (a charge need not fill it), a craft
+    /// refusal the no. One item a goal.
     fn repair(&mut self, core: &mut ClientCore, body: &EntityState, tick: u32) -> Intent {
         self.stats.phase = Phase::Repairing;
-        if let Some((Pending::Repair { slot, item }, _)) = self.awaiting {
+        if let Some((Pending::Repair { slot, item, cond }, _)) = self.awaiting {
             let st = core.inv[usize::from(slot)];
-            let whole = st.count > 0
-                && st.item == item
-                && st.cond >= core.catalog.cond_max(usize::from(item));
-            if whole {
+            if st.count > 0 && st.item == item && st.cond > cond {
                 self.awaiting = None;
                 self.verdict = None;
                 if let Some(a) = self.goal.as_mut() {
@@ -4721,6 +4720,7 @@ impl Survivor {
                 Pending::Repair {
                     slot: slot as u8,
                     item,
+                    cond: core.inv[slot].cond,
                 },
                 tick,
             ));
@@ -11165,7 +11165,8 @@ fn e_takes_bag(
 /// and the pack pays for, in the shard's own order (`craft::repair_item`:
 /// a recipe makes it, its blueprint is known, the bench's rung, then the
 /// price, `craft::repair_cost`), the most worn. The item card's quote, off
-/// the mirror's recipe table.
+/// the mirror's recipe table. Gear that runs on a cell the pack holds comes
+/// first, bench or none, once it is under half.
 fn repair_pick(core: &ClientCore, x: f32, z: f32) -> Option<(usize, u16)> {
     use sim_core::craft::{
         input_ceil, inv_count_whole, repair_cost, repair_recipe, repair_station,
@@ -11173,6 +11174,17 @@ fn repair_pick(core: &ClientCore, x: f32, z: f32) -> Option<(usize, u16)> {
     let cc = &core.recipes;
     if cc.repair_pct == 0 {
         return None;
+    }
+    let runs_low = |st: &sim_core::gather::ItemStack| {
+        let row = core.catalog.row(usize::from(st.item));
+        st.count > 0
+            && u32::from(st.cond) * 2 < u32::from(row.cond_max)
+            && row
+                .charge_cell()
+                .is_some_and(|cell| sim_core::craft::inv_count(&core.inv, cell) > 0)
+    };
+    if let Some(i) = core.inv.iter().position(runs_low) {
+        return Some((i, core.inv[i].item));
     }
     // A margin inside the station's radius: the shard measures from where
     // it has the body, a step behind what the eyes report.

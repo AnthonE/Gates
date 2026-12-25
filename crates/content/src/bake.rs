@@ -365,6 +365,27 @@ impl Content {
                     self.balance.globals.item_repair_cost_pct
                 )
             })?;
+        let mut rows = cc.charges.iter_mut();
+        for i in &self.items {
+            let Some(cell) = &i.charged_by else { continue };
+            let row = rows.next().ok_or_else(|| {
+                format!(
+                    "bake: `{}` is one charged item past the sim's {}",
+                    i.id,
+                    sim_core::limits::MAX_CHARGED
+                )
+            })?;
+            *row = sim_core::craft::ChargeDef {
+                gear: self.item_index(&i.id).expect("own id resolves"),
+                cell: self
+                    .item_index(cell)
+                    .ok_or_else(|| format!("bake: `{}` charged by unknown `{cell}`", i.id))?,
+                points: u16::try_from(i.condition_max * i.charge_pct / 100)
+                    .ok()
+                    .filter(|&p| p > 0)
+                    .ok_or_else(|| format!("bake: `{}` charge_pct {}", i.id, i.charge_pct))?,
+            };
+        }
         Ok(cc)
     }
 
