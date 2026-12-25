@@ -244,6 +244,34 @@ unlock = "unlock.gate_open"
 knob = "notice_pct"
 pct = 150
 
+# THE BROKEN CROWN — act IV, how the wipe ends. The gilt ruin on top of the
+# black ziggurat, its terminal at the pad's middle, up the front stairs. It
+# wakes for the last day and has one hour, whatever anybody does: on a shard
+# with a wipe schedule 75 seconds before the wipe
+# (`sim_core::works::WorksContent::end_at`). Fed by then, it goes, and takes
+# whoever is standing up there. Not fed, it goes dark and nothing goes. It
+# counts down its whole window, so no deposit moves the hour, and it unlocks
+# nothing and scores nothing. Quotas are first cuts: about 13 player-hours,
+# and draughts only the steel doors hold.
+[[work]]
+id = "work.crown"
+name = "THE BROKEN CROWN"
+site = "ziggurat"
+at = [0.0, 25.0, 0.0]
+act = 4
+opens_hour = 144
+fallback_hour = 168
+countdown_hours = 24
+fuel = "item.lowgrade"
+fuel_max = 0
+burn_per_hour = 0
+inputs = [
+    { item = "item.gunpowder", count = 3000 },
+    { item = "item.lowgrade", count = 3000 },
+    { item = "item.tech_trash", count = 20 },
+    { item = "item.strange_draught", count = 6 },
+]
+
 # ── The ancients' script (`ARC.md` F6) ────────────────────────────────────
 # One glyph per character, fixed forever, so learning it is mastery that
 # lasts. A player learns glyphs by reading the stones that teach them; a
@@ -256,6 +284,7 @@ alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 # holds is said. `when` is one of:
 #   sealed:<work> · open:<work> · lit:<work> · burning:<work> · embers:<work>
 #   counting:<work> · holds:<unlock> · lacks:<unlock>
+# (a finale that went dark is not `sealed` again: its topic's last line)
 # and a line with no `when` always holds. Nothing here names what the
 # island is for (`WORLD.md` §11.3).
 
@@ -343,6 +372,15 @@ title = "THE STEEL DOORS"
 lines = [
     { when = "lacks:unlock.gate_open", text = "Everybody asks me what is behind the steel doors. I sell, I don't guess. A door with no handle is not for sale, and nor is whatever opens it. Wait for the ring like the rest of us." },
     { text = "The doors are open, and something walks out of the ones at the old places. It doesn't trade, it doesn't sleep and it doesn't mind a torch. It goes where the noise is. Build quiet, or build far from the old places." },
+]
+
+[[speaker.topic]]
+title = "THE CROWN"
+lines = [
+    { when = "sealed:work.crown", text = "There is a crown on top of the black steps, and it is broken. It wakes on the last day." },
+    { when = "open:work.crown", text = "It eats powder, fuel, salvage, and the bright stuff out of the steel doors. Fill it before the hour and it goes. Be standing on it when it does, or don't." },
+    { when = "counting:work.crown", text = "It is fed. Nothing you do brings the hour closer. Climb, if you are climbing." },
+    { text = "It had its hour. They are only steps now." },
 ]
 
 # The alpha's gift. A topic with `gift = "<season>"` gives every skin of that

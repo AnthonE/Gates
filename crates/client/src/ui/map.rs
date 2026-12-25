@@ -1505,21 +1505,22 @@ pub fn clear_labels(
     let mut keep = [false; MAP_MARKS_MAX];
     let mut placed: [(f32, f32, f32, f32); MAP_MARKS_MAX] = [(0.0, 0.0, 0.0, 0.0); MAP_MARKS_MAX];
     let mut n = 0;
-    // Two passes: every named place first, then the scenery landmarks — a
-    // work's name or THE GATE beats an Old Keep that happens to sit beside
-    // it, whatever their rank under the cap.
-    let order = marks
-        .iter()
-        .enumerate()
-        .take(MAP_MARKS_MAX)
-        .filter(|(_, m)| m.kind != MarkKind::Landmark)
-        .chain(
-            marks
-                .iter()
-                .enumerate()
-                .take(MAP_MARKS_MAX)
-                .filter(|(_, m)| m.kind == MarkKind::Landmark),
-        );
+    // Three passes: THE GATE and the works, then every other named place,
+    // then the scenery landmarks — a work's name beats the ziggurat it
+    // stands on and an Old Keep that happens to sit beside it, whatever
+    // their rank under the cap.
+    let pass = |m: &Mark| match m.kind {
+        MarkKind::Town | MarkKind::Work => 0,
+        MarkKind::Landmark => 2,
+        _ => 1,
+    };
+    let order = (0..3).flat_map(|p| {
+        marks
+            .iter()
+            .enumerate()
+            .take(MAP_MARKS_MAX)
+            .filter(move |(_, m)| pass(m) == p)
+    });
     for (i, m) in order {
         let Some(text) = m.label_text() else {
             continue;
@@ -1583,6 +1584,16 @@ pub struct ArcMarks {
 }
 
 impl ArcMarks {
+    /// Every work whose row has arrived. The finale only while it is awake:
+    /// before its last day the ziggurat it stands on keeps its own name.
+    pub fn add_works(&mut self, arc: &client_core::arc::ArcView) {
+        for (_, w) in arc.known() {
+            if !w.def.is_finale() || w.state != sim_core::works::WORK_SEALED {
+                self.add_work(w.def.spot, w.name());
+            }
+        }
+    }
+
     pub fn add_work(&mut self, spot: sim_core::spot::Spot, name: &str) {
         if self.n_works < self.works.len() {
             self.works[self.n_works] = (spot, MarkLabel::new(name));
@@ -1898,6 +1909,34 @@ mod tests {
         work.kind = MarkKind::Work;
         let keep = clear_labels(&[at(0.50, 0.50, "Old Keep"), work], 640.0, 18.0, 10.0, 84.0);
         assert_eq!(&keep[..2], &[false, true]);
+        // And the ziggurat it stands on top of.
+        let mut zig = at(0.505, 0.505, "BLACK ZIGGURAT");
+        zig.kind = MarkKind::Monument;
+        let keep = clear_labels(&[zig, work], 640.0, 18.0, 10.0, 84.0);
+        assert_eq!(&keep[..2], &[false, true]);
+    }
+
+    #[test]
+    fn a_sleeping_finale_is_not_on_the_map() {
+        use sim_core::works::{WORK_COUNTDOWN, WORK_OPEN, WORK_SEALED};
+        let mut view = client_core::arc::ArcView {
+            count: 2,
+            ..Default::default()
+        };
+        for w in &mut view.works[..2] {
+            w.known = true;
+        }
+        view.works[1].def.act = 4;
+        let marked = |view: &client_core::arc::ArcView| {
+            let mut m = ArcMarks::default();
+            m.add_works(view);
+            m.n_works
+        };
+        assert_eq!(marked(&view), 1, "asleep, it is only the ziggurat");
+        for (state, n) in [(WORK_OPEN, 2), (WORK_COUNTDOWN, 2), (WORK_SEALED, 1)] {
+            view.works[1].state = state;
+            assert_eq!(marked(&view), n, "state {state}");
+        }
     }
 
     #[test]

@@ -68,17 +68,14 @@ pub fn build_work(commands: &mut Commands, ui: &Ui, core: &ClientCore, icons: &I
     let have = |item: u16| sim_core::craft::inv_count(&core.inv, item);
     kit::screen(commands, WORK_W, |p| {
         kit::header(p, w.name(), Some(words::act_title(w.def.act)), &ui.status);
-        steps(p, &w);
+        steps(p, &w, now(core));
         kit::line(p, words::todo_line(&w, now(core)), 13.0, TEXT);
         match w.state {
             WORK_COUNTDOWN => labelled_bar(
                 p,
                 words::countdown_pm(&w, now(core)).unwrap_or(0),
                 BAR_TANK,
-                format!(
-                    "OPENS {}",
-                    words::span(words::hours_until(w.lights_at as u64, now(core))).to_uppercase()
-                ),
+                words::countdown_label(&w, now(core)),
             ),
             WORK_LIT if w.def.fuel_max > 0 => labelled_bar(
                 p,
@@ -363,8 +360,8 @@ fn section_with(
 
 /// The three steps, Rust's monument progression: the ones behind in the
 /// badge's green, the one it is on lit, the one ahead dim.
-fn steps(p: &mut ChildSpawnerCommands, w: &WorkView) {
-    let (at, last) = words::step(w);
+fn steps(p: &mut ChildSpawnerCommands, w: &WorkView, now: f64) {
+    let (at, last) = words::step(w, now);
     p.spawn(Node {
         flex_direction: FlexDirection::Row,
         align_items: AlignItems::Center,
@@ -376,7 +373,7 @@ fn steps(p: &mut ChildSpawnerCommands, w: &WorkView) {
             let label = if i == 2 { last } else { label };
             let (bg, border, ink) = match i.cmp(&at) {
                 std::cmp::Ordering::Less => (STEP_DONE, BADGE, BADGE),
-                std::cmp::Ordering::Equal if last == "EMBERS" && i == 2 => {
+                std::cmp::Ordering::Equal if matches!(last, "EMBERS" | "DARK") && i == 2 => {
                     (CELL_FULL, TEXT_SHORT, TEXT_SHORT)
                 }
                 std::cmp::Ordering::Equal => (CELL_FULL, LINE_HOT, LINE_HOT),
@@ -816,9 +813,10 @@ pub fn sync_status(feed: Res<Feed>, mut ui: ResMut<Ui>, net: NonSend<super::supe
         }
     }
     let core = &net.session.core;
+    let aboard = words::aboard(core);
     for &(index, what, by) in feed.work_events() {
         if ui.panel == Panel::Island || index == ui.work {
-            if let Some(line) = words::feed_line(&core.arc, index, what, by, None) {
+            if let Some(line) = words::feed_line(&core.arc, index, what, by, None, aboard) {
                 ui.say(line);
             }
         }

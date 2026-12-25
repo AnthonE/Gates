@@ -5036,6 +5036,36 @@ fn a_survivor_feeds_an_open_work() {
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
 
+/// The wipe's finale is a climb no route of an agent's walks: awake and
+/// wanting what the pack holds, it is still no work to feed, no place to go
+/// and no line of the summary.
+#[test]
+fn a_survivor_leaves_the_finale_alone() {
+    use server::agent::gate;
+    let haven = sim_core::terrain::haven(SEED);
+    let content = common::content();
+    let works = server::net::bake_all(&content).unwrap().works;
+    let (k, def) = works.finale().map(|(k, d)| (k, *d)).expect("a finale");
+    let (x, _, z) = sim_core::spot::world(&haven, &def.spot).expect("a ziggurat");
+    let mut h = Harness::with_mind(false, (x + 60.0, z), {
+        Mind::inline(VisitWhenOffered, MindConfig::default()).unwrap()
+    });
+    h.until(5, |_| false);
+    for core in [&mut h.shard, &mut h.replay] {
+        core.world.works.w[k].state = sim_core::works::WORK_OPEN;
+    }
+    let give = common::stack(&content, "item.lowgrade");
+    h.stage(move |p| p.inv[HOTBAR_SLOTS] = give);
+    h.until(4 * TICK_HZ, |_| false);
+    let core = h.bot.core().unwrap();
+    let w = core.arc.works[k];
+    assert_eq!(w.state, sim_core::works::WORK_OPEN, "it knows it is awake");
+    assert!(units_of(h.me(), give.item) > 0, "and holds what it takes");
+    assert_eq!(gate::pick_work(core, &haven, x, z), None);
+    assert_eq!(gate::place(core, w.name()), None);
+    assert_eq!(gate::works(core).count() + 1, core.arc.known().count());
+}
+
 /// Units of `item` in a player's pack and belt.
 fn units_of(p: &sim_core::world::Player, item: u16) -> u32 {
     p.inv

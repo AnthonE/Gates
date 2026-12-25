@@ -1348,6 +1348,7 @@ pub async fn spawn_shard(
         let dev_spawn = cfg.dev_spawn;
         let dev_env = cfg.dev_env;
         let dev_arc_hour = cfg.dev_arc_hour;
+        let dev_finale = cfg.dev_finale;
         let admins = cfg.admins.clone();
         let team_max = cfg.team_max;
         let standings_base = cfg
@@ -1385,6 +1386,7 @@ pub async fn spawn_shard(
                     dev_spawn,
                     dev_env,
                     dev_arc_hour,
+                    dev_finale,
                     tables,
                     world_blob,
                     world_idents,
@@ -1461,7 +1463,10 @@ pub async fn spawn_shard(
             // in every welcome — that bit is the client's only dev gate.
             // A shard with a fake network is a dev shard as surely as one
             // with a pinned spawn — the client's dev affordances key on this.
-            dev: cfg.dev_spawn.is_some() || cfg.netsim.is_some() || cfg.dev_arc_hour.is_some(),
+            dev: cfg.dev_spawn.is_some()
+                || cfg.netsim.is_some()
+                || cfg.dev_arc_hour.is_some()
+                || cfg.dev_finale.is_some(),
             require_auth: cfg.require_auth,
             siwe_domains: cfg.siwe_accepts().into(),
             pass_key: cfg.elo_account_key,
@@ -5388,6 +5393,7 @@ fn sim_thread(
     dev_spawn: Option<(f32, f32)>,
     dev_env: Option<(u8, u16)>,
     dev_arc_hour: Option<u32>,
+    dev_finale: Option<(bool, u32)>,
     tables: SimTables,
     world_blob: Vec<u8>,
     world_idents: crate::worldfile::Identities,
@@ -5523,6 +5529,12 @@ fn sim_thread(
     // before the first tick: a saved world already holds them and this is a
     // no-op there.
     core.world.seed_authored();
+    // The finale has its hour on this wipe, counted from the tick this world
+    // is on; or where `dev_finale` stages it.
+    match dev_finale {
+        Some((fed, secs)) => core.stage_finale(fed, secs),
+        None => core.post_finale(unix_now()),
+    }
     // `dev_env`: the admin lane's sky/clock verb, queued so it lands on the
     // first tick and in the WAL like any other.
     if let Some((weather, time_pm)) = dev_env {

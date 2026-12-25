@@ -395,6 +395,7 @@ pub fn event_work_def() -> (
         opens_at: 12 * 3600 * 30,
         fallback_at: 0xFFFF_FFFF,
         countdown: 12 * 3600 * 30,
+        ends: true,
         floor: 1,
         ceiling: 32,
         fuel: (MAX_ITEM_DEFS - 1) as u16,

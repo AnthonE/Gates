@@ -18,6 +18,12 @@
 //! starts counting that long before its fallback hour, and still lights on
 //! the posted hour.
 //!
+//! A **finale** ([`ACT_FINALE`], THE BROKEN CROWN) is how a wipe ends. It
+//! waits its whole window out whatever is paid and has its hour on one tick
+//! for everybody: fed, it goes ([`WORK_EV_LIT`]); not fed, it goes dark
+//! ([`WORK_EV_EMBERS`]) and never lights itself. On a shard with a wipe
+//! schedule that tick is set off the wipe's ([`WorksContent::end_at`]).
+//!
 //! Every unlock is global: it is a bit in [`Works::unlocks`], and a recipe
 //! names the bit it needs (`craft.rs`). Effects are content rows turning a
 //! knob code ([`knob_pct`]), never a `match` on which work it was
@@ -62,7 +68,8 @@ pub const WORK_EV_OPENED: u32 = 1;
 pub const WORK_EV_LIT: u32 = 2;
 /// Nobody paid, and its fallback hour lit it with an empty tank.
 pub const WORK_EV_FALLBACK: u32 = 3;
-/// Its tank ran dry: the ceiling is off.
+/// Its tank ran dry: the ceiling is off. A finale's: its hour came and it
+/// was not fed.
 pub const WORK_EV_EMBERS: u32 = 4;
 /// Fuel went into a dry tank, at least [`rekindle_min`]; `c` is who.
 pub const WORK_EV_REKINDLED: u32 = 5;
@@ -88,6 +95,9 @@ pub const ACT_GATE: u8 = 3;
 pub const ACT_FINALE: u8 = 4;
 /// The most of one input a quota may ask: 24 bits on the wire.
 pub const NEED_MAX: u32 = (1 << 24) - 1;
+
+/// How long before the wipe a finale has its hour: time to see it go.
+pub const LAST_LEAD_TICKS: u64 = 75 * TICK_HZ as u64;
 
 /// `Command::Arc` ops. One action carries every arc verb.
 /// Put what you carry toward work `target`'s quota: input `arg`, or every
@@ -184,6 +194,9 @@ pub struct WorkDef {
     /// Ticks between its quota being met and it lighting; 0 lights on the
     /// deposit that meets it.
     pub countdown: u64,
+    /// The island ends [`LAST_LEAD_TICKS`] after its hour
+    /// ([`WorksContent::end_at`]), so a client may count the end by it.
+    pub ends: bool,
     /// Unlock codes, `NO_UNLOCK` for none.
     pub floor: u8,
     pub ceiling: u8,
@@ -244,6 +257,7 @@ impl WorksContent {
             opens_at: 0,
             fallback_at: 0,
             countdown: 0,
+            ends: false,
             floor: NO_UNLOCK,
             ceiling: NO_UNLOCK,
             fuel: 0,
@@ -287,6 +301,7 @@ impl WorksContent {
             opens_at: 0,
             fallback_at: 3600 * TICK_HZ as u64,
             countdown: 0,
+            ends: false,
             floor: 1,
             ceiling: 2,
             fuel: 1,
@@ -329,7 +344,7 @@ impl WorksContent {
         }
         for def in self.defs.iter_mut().take(self.count as usize) {
             let mut n = wipe_h.max(1) as u64;
-            if def.act >= ACT_FINALE {
+            if def.is_finale() {
                 n = n.min(d);
             }
             def.opens_at = def.opens_at * n / d;
@@ -340,9 +355,51 @@ impl WorksContent {
             }
         }
     }
+
+    /// The first finale: how this wipe ends.
+    pub fn finale(&self) -> Option<(usize, &WorkDef)> {
+        self.defs
+            .iter()
+            .enumerate()
+            .take(self.count as usize)
+            .find(|(_, d)| d.is_finale())
+    }
+
+    /// The island ends at `wipe_tick`: every finale has its hour on
+    /// [`finale_tick`], its window kept. Before the first tick at boot, and
+    /// after it only by `Command::WipeAt`.
+    pub fn end_at(&mut self, wipe_tick: u64) {
+        let hour = finale_tick(wipe_tick);
+        for def in self.defs.iter_mut().take(self.count as usize) {
+            if def.is_finale() {
+                def.set_window(hour, def.fallback_at.saturating_sub(def.opens_at));
+                def.ends = true;
+            }
+        }
+    }
+}
+
+/// The hour of a finale on an island that ends at `wipe_tick`: the last
+/// [`sweep`] tick at least [`LAST_LEAD_TICKS`] before it.
+pub fn finale_tick(wipe_tick: u64) -> u64 {
+    let t = wipe_tick.saturating_sub(LAST_LEAD_TICKS).max(WORKS_PHASE);
+    t - (t - WORKS_PHASE) % WORKS_PERIOD_TICKS
 }
 
 impl WorkDef {
+    /// Whether it is the work a wipe ends with.
+    pub fn is_finale(&self) -> bool {
+        self.act >= ACT_FINALE
+    }
+
+    /// A finale's window: it opens `window` before `hour` and counts all of
+    /// it, so nothing paid into it can move the hour.
+    pub fn set_window(&mut self, hour: u64, window: u64) {
+        self.fallback_at = hour;
+        self.opens_at = hour.saturating_sub(window);
+        self.countdown = hour - self.opens_at;
+    }
+
     /// Whether every quota line is met by `got`.
     pub fn met(&self, got: &[u32; MAX_WORK_INPUTS]) -> bool {
         self.inputs
@@ -369,7 +426,8 @@ pub struct Work {
     /// The burn's remainder, in fuel × 100 per cent × periods an hour, so a
     /// tank burning a fraction of a unit a period loses nothing to rounding.
     pub burn_acc: u32,
-    /// The tick it lit, or while [`WORK_COUNTDOWN`] the tick it will.
+    /// The tick it lit, or while [`WORK_COUNTDOWN`] the tick it will. On a
+    /// sealed finale, the tick it went dark.
     pub lit_at: u64,
     pub got: [u32; MAX_WORK_INPUTS],
     pub credits: [Credit; MAX_WORK_CREDITS],
@@ -649,7 +707,11 @@ fn burn_pct(wc: &WorksContent, players: u32) -> u32 {
 /// countdown it has. `by` is who put the last of it in, 0 for nobody. The
 /// caller refreshes the unlocks.
 fn pay_off(def: &WorkDef, w: &mut Work, k: usize, tick: u64, by: u32, events: &mut EventQueue) {
-    if def.countdown > 0 {
+    if def.is_finale() {
+        w.state = WORK_COUNTDOWN;
+        w.lit_at = def.fallback_at;
+        events.push(EV_WORK, k as u32, WORK_EV_COUNTDOWN, by);
+    } else if def.countdown > 0 {
         // Never later than the posted hour: paying early only ever brings
         // it sooner.
         w.state = WORK_COUNTDOWN;
@@ -686,7 +748,13 @@ pub fn sweep(
         .take(wc.count as usize)
         .enumerate()
     {
-        if w.state == WORK_SEALED && tick >= def.opens_at {
+        let finale = def.is_finale();
+        let over = finale && tick >= def.fallback_at;
+        // A wipe posted after a finale had its hour: it wakes again for it.
+        if finale && !over && w.lit_at != 0 && w.state != WORK_COUNTDOWN {
+            *w = Work::default();
+        }
+        if w.state == WORK_SEALED && tick >= def.opens_at && !over {
             w.state = WORK_OPEN;
             events.push(EV_WORK, k as u32, WORK_EV_OPENED, 0);
         }
@@ -695,10 +763,21 @@ pub fn sweep(
         if w.state == WORK_OPEN && def.met(&w.got) {
             pay_off(def, w, k, tick, 0, events);
         }
+        if finale {
+            // Its hour can move under it: a restart loses the ticks it took.
+            if w.state == WORK_COUNTDOWN {
+                w.lit_at = def.fallback_at;
+            }
+            if w.state == WORK_OPEN && over {
+                w.state = WORK_SEALED;
+                w.lit_at = tick;
+                events.push(EV_WORK, k as u32, WORK_EV_EMBERS, 0);
+            }
+        }
         // The fallback hour. A work with a countdown starts counting that
         // long before it, so it still lights on the posted hour.
         let unlit = w.state == WORK_SEALED || w.state == WORK_OPEN;
-        if unlit && tick.saturating_add(def.countdown) >= def.fallback_at {
+        if unlit && !finale && tick.saturating_add(def.countdown) >= def.fallback_at {
             if def.countdown == 0 {
                 w.state = WORK_LIT;
                 w.lit_at = tick;
@@ -714,7 +793,8 @@ pub fn sweep(
             w.state = WORK_LIT;
             w.lit_at = tick;
             w.burn_acc = 0;
-            if def.met(&w.got) {
+            // A finale only counts once it is fed.
+            if finale || def.met(&w.got) {
                 w.fuel = def.fuel_max;
                 events.push(EV_WORK, k as u32, WORK_EV_LIT, 0);
             } else {
@@ -1093,6 +1173,132 @@ mod tests {
                 assert!(d.inputs[..2].iter().all(|i| i.need >= 1), "{h} h, work {k}");
             }
         }
+    }
+
+    /// The finale of [`week`] alone, its wipe on `wipe`.
+    fn finale(wipe: u64) -> WorksContent {
+        let mut c = week();
+        c.count = 1;
+        c.defs[0] = c.defs[1];
+        c.defs[0].fuel_max = 0;
+        c.defs[0].burn_per_hour = 0;
+        c.end_at(wipe);
+        c
+    }
+
+    #[test]
+    fn a_finale_ends_on_the_last_sweep_before_the_lead_with_its_window_kept() {
+        for wipe in [168 * HOUR, 400 * HOUR + 1, 90 * HOUR + 299, 200 * HOUR - 77] {
+            let mut c = week();
+            c.end_at(wipe);
+            let d = &c.defs[1];
+            assert_eq!(d.fallback_at % WORKS_PERIOD_TICKS, WORKS_PHASE, "{wipe}");
+            let lead = wipe - d.fallback_at;
+            assert!(
+                (LAST_LEAD_TICKS..LAST_LEAD_TICKS + WORKS_PERIOD_TICKS).contains(&lead),
+                "{wipe}: {lead} ticks to see it go"
+            );
+            assert_eq!(
+                (d.fallback_at - d.opens_at, d.countdown, d.ends),
+                (24 * HOUR, 24 * HOUR, true)
+            );
+            assert_eq!(c.defs[0], week().defs[0], "no other work moves");
+        }
+        // A wipe nearer than its window: open at once, still on the hour.
+        let c = finale(2 * HOUR);
+        assert_eq!(c.defs[0].opens_at, 0);
+        assert_eq!(c.defs[0].countdown, c.defs[0].fallback_at);
+        assert_eq!(finale(0).defs[0].fallback_at, WORKS_PHASE);
+    }
+
+    /// Whenever it is fed, and by however much too much, it goes on the same
+    /// tick; its credits and its fuel change nothing.
+    #[test]
+    fn a_fed_finale_goes_on_its_hour_whenever_it_was_fed() {
+        let wc = finale(168 * HOUR);
+        let d = wc.defs[0];
+        let hour = d.fallback_at;
+        for paid in [
+            d.opens_at,
+            d.opens_at + 5 * HOUR,
+            hour - WORKS_PERIOD_TICKS,
+            hour,
+        ] {
+            let mut works = Works::default();
+            let mut ev = EventQueue::default();
+            run(&wc, &mut works, d.opens_at, paid - 1, &mut ev);
+            works.w[0].state = WORK_OPEN;
+            works.w[0].got = [9, 9, 0, 0];
+            run(&wc, &mut works, paid, hour - 1, &mut ev);
+            assert_ne!(
+                works.w[0].state, WORK_LIT,
+                "fed at {paid}: not a tick early"
+            );
+            sweep(&wc, &mut works, hour, 1, &mut ev);
+            assert_eq!((works.w[0].state, works.w[0].lit_at), (WORK_LIT, hour));
+            assert_eq!(whats(&ev).last(), Some(&WORK_EV_LIT), "fed at {paid}");
+            assert!(!works.gate_open(&wc), "it is no Gate");
+            ev = EventQueue::default();
+            run(&wc, &mut works, hour + 1, hour + 48 * HOUR, &mut ev);
+            assert_eq!(works.w[0].state, WORK_LIT, "it goes once");
+            assert!(whats(&ev).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_finale_nobody_fed_goes_dark_once_and_stays_dark() {
+        let wc = finale(168 * HOUR);
+        let hour = wc.defs[0].fallback_at;
+        let mut works = Works::default();
+        let mut ev = EventQueue::default();
+        run(&wc, &mut works, 0, hour - 1, &mut ev);
+        assert_eq!(works.w[0].state, WORK_OPEN, "it never starts itself");
+        works.w[0].got[0] = 5;
+        run(&wc, &mut works, hour, hour + 48 * HOUR, &mut ev);
+        assert_eq!((works.w[0].state, works.w[0].lit_at), (WORK_SEALED, hour));
+        assert_eq!(whats(&ev), [WORK_EV_OPENED, WORK_EV_EMBERS]);
+
+        // A world met past its hour never opens it at all.
+        let mut late = Works::default();
+        let mut ev = EventQueue::default();
+        run(&wc, &mut late, hour + 1, hour + HOUR, &mut ev);
+        assert_eq!(late, Works::default());
+        assert!(whats(&ev).is_empty());
+
+        // A wipe posted after it: it wakes again, with nothing in it.
+        for state in [WORK_SEALED, WORK_LIT] {
+            let mut again = works;
+            again.w[0].state = state;
+            let later = finale(400 * HOUR);
+            let opens = later.defs[0].opens_at;
+            let mut ev = EventQueue::default();
+            run(
+                &later,
+                &mut again,
+                300 * HOUR,
+                opens + WORKS_PERIOD_TICKS,
+                &mut ev,
+            );
+            assert_eq!(again.w[0].got, [0; MAX_WORK_INPUTS]);
+            assert_eq!(whats(&ev), [WORK_EV_OPENED]);
+        }
+    }
+
+    /// A restart loses the minutes it took: the hour comes nearer in ticks,
+    /// and a finale already counting must follow it or miss the wipe.
+    #[test]
+    fn a_counting_finale_follows_its_hour() {
+        let mut wc = finale(168 * HOUR);
+        let mut works = Works::default();
+        works.w[0].state = WORK_OPEN;
+        works.w[0].got = [9, 9, 0, 0];
+        let mut ev = EventQueue::default();
+        run(&wc, &mut works, 150 * HOUR, 151 * HOUR, &mut ev);
+        assert_eq!(works.w[0].lit_at, wc.defs[0].fallback_at);
+        wc.end_at(167 * HOUR);
+        let hour = wc.defs[0].fallback_at;
+        run(&wc, &mut works, 151 * HOUR, hour, &mut ev);
+        assert_eq!((works.w[0].state, works.w[0].lit_at), (WORK_LIT, hour));
     }
 
     #[test]

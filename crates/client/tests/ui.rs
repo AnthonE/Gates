@@ -7639,17 +7639,21 @@ fn the_work_terminal_says_what_it_unlocks() {
     );
 
     w.state = WORK_SEALED;
-    assert_eq!(step(&w), (0, "OPEN"), "a work with no tank is open or not");
+    assert_eq!(
+        step(&w, 0.0),
+        (0, "OPEN"),
+        "a work with no tank is open or not"
+    );
     w.def.fuel_max = 100;
-    assert_eq!(step(&w), (0, "BURNING"));
+    assert_eq!(step(&w, 0.0), (0, "BURNING"));
     w.state = WORK_OPEN;
-    assert_eq!(step(&w).0, 1);
+    assert_eq!(step(&w, 0.0).0, 1);
     w.state = sim_core::works::WORK_COUNTDOWN;
-    assert_eq!(step(&w), (2, "COUNTING"));
+    assert_eq!(step(&w, 0.0), (2, "COUNTING"));
     w.state = WORK_LIT;
-    assert_eq!(step(&w), (2, "EMBERS"), "a dry tank");
+    assert_eq!(step(&w, 0.0), (2, "EMBERS"), "a dry tank");
     w.fuel = 5;
-    assert_eq!(step(&w), (2, "BURNING"));
+    assert_eq!(step(&w, 0.0), (2, "BURNING"));
     assert_eq!(quota_left(41_200, 60_000), "18,800 more");
     assert_eq!(quota_left(60_000, 60_000), "DONE");
 
@@ -7983,13 +7987,135 @@ fn a_counting_work_leads_the_banner_and_says_when_it_opens() {
     use sim_core::works::{CONVOY_IN, CONVOY_OUT, WORK_EV_CONVOY};
     let convoy = WORK_EV_CONVOY as u8;
     assert_eq!(
-        feed_line(&a, 1, convoy, CONVOY_OUT, None).as_deref(),
+        feed_line(&a, 1, convoy, CONVOY_OUT, None, false).as_deref(),
         Some("A CONVOY IS ON THE ROAD TO THE SEVERED GATE — see it in, or take what it carries")
     );
     assert_eq!(
-        feed_line(&a, 1, convoy, CONVOY_IN, None).as_deref(),
+        feed_line(&a, 1, convoy, CONVOY_IN, None, false).as_deref(),
         Some("THE CONVOY IS IN AT THE SEVERED GATE")
     );
+}
+
+/// THE BROKEN CROWN's words, phase by phase, off its row and the clock
+/// alone; the last hour is the island's, by the wipe the finale hangs on.
+#[test]
+fn the_crown_says_what_hour_it_is() {
+    use client::ui::arc::{banner, feed_line, finale, focus, state_line, step, todo_line, Finale};
+    use client_core::arc::ArcView;
+    use sim_core::limits::TICK_HZ;
+    use sim_core::works::{
+        WorkInput, LAST_LEAD_TICKS, WORK_COUNTDOWN, WORK_EV_COUNTDOWN, WORK_EV_EMBERS, WORK_EV_LIT,
+        WORK_LIT, WORK_OPEN, WORK_SEALED,
+    };
+    let sec = TICK_HZ as f64;
+    let hour = 3600.0 * sec;
+    let mut a = ArcView {
+        count: 2,
+        ..ArcView::default()
+    };
+    for (w, name) in a
+        .works
+        .iter_mut()
+        .zip([&b"THE CRUCIBLE"[..], b"THE BROKEN CROWN"])
+    {
+        w.known = true;
+        w.synced = true;
+        w.name[..name.len()].copy_from_slice(name);
+        w.name_len = name.len() as u8;
+    }
+    // A lit work with a dry tank, which the sleeping crown must not hide.
+    a.works[0].state = WORK_LIT;
+    a.works[0].def.act = 2;
+    a.works[0].def.fuel_max = 1000;
+    let c = &mut a.works[1];
+    c.def.act = 4;
+    c.def.n_inputs = 1;
+    c.def.inputs[0] = WorkInput { item: 1, need: 10 };
+    c.def.opens_at = (144.0 * hour) as u64;
+    c.def.fallback_at = (168.0 * hour) as u64;
+    c.def.countdown = (24.0 * hour) as u64;
+    c.def.ends = true;
+    let at = 168.0 * hour;
+    let end = at + LAST_LEAD_TICKS as f64;
+
+    let line = |a: &ArcView, now: f64| {
+        let b = banner(a, now).expect("a banner");
+        (b.title, b.line, b.pm)
+    };
+    assert_eq!(focus(&a, 100.0 * hour).map(|(k, _)| k), Some(0));
+    assert_eq!(focus(&a, 121.0 * hour).map(|(k, _)| k), Some(1));
+    assert_eq!(
+        state_line(&a.works[1], 90.0 * hour),
+        "SEALED · wakes in 2 d 6 h"
+    );
+    assert_eq!(step(&a.works[1], 90.0 * hour), (0, "FED"));
+
+    a.works[1].state = WORK_OPEN;
+    a.works[1].got[0] = 4;
+    assert_eq!(finale(&a.works[1], at - hour), Some(Finale::Feeding));
+    assert_eq!(
+        line(&a, at - 5.0 * hour).1,
+        "THE BROKEN CROWN · 40% · its hour is in 5 h"
+    );
+    assert_eq!(
+        line(&a, end - 2_467.0 * sec),
+        (
+            "THE ISLAND ENDS IN 41:07".into(),
+            "THE BROKEN CROWN · 40% · its hour is in 39:52".into(),
+            Some(400)
+        )
+    );
+    assert!(todo_line(&a.works[1], at - 5.0 * hour).contains("Leave one short"));
+    // Its hour, unfed: over at once, whatever state the server last sent.
+    for state in [WORK_OPEN, WORK_SEALED] {
+        a.works[1].state = state;
+        assert_eq!(finale(&a.works[1], at), Some(Finale::Failed));
+        assert_eq!(step(&a.works[1], at), (2, "DARK"));
+        assert_eq!(
+            line(&a, end - 60.0 * sec),
+            (
+                "THE ISLAND ENDS IN 1:00".into(),
+                "THE BROKEN CROWN · NOTHING WENT · it was not fed".into(),
+                (state == WORK_OPEN).then_some(400)
+            )
+        );
+    }
+    a.works[1].got[0] = 10;
+    a.works[1].state = WORK_COUNTDOWN;
+    a.works[1].lights_at = at as u32;
+    assert_eq!(step(&a.works[1], at - hour), (2, "FED"));
+    assert_eq!(
+        line(&a, at - 12.0 * hour),
+        (
+            "ACT IV · DESCENT".into(),
+            "THE BROKEN CROWN · FED · goes in 12 h".into(),
+            Some(500)
+        )
+    );
+    for state in [WORK_COUNTDOWN, WORK_LIT] {
+        a.works[1].state = state;
+        assert_eq!(finale(&a.works[1], at), Some(Finale::Went));
+        assert_eq!(step(&a.works[1], at), (2, "WENT"));
+        assert_eq!(state_line(&a.works[1], at), "IT WENT");
+    }
+    assert_eq!(line(&a, end + sec).0, "THE ISLAND ENDS NOW");
+    assert_eq!(line(&a, end + 90.0 * sec).0, "ACT IV · DESCENT");
+
+    let said = |a: &ArcView, what: u32, who, aboard| {
+        feed_line(a, 1, what as u8, 7, who, aboard).expect("a line")
+    };
+    assert_eq!(
+        said(&a, WORK_EV_COUNTDOWN, Some("HAZEL"), false),
+        "THE BROKEN CROWN IS COUNTING DOWN — HAZEL put the last in"
+    );
+    assert_eq!(said(&a, WORK_EV_LIT, None, true), "IT TOOK YOU");
+    assert_eq!(said(&a, WORK_EV_LIT, None, false), "IT WENT WITHOUT YOU");
+    assert!(said(&a, WORK_EV_EMBERS, None, true).starts_with("NOTHING WENT"));
+
+    // No wipe posted: nothing ends and nobody is taken.
+    a.works[1].def.ends = false;
+    assert_eq!(line(&a, at - 60.0 * sec).0, "ACT IV · DESCENT");
+    assert_eq!(said(&a, WORK_EV_LIT, None, true), "THE BROKEN CROWN WENT");
 }
 
 /// Every act-II work lit and the Gate open: the banner follows the tank
@@ -8027,7 +8153,7 @@ fn the_open_gate_gives_the_banner_back_to_the_lowest_tank() {
 
     // A tank run dry is the lowest of all.
     a.works[2].fuel = 0;
-    assert_eq!(focus(&a).map(|(i, _)| i), Some(2));
+    assert_eq!(focus(&a, 0.0).map(|(i, _)| i), Some(2));
     assert_eq!(
         banner(&a, 0.0).expect("a banner").line,
         "THE LANTERN · EMBERS · its tank is dry"
@@ -8038,7 +8164,7 @@ fn the_open_gate_gives_the_banner_back_to_the_lowest_tank() {
         w.state = WORK_SEALED;
         w.known = false;
     }
-    assert_eq!(focus(&a).map(|(i, _)| i), Some(3));
+    assert_eq!(focus(&a, 0.0).map(|(i, _)| i), Some(3));
     assert_eq!(
         banner(&a, 0.0).expect("a banner").line,
         "THE SEVERED GATE · OPEN · for the rest of the wipe"

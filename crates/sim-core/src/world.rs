@@ -1982,6 +1982,12 @@ pub enum Command {
         weather: u8,
         time_pm: u16,
     },
+    /// The shard's posted wipe falls on world tick `tick`: the finale's hour
+    /// moves to it (`works::WorksContent::end_at`). The server's own, never a
+    /// client's, sent when its ticks have drifted off the wall clock.
+    WipeAt {
+        tick: u64,
+    },
     /// One client input frame, plus how many ticks of lag compensation the
     /// server is willing to grant this player's verbs *this tick*.
     ///
@@ -6824,6 +6830,7 @@ impl World {
                 };
                 self.events.push(EV_PAID, id, outcome, tag);
             }
+            Command::WipeAt { tick } => self.works_def.end_at(tick),
             Command::AdminEnv { weather, time_pm } => {
                 let (seed, tick) = (self.seed, self.tick);
                 if weather <= crate::weather::PRESET_MAX {
@@ -11107,6 +11114,10 @@ impl World {
             for w in self.works.w.iter() {
                 h.update(&w.to_bytes());
             }
+        }
+        // The hour the wipe gave the finale, which `Command::WipeAt` moves.
+        if let Some((_, d)) = self.works_def.finale().filter(|(_, d)| d.ends) {
+            h.update(&d.fallback_at.to_le_bytes());
         }
         // The arc's secret and its dials (`mech.rs`), on the same terms.
         if !self.arc.is_fresh() {

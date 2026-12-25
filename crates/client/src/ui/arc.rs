@@ -3,11 +3,12 @@
 //! the server-tick estimate, so `tests/ui.rs` holds them without a window.
 
 use client_core::arc::{ArcView, WorkView};
+use client_core::core::ClientCore;
 use sim_core::limits::TICK_HZ;
 use sim_core::works::{
-    CONVOY_IN, CONVOY_OUT, WORK_COUNTDOWN, WORK_EV_CONVOY, WORK_EV_COUNTDOWN, WORK_EV_EMBERS,
-    WORK_EV_FALLBACK, WORK_EV_LIT, WORK_EV_OPENED, WORK_EV_REKINDLED, WORK_LIT, WORK_OPEN,
-    WORK_SEALED,
+    CONVOY_IN, CONVOY_OUT, LAST_LEAD_TICKS, WORK_COUNTDOWN, WORK_EV_CONVOY, WORK_EV_COUNTDOWN,
+    WORK_EV_EMBERS, WORK_EV_FALLBACK, WORK_EV_LIT, WORK_EV_OPENED, WORK_EV_REKINDLED, WORK_LIT,
+    WORK_OPEN, WORK_SEALED,
 };
 
 /// Ticks an hour.
@@ -27,8 +28,10 @@ pub const TOLL_GAIN: f32 = 0.6;
 /// The last minutes of a countdown toll once a minute, where the hours
 /// before them toll once an hour. 0 tolls the hours alone.
 pub const TOLL_LAST_MIN: u32 = 5;
+/// The first hour a countdown tolls: a day of hourly bells is noise.
+pub const TOLL_FROM_H: u32 = 6;
 const _: () = assert!(
-    TOLL_LAST_MIN < 60,
+    TOLL_LAST_MIN < 60 && TOLL_FROM_H > 0,
     "the minute marks sit under the last hour's"
 );
 /// The song the score answers THE SEVERED GATE opening with, over whatever
@@ -65,6 +68,74 @@ pub fn span(hours: u32) -> String {
     }
 }
 
+/// "in 5 h", then through the last hour "in 41:07", then "now".
+fn until(at: u64, now: f64) -> String {
+    let left = at as f64 - now;
+    if left > HOUR {
+        span(hours_until(at, now))
+    } else if left > 0.0 {
+        format!("in {}", clock(left))
+    } else {
+        "now".into()
+    }
+}
+
+/// Ticks as `41:07`.
+fn clock(left: f64) -> String {
+    let s = (left / TICK_HZ as f64).ceil() as u32;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// Where the wipe's finale (THE BROKEN CROWN, `sim_core::works`) stands. Its
+/// hour is one tick for everybody, so this side reads it off its own clock
+/// and never waits for the event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finale {
+    /// Asleep until its last day.
+    Waiting,
+    /// Taking deposits.
+    Feeding,
+    /// Fed, and counting down to its hour.
+    Fed,
+    /// Its hour came and it went.
+    Went,
+    /// Its hour came and it was not fed.
+    Failed,
+}
+
+/// [`Finale`] of `w`, or `None` for every other work.
+pub fn finale(w: &WorkView, now: f64) -> Option<Finale> {
+    let over = now >= w.def.fallback_at as f64;
+    w.def.is_finale().then_some(match w.state {
+        WORK_LIT => Finale::Went,
+        WORK_COUNTDOWN if over => Finale::Went,
+        WORK_COUNTDOWN => Finale::Fed,
+        _ if over => Finale::Failed,
+        WORK_OPEN => Finale::Feeding,
+        _ => Finale::Waiting,
+    })
+}
+
+/// The finale and the ticks until the island ends, once it is in its last
+/// hour: the server hangs the finale on the wipe (`WorkDef::ends`), so its
+/// row is the wipe's own clock. Gone a minute past the end, which a wipe an
+/// admin moved can outlive.
+fn last_hour(arc: &ArcView, now: f64) -> Option<(&WorkView, f64)> {
+    let (_, w) = arc.known().find(|(_, w)| w.def.ends)?;
+    let left = (w.def.fallback_at + LAST_LEAD_TICKS) as f64 - now;
+    (-MINUTE..=HOUR).contains(&left).then_some((w, left))
+}
+
+/// Whether this player is on the crown, by the sim's own rule for whom it
+/// takes: up there, awake and on their feet.
+pub fn aboard(core: &ClientCore) -> bool {
+    let [x, y, z] = core.predict.position();
+    !core.dead
+        && !core.wounded
+        && !core.spectating()
+        && sim_core::monument::on_crown(&core.haven().ziggurat, x, y, z)
+}
+
 /// The tank, per cent of full.
 pub fn tank_pct(w: &WorkView) -> u32 {
     if w.def.fuel_max == 0 {
@@ -76,6 +147,16 @@ pub fn tank_pct(w: &WorkView) -> u32 {
 
 /// One line under a work's name: where it stands and what comes next.
 pub fn state_line(w: &WorkView, now: f64) -> String {
+    if let Some(f) = finale(w, now) {
+        let at = until(w.def.fallback_at, now);
+        return match f {
+            Finale::Waiting => format!("SEALED · wakes {}", until(w.def.opens_at, now)),
+            Finale::Feeding => format!("{}% · its hour is {at}", w.progress_pm() / 10),
+            Finale::Fed => format!("FED · goes {at}"),
+            Finale::Went => "IT WENT".into(),
+            Finale::Failed => "NOTHING WENT · it was not fed".into(),
+        };
+    }
     match w.state {
         WORK_SEALED => format!("SEALED · opens {}", span(hours_until(w.def.opens_at, now))),
         WORK_OPEN => format!(
@@ -91,6 +172,18 @@ pub fn state_line(w: &WorkView, now: f64) -> String {
         WORK_LIT if w.fuel > 0 => format!("BURNING · tank {}%", tank_pct(w)),
         WORK_LIT => "EMBERS · its tank is dry".into(),
         _ => String::new(),
+    }
+}
+
+/// What a counting work's bar says beside it.
+pub fn countdown_label(w: &WorkView, now: f64) -> String {
+    match finale(w, now) {
+        Some(Finale::Fed) => format!("GOES {}", until(w.def.fallback_at, now).to_uppercase()),
+        Some(_) => "IT WENT".into(),
+        None => format!(
+            "OPENS {}",
+            span(hours_until(w.lights_at as u64, now)).to_uppercase()
+        ),
     }
 }
 
@@ -120,8 +213,17 @@ pub fn gives_line(w: &WorkView) -> String {
 pub const STEPS: [&str; 3] = ["SEALED", "OPEN", "BURNING"];
 
 /// Where a work stands on [`STEPS`]: the step it is on (0..3), and the third
-/// step's own word, which is EMBERS once a lit work's tank has run dry.
-pub fn step(w: &WorkView) -> (usize, &'static str) {
+/// step's own word, which is EMBERS once a lit work's tank has run dry, and
+/// how a finale's hour went.
+pub fn step(w: &WorkView, now: f64) -> (usize, &'static str) {
+    match finale(w, now) {
+        Some(Finale::Waiting) => return (0, "FED"),
+        Some(Finale::Feeding) => return (1, "FED"),
+        Some(Finale::Fed) => return (2, "FED"),
+        Some(Finale::Went) => return (2, "WENT"),
+        Some(Finale::Failed) => return (2, "DARK"),
+        None => {}
+    }
     let last = if w.state == WORK_COUNTDOWN {
         "COUNTING"
     } else if w.def.fuel_max == 0 {
@@ -142,6 +244,25 @@ pub fn step(w: &WorkView) -> (usize, &'static str) {
 
 /// The one sentence that says what to do at this work right now.
 pub fn todo_line(w: &WorkView, now: f64) -> String {
+    if let Some(f) = finale(w, now) {
+        let at = until(w.def.fallback_at, now);
+        return match f {
+            Finale::Waiting => format!(
+                "It wakes {}. Gather what it takes in the meantime.",
+                until(w.def.opens_at, now)
+            ),
+            Finale::Feeding => format!(
+                "Anyone can put things in. Fill every bar before its hour, {at}, and it \
+                 goes. Leave one short and nothing does."
+            ),
+            Finale::Fed => format!(
+                "It is fed and nothing more goes in. It goes {at}, no sooner and no later. \
+                 Be standing up here when it does, or don't."
+            ),
+            Finale::Went => "It went.".into(),
+            Finale::Failed => "Its hour came and it was not fed. Nothing went.".into(),
+        };
+    }
     match w.state {
         WORK_SEALED => format!(
             "It opens {}. Gather what it takes in the meantime.",
@@ -274,40 +395,53 @@ pub struct Banner {
 
 /// The work the banner follows: one counting down, else an open one with
 /// the most paid in, else the next to open, else the lit one burning lowest.
+/// A finale's opening leads only in the day before it, or it would hide a
+/// dry tank half the week, and one whose hour is over never does.
 /// A lit work with no tank (the open Gate) leads only when nothing else is
 /// lit: it reads 0% and would hold the banner for the rest of the wipe, so
 /// an act-II tank running dry would never show.
-pub fn focus(arc: &ArcView) -> Option<(usize, &WorkView)> {
-    let counting = arc
-        .known()
+pub fn focus(arc: &ArcView, now: f64) -> Option<(usize, &WorkView)> {
+    let known = || {
+        arc.known().filter(|(_, w)| match finale(w, now) {
+            Some(Finale::Failed) => false,
+            Some(Finale::Waiting) => w.def.opens_at as f64 - now <= 24.0 * HOUR,
+            _ => true,
+        })
+    };
+    let counting = known()
         .filter(|(_, w)| w.state == WORK_COUNTDOWN)
         .min_by_key(|(_, w)| w.lights_at);
     if counting.is_some() {
         return counting;
     }
-    let open = arc
-        .known()
+    let open = known()
         .filter(|(_, w)| w.state == WORK_OPEN)
         .max_by_key(|(_, w)| w.progress_pm());
     if open.is_some() {
         return open;
     }
-    let sealed = arc
-        .known()
+    let sealed = known()
         .filter(|(_, w)| w.state == WORK_SEALED)
         .min_by_key(|(_, w)| w.def.opens_at);
     if sealed.is_some() {
         return sealed;
     }
-    let lit = || arc.known().filter(|(_, w)| w.state == WORK_LIT);
+    let lit = || known().filter(|(_, w)| w.state == WORK_LIT);
     lit()
         .filter(|(_, w)| w.def.fuel_max > 0)
         .min_by_key(|(_, w)| tank_pct(w))
         .or_else(|| lit().next())
 }
 
+/// The banner. The last hour of an island is the finale's, under the time
+/// that is left.
 pub fn banner(arc: &ArcView, now: f64) -> Option<Banner> {
-    let (_, w) = focus(arc)?;
+    let last = last_hour(arc, now);
+    let (w, title) = match last {
+        Some((w, left)) if left > 0.0 => (w, format!("THE ISLAND ENDS IN {}", clock(left))),
+        Some((w, _)) => (w, "THE ISLAND ENDS NOW".into()),
+        None => (focus(arc, now)?.1, act_title(arc.act()).into()),
+    };
     let pm = match w.state {
         WORK_COUNTDOWN => countdown_pm(w, now),
         WORK_OPEN => Some(w.progress_pm()),
@@ -315,7 +449,7 @@ pub fn banner(arc: &ArcView, now: f64) -> Option<Banner> {
         _ => None,
     };
     Some(Banner {
-        title: act_title(arc.act()).into(),
+        title,
         line: format!("{} · {}", w.name(), state_line(w, now)),
         pm,
     })
@@ -349,14 +483,43 @@ pub fn event_line(arc: &ArcView, index: u8, what: u8, who: Option<&str>) -> Opti
 }
 
 /// The line a work's event `(index, what, by)` off the feed deserves:
-/// [`convoy_line`] for a convoy, whose `by` is not a player, and
+/// [`convoy_line`] for a convoy, whose `by` is not a player, [`finale_line`]
+/// for the finale, by whether this player was `aboard` ([`aboard`]), and
 /// [`event_line`] with `who` for everything else.
-pub fn feed_line(arc: &ArcView, index: u8, what: u8, by: u32, who: Option<&str>) -> Option<String> {
+pub fn feed_line(
+    arc: &ArcView,
+    index: u8,
+    what: u8,
+    by: u32,
+    who: Option<&str>,
+    aboard: bool,
+) -> Option<String> {
+    let w = arc.works.get(index as usize).filter(|w| w.known)?;
     if what as u32 == WORK_EV_CONVOY {
         convoy_line(arc, index, by)
+    } else if w.def.is_finale() {
+        finale_line(w, what, who, aboard)
     } else {
         event_line(arc, index, what, who)
     }
+}
+
+/// What the finale's change says to a player `aboard` it or not. On an
+/// island with no wipe posted it goes and nobody is taken.
+fn finale_line(w: &WorkView, what: u8, who: Option<&str>, aboard: bool) -> Option<String> {
+    let name = w.name();
+    Some(match what as u32 {
+        WORK_EV_OPENED => format!("{name} WAKES — bring what it needs"),
+        WORK_EV_COUNTDOWN => match who {
+            Some(n) => format!("{name} IS COUNTING DOWN — {n} put the last in"),
+            None => format!("{name} IS COUNTING DOWN"),
+        },
+        WORK_EV_LIT if !w.def.ends => format!("{name} WENT"),
+        WORK_EV_LIT if aboard => "IT TOOK YOU".into(),
+        WORK_EV_LIT => "IT WENT WITHOUT YOU".into(),
+        WORK_EV_EMBERS => format!("NOTHING WENT — {name} was not fed"),
+        _ => return None,
+    })
 }
 
 /// A convoy (`sim_core::convoy`) set out for work `index` (`CONVOY_OUT`), or
@@ -403,9 +566,10 @@ pub fn frame_score_answer(
 
 /// The toll mark a countdown with `left` ticks to go has passed, in minutes
 /// left at the mark: the whole hour at or above `left` (60, 120, …), or in
-/// its last [`TOLL_LAST_MIN`] minutes the whole minute (1, 2, …). A mark is
-/// passed the moment `left` reaches it, so a countdown starting at 12 h
-/// stands on 720. 0 once it is due: the opening is its own sound
+/// its last [`TOLL_LAST_MIN`] minutes the whole minute (1, 2, …). Before its
+/// last [`TOLL_FROM_H`] hours every reading is the one mark over them. A mark is
+/// passed the moment `left` reaches it, so a countdown starting at 6 h
+/// stands on 360. 0 once it is due: the opening is its own sound
 /// ([`work_cue`]), never a toll.
 pub fn toll_mark(left: f64) -> u32 {
     let min = left / MINUTE;
@@ -414,15 +578,15 @@ pub fn toll_mark(left: f64) -> u32 {
     } else if min <= TOLL_LAST_MIN as f64 {
         min.ceil() as u32
     } else {
-        (min / 60.0).ceil() as u32 * 60
+        ((min / 60.0).ceil() as u32).min(TOLL_FROM_H + 1) * 60
     }
 }
 
 /// A slot of [`Toll`] with no reading.
 const UNREAD: u32 = u32::MAX;
 
-/// When a countdown tolls ([`TOLL_CUE`]): once at each whole hour left
-/// before its work opens, and once a minute in its last [`TOLL_LAST_MIN`],
+/// When a countdown tolls ([`TOLL_CUE`]): once at each of the last
+/// [`TOLL_FROM_H`] whole hours before its work opens, and once a minute in its last [`TOLL_LAST_MIN`],
 /// so everyone hears it coming (`content/arc.toml`, THE GATE's *"It is
 /// counting. Hear that?"*). Fixed-size: one mark per work, no allocation.
 #[derive(Clone, Copy, Debug)]
@@ -477,13 +641,14 @@ impl Toll {
 /// The sound a work changing makes, heard island-wide like its line. The
 /// Gate opening and a countdown starting are thunder (the THE GATE speaker:
 /// *"It is counting. Hear that?"*); a work waking, burning or fed again is
-/// the chime; a tank going dry is silent. `tankless` is the work's
+/// the chime; a tank going dry is silent, and only a finale that nobody fed
+/// goes dark with no tank, which is thunder. `tankless` is the work's
 /// `def.fuel_max == 0`.
 pub fn work_cue(what: u8, tankless: bool) -> Option<crate::sound::Cue> {
     use crate::sound::Cue;
     match what as u32 {
         WORK_EV_COUNTDOWN => Some(Cue::Thunder),
-        WORK_EV_LIT | WORK_EV_FALLBACK if tankless => Some(Cue::Thunder),
+        WORK_EV_LIT | WORK_EV_FALLBACK | WORK_EV_EMBERS if tankless => Some(Cue::Thunder),
         WORK_EV_OPENED | WORK_EV_LIT | WORK_EV_REKINDLED => Some(Cue::GateChime),
         _ => None,
     }

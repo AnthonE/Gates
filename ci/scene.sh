@@ -11,6 +11,7 @@
 #   ./ci/scene.sh --hour dusk --weather storm   # pin the probe's hour and sky
 #   ./ci/scene.sh --wipe-hour 120      # the wipe five days in: the Gate open, the blight grown
 #   ./ci/scene.sh --lit                # every work opened and lit (`dev_works_lit`)
+#   ./ci/scene.sh --finale fed,300     # the crown fed (or `dark`), its hour 300 s after boot
 #
 # ## What this is for
 #
@@ -131,6 +132,8 @@ WIPE_HOUR=""
 # Every work opened and lit on the first sweep (`dev_works_lit`): the
 # terminals as their quota met leaves them.
 LIT=0
+# How the wipe ends, this many seconds after boot (`dev_finale`).
+FINALE=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -149,6 +152,7 @@ while [ $# -gt 0 ]; do
     --keep)       KEEP=1;          shift ;;
     --wipe-hour)  WIPE_HOUR="$2";  shift 2 ;;
     --lit)        LIT=1;           shift ;;
+    --finale)     FINALE="$2";     shift 2 ;;
     -h|--help)    sed -n '2,50p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "scene: unknown argument \`$1\`" >&2; exit 1 ;;
   esac
@@ -227,6 +231,7 @@ if [ -n "$WIPE_HOUR" ]; then
   echo "dev_arc_hour = $WIPE_HOUR" >> "$CONF"
 fi
 [ "$LIT" = 0 ] || echo "dev_works_lit = true" >> "$CONF"
+[ -z "$FINALE" ] || echo "dev_finale = \"$FINALE\"" >> "$CONF"
 
 mkdir -p "$OUT"
 echo "scene: seed $SEED · spawn $SPAWN · population $POPULATION · out $OUT"

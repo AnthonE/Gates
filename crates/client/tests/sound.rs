@@ -3619,7 +3619,8 @@ fn a_work_event_plays_the_cue_its_table_names() {
         (WORK_EV_OPENED, Some(Cue::GateChime), Some(Cue::GateChime)),
         (WORK_EV_LIT, Some(Cue::GateChime), Some(Cue::Thunder)),
         (WORK_EV_FALLBACK, None, Some(Cue::Thunder)),
-        (WORK_EV_EMBERS, None, None),
+        // Only a finale nobody fed goes dark without a tank.
+        (WORK_EV_EMBERS, None, Some(Cue::Thunder)),
         (
             WORK_EV_REKINDLED,
             Some(Cue::GateChime),
@@ -3749,7 +3750,7 @@ fn the_gate_opening_asks_the_score_for_its_song() {
 
 mod toll {
     use super::{Cue, Mix, Mixer};
-    use client::ui::arc::{toll_mark, Toll, TOLL_CUE, TOLL_GAIN, TOLL_LAST_MIN};
+    use client::ui::arc::{toll_mark, Toll, TOLL_CUE, TOLL_FROM_H, TOLL_GAIN, TOLL_LAST_MIN};
     use client_core::arc::ArcView;
     use sim_core::limits::TICK_HZ;
     use sim_core::works::{WORK_COUNTDOWN, WORK_LIT};
@@ -3796,9 +3797,12 @@ mod toll {
     #[test]
     fn a_mark_is_the_hour_or_the_last_minute_it_passed() {
         let m = |left: i64| toll_mark(left as f64);
-        assert_eq!(m(12 * HOUR), 720, "a countdown starts on its mark");
-        assert_eq!(m(12 * HOUR - 1), 720);
-        assert_eq!(m(11 * HOUR), 660);
+        assert_eq!(m(6 * HOUR), 360, "a countdown starts on its mark");
+        assert_eq!(m(6 * HOUR - 1), 360);
+        assert_eq!(m(5 * HOUR), 300);
+        for early in [6 * HOUR + 1, 12 * HOUR, 24 * HOUR] {
+            assert_eq!(m(early), 420, "one mark before the bells begin");
+        }
         assert_eq!(m(HOUR + 1), 120);
         assert_eq!(m(HOUR), 60);
         let last = TOLL_LAST_MIN as i64 * MIN;
@@ -3811,16 +3815,16 @@ mod toll {
         assert_eq!(m(-5 * SEC), 0);
     }
 
-    /// A twelve-hour countdown, a frame a second: its start is silent (the
-    /// thunder is the event's), then one toll at each whole hour left and
-    /// one a minute in the last few, and the opening is no toll. Each toll
+    /// A twelve-hour countdown, a frame a second: silent until its last
+    /// [`TOLL_FROM_H`] hours, then one toll at each whole hour left and one a
+    /// minute in the last few, and the opening is no toll. Each toll
     /// is the far bell, an own-fact the mixer admits wherever the ears are.
     #[test]
     fn a_countdown_tolls_each_hour_then_each_last_minute() {
         let a = counting();
         let mut t = Toll::default();
         let heard = tolls(&mut t, &a, 12 * HOUR, -10 * SEC, SEC);
-        let want: Vec<i64> = (1..12)
+        let want: Vec<i64> = (1..=TOLL_FROM_H as i64)
             .rev()
             .map(|h| h * HOUR)
             .chain((1..=TOLL_LAST_MIN as i64).rev().map(|m| m * MIN))
@@ -3848,13 +3852,14 @@ mod toll {
     /// down, not one right behind the start's thunder.
     #[test]
     fn a_trailing_clock_hears_no_toll_at_the_start() {
-        let a = counting();
+        let mut a = counting();
+        a.works[1].def.countdown = (6 * HOUR) as u64;
         let mut t = Toll::default();
-        assert!(!at(&mut t, &a, 12 * HOUR + 2), "the start tolled");
-        assert!(!at(&mut t, &a, 12 * HOUR + 1));
-        assert!(!at(&mut t, &a, 12 * HOUR - 1), "the estimate caught up");
-        assert!(!at(&mut t, &a, 11 * HOUR + 1));
-        assert!(at(&mut t, &a, 11 * HOUR));
+        assert!(!at(&mut t, &a, 6 * HOUR + 2), "the start tolled");
+        assert!(!at(&mut t, &a, 6 * HOUR + 1));
+        assert!(!at(&mut t, &a, 6 * HOUR - 1), "the estimate caught up");
+        assert!(!at(&mut t, &a, 5 * HOUR + 1));
+        assert!(at(&mut t, &a, 5 * HOUR));
     }
 
     /// A join mid-countdown has passed no mark: it hears the next one.

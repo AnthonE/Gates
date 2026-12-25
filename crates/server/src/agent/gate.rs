@@ -165,7 +165,7 @@ pub fn place(core: &ClientCore, name: &str) -> Option<[f32; 2]> {
     if name == GATE_NAME {
         return gate(core);
     }
-    if let Some((_, w)) = core.arc.known().find(|(_, w)| w.name() == name) {
+    if let Some((_, w)) = works(core).find(|(_, w)| w.name() == name) {
         return sim_core::spot::world(core.haven(), &w.def.spot).map(|(x, _, z)| [x, z]);
     }
     let (m, mech) = core.lore.known_mechs().find(|(_, m)| m.name() == name)?;
@@ -282,12 +282,18 @@ impl TradeJob {
     }
 }
 
+/// The works an agent knows and may feed: every one but the wipe's finale,
+/// whose terminal stands up a climb no route of its walks.
+pub fn works(core: &ClientCore) -> impl Iterator<Item = (usize, &client_core::arc::WorkView)> {
+    core.arc.known().filter(|(_, w)| !w.def.is_finale())
+}
+
 /// The work a feed goes to, and what it does there: the nearest that
 /// takes something the pack holds, an open one's quota or a lit one's
 /// fuel. `(work, op, where its terminal stands)`.
 pub fn pick_work(core: &ClientCore, haven: &Haven, x: f32, z: f32) -> Option<(u8, u8, [f32; 3])> {
     let mut best: Option<(f32, u8, u8, [f32; 3])> = None;
-    for (k, w) in core.arc.known() {
+    for (k, w) in works(core) {
         let def = &w.def;
         let op = if w.state == WORK_OPEN
             && def

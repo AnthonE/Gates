@@ -1945,4 +1945,6 @@ pub struct WorkSeen {
     pub got: [u32; sim_core::limits::MAX_WORK_INPUTS],
     pub mine: u32,
     pub unlocks: u32,
+    /// The tick a countdown ends, 0 for none: a finale's can move.
+    pub lights_at: u64,
 }
