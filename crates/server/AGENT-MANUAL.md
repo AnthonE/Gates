@@ -592,6 +592,9 @@ the gate's guns shoot anyone who attacked a player lately.
 that takes something the pack holds and deposits it at its terminal, or
 fuels a lit one; the credit is the depositor's. `places` carries each work's
 name, state, terminal, what its quota still needs, its fuel and its unlock.
+The one on top of the ziggurat, awake on the wipe's last day, is a climb:
+`feed_work` and `go:<its name>` take the front stairs, its state says when its
+hour is, and the green burns up there (an Ash Mask and Ash Suit hold it off).
 
 **The ancients** (`agent::lore`). `read_stone` reads the nearest unread
 stone within 500 m (only the glyphs it knows). A stone whose readable words

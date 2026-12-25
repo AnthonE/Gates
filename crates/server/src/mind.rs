@@ -3954,7 +3954,9 @@ fn society_work(s: &Summary) -> Option<(Goal, &'static str)> {
 /// Rust player's grind is for once the base stands, and it lights things
 /// for the whole island.
 pub fn work_run(s: &Summary) -> Option<(Goal, &'static str)> {
-    let open = |w: &&WorkSense| w.state == sim_core::works::WORK_OPEN && w.needs_len > 0;
+    // The finale has a playbook of its own (`crown_work`).
+    let open =
+        |w: &&WorkSense| w.state == sim_core::works::WORK_OPEN && w.needs_len > 0 && !w.finale;
     let works = &s.works[..usize::from(s.works_len)];
     let held = |w: &WorkSense| s.held_by == Some(w.name);
     let mut order = [usize::MAX; sim_core::limits::MAX_WORKS];
@@ -6634,6 +6636,91 @@ mod tests {
         s.items[2] = (name("Stone"), 1200);
         assert_eq!(scripted.pick(&s).0, Goal::FeedWork);
         assert_eq!(s.to_json()["base_next"]["waiting_on_work"], "THE CRUCIBLE");
+    }
+
+    /// The last quarter of an hour: called, it goes up over everything but
+    /// its own life; too hurt to climb, it does not; up there it stands until
+    /// the hour, and once that is gone its playbook is its own again.
+    #[test]
+    fn the_playbook_goes_up_for_the_hour_and_stands_there() {
+        let go = Goal::Go(name("THE BROKEN CROWN"));
+        let mut s = settled_body();
+        s.home.attacked = true;
+        for g in [
+            Goal::Explore,
+            Goal::Defend,
+            Goal::Wait,
+            Goal::Flee,
+            Goal::Heal,
+        ] {
+            s.offer(g);
+        }
+        s.crown = CrownSense {
+            name: name("THE BROKEN CROWN"),
+            fed: true,
+            left_s: 2400,
+            ..CrownSense::NONE
+        };
+        let pick = |s: &Summary| Scripted::default().pick(s).0;
+        assert_eq!(pick(&s), Goal::Defend, "forty minutes off, not its time");
+        (s.crown.left_s, s.crown.call) = (300, true);
+        s.offer(go);
+        assert_eq!(pick(&s), go);
+        let whole = s.hp;
+        s.hp = s.hp_max * 45 / 100;
+        assert_ne!(pick(&s), go, "too hurt for the green");
+        s.hp = whole;
+        s.crown.on = true;
+        assert_eq!(pick(&s), Goal::Wait, "its place up there");
+        s.hits = 1;
+        s.hp = s.hp_max / 10;
+        s.players.add(5.0, 0);
+        assert_eq!(pick(&s), Goal::Flee, "its life first");
+        s.crown = CrownSense::NONE;
+        (s.hits, s.hp) = (0, whole);
+        assert_eq!(pick(&s), Goal::Defend, "the hour is gone");
+    }
+
+    /// The last day: a load of what the crown takes goes up before any job
+    /// at home, and short of one it makes or buys what the quota lacks. A
+    /// body with no home yet builds first, and a mind is told the crown's
+    /// state and its hour and nothing else of it.
+    #[test]
+    fn the_playbook_feeds_the_crown_and_says_no_more_than_its_hour() {
+        let mut s = settled_body();
+        let fuel = name("Low Grade Fuel");
+        for g in [Goal::Explore, Goal::Buy(fuel), Goal::FeedWork] {
+            s.offer(g);
+        }
+        s.crown.name = name("THE BROKEN CROWN");
+        let mut w = WorkSense {
+            name: s.crown.name,
+            state: sim_core::works::WORK_OPEN,
+            tankless: true,
+            finale: true,
+            opens_in_min: 90,
+            ..WorkSense::EMPTY
+        };
+        (w.needs[0], w.needs[1], w.needs_len) = ((name("Gunpowder"), 3000), (fuel, 2500), 2);
+        (s.works[0], s.works_len) = (w, 1);
+        s.milestone = Milestone::Shell;
+        assert_eq!(crown_work(&s), None, "its base first");
+        s.milestone = Milestone::Done;
+        let pick = |s: &Summary| Scripted::default().pick(s).0;
+        assert_eq!(pick(&s), Goal::Buy(fuel));
+        (s.craftable[0], s.craftable_len) = (name("Gunpowder"), 1);
+        assert_eq!(pick(&s), Goal::Craft(name("Gunpowder")));
+        s.crown.load = true;
+        assert_eq!(pick(&s), Goal::FeedWork);
+
+        let v = s.places_json();
+        assert_eq!(
+            v["works"][0]["state"],
+            "open: takes deposits; its hour is in 90 min"
+        );
+        s.works[0].state = sim_core::works::WORK_COUNTDOWN;
+        let v = s.places_json();
+        assert_eq!(v["works"][0]["state"], "quota met: its hour is in 90 min");
     }
 
     /// THE SEVERED GATE has no tank: lit, it is open for the rest of the
