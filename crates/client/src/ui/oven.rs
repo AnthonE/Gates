@@ -19,7 +19,7 @@ use sim_core::oven::{
 };
 
 use crate::ui::slots::{
-    apply, move_args, quick_move, refusal_text, slots_in, Grab, MoveArgs, Quick,
+    apply, move_args, quick_move, quick_move_stack, refusal_text, slots_in, Grab, MoveArgs, Quick,
 };
 
 /// The open container's archetype and sections, if it is a sectioned
@@ -296,8 +296,99 @@ pub fn fire_quick_move(
     }
 }
 
-/// The slots a loaded converter keeps for what is not its input: a furnace's
-/// wood, product and charcoal; a recycler has no fuel and more products.
+/// What a right-click that would crowd a converter's products out says.
+pub const NO_ROOM_FOR_PRODUCTS: &str = "leave room for what it makes - take a stack out first";
+
+/// The empty slots a right-click with `roles` must leave in an open converter.
+/// A recycler pays up to two things for one part and pays both or neither, so
+/// a box of inputs with less room than that never starts. A furnace needs one
+/// for its product, and one for wood while it holds none.
+fn floor_slots(catalog: &ItemCatalog, arch: u8, roles: u8, cont: &[ItemStack]) -> usize {
+    if roles & (ROLE_FUEL | ROLE_INPUT | ROLE_OUTPUT) == 0 {
+        // Not its business: the sim says so in its own words.
+        return 0;
+    }
+    match arch {
+        sim_core::deploy::ARCH_RECYCLER => 2,
+        sim_core::deploy::ARCH_FURNACE => {
+            let fuelled = cont.iter().any(|t| {
+                t.count > 0 && roles_of(catalog, arch, t.item).is_some_and(|r| r & ROLE_FUEL != 0)
+            });
+            // The first wood always goes in: nothing smelts without it.
+            match (roles & ROLE_FUEL != 0, fuelled) {
+                (true, fuelled) => usize::from(fuelled),
+                (false, fuelled) => 1 + usize::from(!fuelled),
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// A right-click from the pack into an open converter with no sections
+/// (`arch`: furnace, recycler, generator): the load spread over its slots
+/// ([`spread`]), or the plain container's plan short of the slots its products
+/// need ([`floor_slots`]). The moves land in `out`, as [`quick_move_stack`]'s
+/// do, and the flag says whether they are the spread.
+#[allow(clippy::too_many_arguments)]
+pub fn converter_quick_move(
+    arch: u8,
+    cont_handle: u32,
+    from_slot: usize,
+    catalog: &ItemCatalog,
+    inv: &[ItemStack; INV_SLOTS],
+    cont: &[ItemStack; INV_SLOTS],
+    worn: &[ItemStack],
+    out: &mut Vec<MoveArgs>,
+) -> (Quick, bool) {
+    *out = spread(arch, cont_handle, from_slot, catalog, inv, cont, worn);
+    if let Some(&first) = out.first() {
+        return (Quick::Send(first), true);
+    }
+    let (mut to_inv, mut to_cont) = (*inv, *cont);
+    let mut body = [ItemStack::default(); WEAR_SLOTS];
+    let n = worn.len().min(WEAR_SLOTS);
+    body[..n].copy_from_slice(&worn[..n]);
+    let plan = quick_move_stack(
+        CONT_BOX,
+        cont_handle,
+        CONT_SELF,
+        from_slot,
+        catalog,
+        &mut to_inv,
+        &mut to_cont,
+        &mut body[..n],
+        out,
+    );
+    let box_slots = &cont[..slots_in(CONT_BOX)];
+    let roles = inv
+        .get(from_slot)
+        .and_then(|s| roles_of(catalog, arch, s.item))
+        .unwrap_or(0);
+    let empties = box_slots.iter().filter(|t| t.count == 0).count();
+    let mut room = empties.saturating_sub(floor_slots(catalog, arch, roles, box_slots));
+    let fits = out
+        .iter()
+        .position(|m| {
+            let fresh = box_slots
+                .get(m.to_slot as usize)
+                .is_some_and(|t| t.count == 0);
+            if fresh && room == 0 {
+                return true;
+            }
+            room -= usize::from(fresh);
+            false
+        })
+        .unwrap_or(out.len());
+    if fits == 0 && !out.is_empty() {
+        out.clear();
+        return (Quick::Refused(NO_ROOM_FOR_PRODUCTS), false);
+    }
+    out.truncate(fits);
+    (plan, false)
+}
+
+/// The slots a spread load keeps for what is not its input: a furnace's wood,
+/// product and charcoal; a recycler's scrap, metal, cloth and rope.
 fn kept_slots(arch: u8) -> usize {
     if arch == sim_core::deploy::ARCH_RECYCLER {
         4
@@ -313,10 +404,11 @@ fn kept_slots(arch: u8) -> usize {
 ///
 /// The load is levelled over the slots that already hold the same thing and
 /// the empty ones, short of the empty slots the products still need
-/// ([`kept_slots`], and never the last one: a furnace with nowhere to put its
-/// metal stops). At most the action lane's depth of moves. Empty for anything
-/// that is not an input, and for no slot to spread to: the plain quick-move
-/// answers those.
+/// ([`kept_slots`], and never fewer than [`floor_slots`]: a furnace with
+/// nowhere to put its metal stops). A recycler takes a mixed load, so one kind
+/// of part gets no more than half of what is free. At most the action lane's
+/// depth of moves. Empty for anything that is not an input, and for no slot to
+/// spread to: [`converter_quick_move`] answers those.
 pub fn spread(
     arch: u8,
     cont_handle: u32,
@@ -339,7 +431,9 @@ pub fn spread(
         return out;
     }
     // Every other thing in there: a fuel or a product is one kept slot
-    // already spoken for, another input is one more product to come.
+    // already spoken for, another ore is one more product to come. (A
+    // recycler's parts all pay the same few things.)
+    let recycler = arch == sim_core::deploy::ARCH_RECYCLER;
     let mut kept = kept_slots(arch);
     for (s, there) in cont.iter().enumerate().take(width) {
         if there.count == 0
@@ -352,17 +446,25 @@ pub fn spread(
         }
         let roles = roles_of(catalog, arch, there.item).unwrap_or(0);
         if input(there.item) {
-            kept += 1;
+            kept += usize::from(!recycler);
         } else if roles & (ROLE_FUEL | ROLE_OUTPUT) != 0 {
             kept = kept.saturating_sub(1);
         }
     }
     let empties = cont[..width].iter().filter(|t| t.count == 0).count();
+    let roles = roles_of(catalog, arch, src.item).unwrap_or(0);
+    kept = kept.max(floor_slots(catalog, arch, roles, &cont[..width]));
+    let mut fresh = empties.saturating_sub(kept);
+    if recycler {
+        let held = cont[..width]
+            .iter()
+            .filter(|t| t.count > 0 && t.item == src.item)
+            .count();
+        fresh = (fresh + held).div_ceil(2).saturating_sub(held).min(fresh);
+    }
     let same =
         (0..width).filter(|&s| cont[s].count > 0 && cont[s].count < cap && cont[s].joins(&src));
-    let empty = (0..width)
-        .filter(|&s| cont[s].count == 0)
-        .take(empties.saturating_sub(kept.max(1)));
+    let empty = (0..width).filter(|&s| cont[s].count == 0).take(fresh);
     let slots: Vec<usize> = same.chain(empty).take(ACTION_RING_CAP).collect();
 
     // The highest level the load brings them all up to, then one more each
@@ -723,6 +825,97 @@ mod tests {
         // says so.
         let full: Vec<_> = (0..12).map(|s| (s, stack(ROCK, 1))).collect();
         assert_eq!(load(stack(ORE, 1000), &full).2, 0);
+    }
+
+    /// Right-click each of `loads` in turn into a box holding `held`: the box
+    /// after, and what each one answered.
+    fn click_in(
+        arch: u8,
+        c: &ItemCatalog,
+        held: &[ItemStack],
+        loads: &[ItemStack],
+    ) -> (Vec<ItemStack>, Vec<Quick>) {
+        let mut cont = [ItemStack::EMPTY; INV_SLOTS];
+        cont[..held.len()].copy_from_slice(held);
+        let mut said = Vec::new();
+        for &l in loads {
+            let mut inv = [ItemStack::EMPTY; INV_SLOTS];
+            inv[9] = l;
+            let mut moves = Vec::new();
+            let (q, _) = converter_quick_move(arch, 0x10, 9, c, &inv, &cont, &[], &mut moves);
+            assert_eq!(matches!(q, Quick::Send(_)), !moves.is_empty());
+            for m in &moves {
+                apply(m, &mut inv, &mut cont, &mut []);
+            }
+            said.push(q);
+        }
+        (cont[..slots_in(CONT_BOX)].to_vec(), said)
+    }
+
+    fn empties(cont: &[ItemStack]) -> usize {
+        cont.iter().filter(|t| t.count == 0).count()
+    }
+
+    #[test]
+    fn a_mixed_load_leaves_a_recycler_room_for_what_it_makes() {
+        let arch = sim_core::deploy::ARCH_RECYCLER;
+        let mut c = catalog();
+        for i in 6..14 {
+            let row = protocol::ItemRow {
+                stack_max: 20,
+                oven: 0b010_000_000,
+                ..protocol::ItemRow::EMPTY
+            };
+            c.set(i, format!("Part {i}").as_bytes(), row).unwrap();
+        }
+        c.count = 14;
+        // An ordinary trip: gears, springs, pipes, road signs, sheet metal.
+        let trip = [8, 5, 4, 3, 2].map(|n| 14 - n).map(|i| stack(i, i));
+        let (cont, said) = click_in(arch, &c, &[], &trip);
+        assert!(said.iter().all(|q| matches!(q, Quick::Send(_))), "{said:?}");
+        for l in trip {
+            let held: u16 = cont
+                .iter()
+                .filter(|t| t.item == l.item)
+                .map(|t| t.count)
+                .sum();
+            assert_eq!(held, l.count, "part {} went in whole", l.item);
+        }
+        assert!(empties(&cont) >= 2, "{cont:?}");
+        // The first of them still goes over several slots.
+        assert_eq!(cont.iter().filter(|t| t.item == trip[0].item).count(), 4);
+
+        // However many kinds follow, the last two slots stay free and the
+        // press says why.
+        let all: Vec<_> = (6..14).map(|i| stack(i, 20)).collect();
+        let (cont, said) = click_in(arch, &c, &[], &all);
+        assert_eq!(empties(&cont), 2);
+        assert_eq!(said.last(), Some(&Quick::Refused(NO_ROOM_FOR_PRODUCTS)));
+        // Nor does one kind pressed again and again take the box over.
+        let (cont, _) = click_in(arch, &c, &[], &[stack(6, 20); 12]);
+        assert!(empties(&cont) >= 2, "{cont:?}");
+    }
+
+    #[test]
+    fn a_furnace_always_has_room_for_wood_and_for_metal() {
+        let arch = sim_core::deploy::ARCH_FURNACE;
+        let c = smelting();
+        // Ore of two kinds, over and over: a slot for the wood and one more.
+        let ores: Vec<_> = (0..12)
+            .map(|i| stack(if i % 2 == 0 { ORE } else { SULFUR }, 1000))
+            .collect();
+        let (cont, said) = click_in(arch, &c, &[], &ores);
+        assert_eq!(empties(&cont), 2);
+        assert_eq!(said.last(), Some(&Quick::Refused(NO_ROOM_FOR_PRODUCTS)));
+        // The wood goes in, and more of it does not take the last slot.
+        let (cont, said) = click_in(arch, &c, &cont, &[stack(WOOD, 1000); 3]);
+        assert!(matches!(said[0], Quick::Send(_)));
+        assert_eq!(empties(&cont), 1);
+        assert_eq!(said[2], Quick::Refused(NO_ROOM_FOR_PRODUCTS));
+        // The first wood goes in even where it takes the last slot.
+        let packed = [stack(ORE, 1000); 11];
+        let (cont, _) = click_in(arch, &c, &packed, &[stack(WOOD, 90)]);
+        assert_eq!(empties(&cont), 0);
     }
 
     #[test]

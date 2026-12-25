@@ -11,8 +11,13 @@ pub struct Stance {
 
 impl Stance {
     /// Crouched this frame? The key held, or with `toggle` on, flipped by
-    /// each press of it.
-    pub fn crouch(&mut self, toggle: bool, pressed: bool, held: bool) -> bool {
+    /// each press of it. In the water the key is a dive, always held, and
+    /// nothing of it is latched for the beach.
+    pub fn crouch(&mut self, toggle: bool, swimming: bool, pressed: bool, held: bool) -> bool {
+        if swimming {
+            self.crouch = false;
+            return held;
+        }
         self.crouch = if toggle { self.crouch != pressed } else { held };
         self.crouch
     }
@@ -32,16 +37,32 @@ mod tests {
     #[test]
     fn crouch_is_held_until_the_setting_makes_it_a_toggle() {
         let mut s = Stance::default();
-        assert!(s.crouch(false, true, true));
-        assert!(!s.crouch(false, false, false), "let go, stand up");
+        assert!(s.crouch(false, false, true, true));
+        assert!(!s.crouch(false, false, false, false), "let go, stand up");
         // Each press flips it; the holding and the letting go do nothing.
-        assert!(s.crouch(true, true, true));
-        assert!(s.crouch(true, false, true));
-        assert!(s.crouch(true, false, false));
-        assert!(!s.crouch(true, true, true));
+        assert!(s.crouch(true, false, true, true));
+        assert!(s.crouch(true, false, false, true));
+        assert!(s.crouch(true, false, false, false));
+        assert!(!s.crouch(true, false, true, true));
         // Turned back into a held key, a latched crouch does not stick.
-        assert!(s.crouch(true, true, true));
-        assert!(!s.crouch(false, false, false));
+        assert!(s.crouch(true, false, true, true));
+        assert!(!s.crouch(false, false, false, false));
+    }
+
+    #[test]
+    fn a_dive_is_held_and_never_comes_ashore_as_a_crouch() {
+        let mut s = Stance::default();
+        // Latched on the beach, and the water takes it off.
+        assert!(s.crouch(true, false, true, true));
+        assert!(!s.crouch(true, true, false, false));
+        assert!(s.crouch(true, true, true, true), "held, a dive");
+        // Out of the water with the key still down, then let go.
+        assert!(!s.crouch(true, false, false, true));
+        assert!(!s.crouch(true, false, false, false));
+        assert!(
+            s.crouch(true, false, true, true),
+            "a press on land crouches"
+        );
     }
 
     #[test]

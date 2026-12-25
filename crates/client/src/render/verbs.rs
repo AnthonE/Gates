@@ -1857,6 +1857,17 @@ fn upgrade_near(net: &Net, near: &Option<Target>, last: Option<u8>, toast: &mut 
         toast.warn("nothing to upgrade into");
         return;
     };
+    if let Some(why) = crate::ui::hammer::short_of(
+        t,
+        &core.piece_defs,
+        core.piece_defs_have,
+        material,
+        &core.catalog,
+        &core.inv,
+    ) {
+        toast.warn(why);
+        return;
+    }
     let (cx, cz, level, loc) = (t.cx, t.cz, t.level, t.loc);
     send(net, toast, "upgrade", |buf| {
         protocol::encode_action_upgrade(cx, cz, level, loc, material, buf)

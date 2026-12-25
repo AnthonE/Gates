@@ -2608,11 +2608,15 @@ fn quick(
             return;
         }
     }
-    // A load for a furnace or a recycler goes over its slots, which all work
-    // at once (`oven_ui::spread`). Anything it does not spread is the plain
-    // container's move below.
-    if let Some(arch) = open_converter(core).filter(|_| kind == CONT_SELF) {
-        let load = oven_ui::spread(
+    // The plain container's plan is the whole stack, the first move and
+    // every one after it (`quick_move_stack`); a fire's and a table's stay
+    // one move, by their own rules.
+    let mut moves = Vec::new();
+    let mut spread = false;
+    let quick = if let Some(arch) = open_converter(core).filter(|_| kind == CONT_SELF) {
+        // A load for a furnace or a recycler goes over its slots, which all
+        // work at once, and leaves room for what they make.
+        let (q, over) = oven_ui::converter_quick_move(
             arch,
             core.cont_handle,
             slot,
@@ -2620,21 +2624,11 @@ fn quick(
             &core.inv,
             &core.cont,
             &core.worn,
+            &mut moves,
         );
-        if !load.is_empty() {
-            let n = load.len();
-            let went = load.into_iter().all(|args| send_move(ui, net, args));
-            if went && n > 1 {
-                ui.say(format!("spread over {n} slots - they all work at once"));
-            }
-            return;
-        }
-    }
-    // The plain container's plan is the whole stack, the first move and
-    // every one after it (`quick_move_stack`); a fire's and a table's stay
-    // one move, by their own rules.
-    let mut moves = Vec::new();
-    let quick = if let Some((arch, l)) = open_fire(core) {
+        spread = over;
+        q
+    } else if let Some((arch, l)) = open_fire(core) {
         oven_ui::fire_quick_move(
             core.cont_handle,
             arch,
@@ -2703,10 +2697,10 @@ fn quick(
             // the sim can play as it stands, and the refusal stays on the
             // status line rather than being cleared by a later move that
             // did go.
-            for args in moves {
-                if !send_move(ui, net, args) {
-                    break;
-                }
+            let n = moves.len();
+            let went = moves.into_iter().all(|args| send_move(ui, net, args));
+            if went && spread && n > 1 {
+                ui.say(format!("spread over {n} slots - they all work at once"));
             }
         }
         Quick::Use(slot) => use_item(ui, net, bite, now, slot),

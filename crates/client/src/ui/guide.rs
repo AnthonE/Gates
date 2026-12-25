@@ -600,8 +600,8 @@ fn step_line(step: Step, seen: &Seen, book: &Book) -> Line {
             "TURN THE TWIG TO WOOD".into(),
             poor(seen.wood, book.upgrade_wood, "A wooden wall").unwrap_or_else(|| {
                 format!(
-                    "Twig breaks easily and rots away within the hour. Look at a wall and press [U]: \
-                     {} wood.",
+                    "Twig rots away within the hour. [U] turns the wall you look at to wood, or to the \
+                     last grade picked on a hammer's wheel. Wood takes {}.",
                     thousands(book.upgrade_wood)
                 )
             }),

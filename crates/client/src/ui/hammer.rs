@@ -336,6 +336,45 @@ pub fn act(verb: Verb, near: Option<&Target>, piece_defs: &BuildContent, have: u
     }
 }
 
+/// The grade a released `verb` leaves for `U` to repeat: one this press really
+/// buys, never a wedge that was only refused.
+pub fn picked(
+    verb: Verb,
+    near: Option<&Target>,
+    defs: &BuildContent,
+    have: u16,
+    inv: &[ItemStack; INV_SLOTS],
+) -> Option<u8> {
+    let Act::Upgrade { material, .. } = act(verb, near, defs, have) else {
+        return None;
+    };
+    let row = upgrade_row(near?, defs, have, material)?;
+    super::build::affordable(defs, row, inv).then_some(material)
+}
+
+/// What the pack is short of for upgrading `near` to `material`, naming the
+/// grade: `U` shows no wheel, so its refusal has to say which one it asked
+/// for. `None` when the pack covers it or the row has not dripped in.
+pub fn short_of(
+    near: &Target,
+    defs: &BuildContent,
+    have: u16,
+    material: u8,
+    catalog: &protocol::ItemCatalog,
+    inv: &[ItemStack; INV_SLOTS],
+) -> Option<String> {
+    let row = upgrade_row(near, defs, have, material)?;
+    let (costs, n) = super::build::costs(defs, row, inv);
+    let c = costs[..n].iter().find(|c| c.short())?;
+    Some(format!(
+        "{} takes {} {}, you have {} - a hammer's wheel picks the grade",
+        super::build::material_label(material),
+        super::arc::thousands(c.units),
+        super::craft::item_label(catalog, c.item),
+        super::arc::thousands(c.have),
+    ))
+}
+
 /// The row an upgrade to `material` purchases. Restrict the lookup to
 /// received rows: an undripped row must never look like a free upgrade in the
 /// wheel.

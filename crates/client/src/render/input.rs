@@ -391,7 +391,8 @@ pub fn gather(
     // (`movement::step`), and a dive is always held.
     let swimming = sim_core::movement::swimming_at(net.session.core.predict.position()[1]);
     if net.stance.crouch(
-        settings.crouch_toggle && !swimming,
+        settings.crouch_toggle,
+        swimming,
         binds.just_pressed(Action::Crouch, &keys, &mouse),
         binds.pressed(Action::Crouch, &keys, &mouse),
     ) {

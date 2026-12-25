@@ -3421,6 +3421,44 @@ fn rotate_sends_the_exact_stair_or_edge_address_and_refuses_other_targets() {
     ));
 }
 
+/// `U` repeats a grade the wheel really bought. A refused wedge used to be
+/// remembered too, and every press of `U` after it asked for stone.
+#[test]
+fn u_remembers_only_a_grade_the_wheel_bought_and_names_what_is_short() {
+    let (mut defs, _) = hammer_piece_defs();
+    defs.pieces[1].n_costs = 1;
+    defs.pieces[1].costs = [(2, 1300), (0, 0)];
+    let wood = target(Store::Piece, 0, 500, 500);
+    let stone = target(Store::Piece, 1, 500, 500);
+    let holding = |count| {
+        let mut inv = [ItemStack::default(); INV_SLOTS];
+        inv[0] = ItemStack {
+            item: 2,
+            count,
+            ..ItemStack::default()
+        };
+        inv
+    };
+    let grade = HVerb::Grade(MAT_STONE);
+    let picked = |v, near, n| hammer::picked(v, near, &defs, 3, &holding(n));
+    assert_eq!(picked(grade, Some(&wood), 1300), Some(MAT_STONE));
+    assert_eq!(picked(grade, Some(&wood), 1299), None, "a dimmed wedge");
+    assert_eq!(picked(grade, None, 1300), None, "no wall in reach");
+    assert_eq!(picked(grade, Some(&stone), 1300), None, "already stone");
+    assert_eq!(picked(HVerb::Rotate, Some(&wood), 1300), None);
+
+    let short = |n| {
+        let c = protocol::ItemCatalog::EMPTY;
+        hammer::short_of(&wood, &defs, 3, MAT_STONE, &c, &holding(n))
+    };
+    let why = short(40).expect("short of it");
+    assert!(
+        why.starts_with("Stone takes 1,300 #2, you have 40"),
+        "{why}"
+    );
+    assert_eq!(short(1300), None);
+}
+
 #[test]
 fn hammer_upgrade_quote_uses_the_received_matching_shape_and_inventory() {
     let (mut defs, _) = hammer_piece_defs();

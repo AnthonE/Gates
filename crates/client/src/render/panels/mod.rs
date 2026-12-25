@@ -228,7 +228,8 @@ pub struct Ui {
     /// what the release fires, which is why `keys` reads it before
     /// `wheel::track` clears it.
     pub hover: Option<usize>,
-    /// The last grade picked on the hammer's wheel, which `U` repeats.
+    /// The last grade bought on the hammer's wheel (`ui::hammer::picked`),
+    /// which `U` repeats.
     pub last_grade: Option<u8>,
     /// The building skin picked for each grade on the hammer's wheel, by
     /// material (`ui::hammer::grade_skins`; 0 is the grade's own
@@ -1434,11 +1435,17 @@ pub fn keys(
             // is not a release.
             if ui.panel == Panel::Hammer && want == Panel::None {
                 if let Some(seg) = ui.hover {
-                    if let Some(crate::ui::hammer::Verb::Grade(m)) =
-                        crate::ui::hammer::VERBS.get(seg)
-                    {
-                        ui.last_grade = Some(*m);
-                    }
+                    let core = &net.session.core;
+                    let bought = crate::ui::hammer::VERBS.get(seg).and_then(|&v| {
+                        crate::ui::hammer::picked(
+                            v,
+                            near.0.as_ref(),
+                            &core.piece_defs,
+                            core.piece_defs_have,
+                            &core.inv,
+                        )
+                    });
+                    ui.last_grade = bought.or(ui.last_grade);
                     super::verbs::hammer_fire(&net, &near.0, seg, &mut toast);
                 }
             }
