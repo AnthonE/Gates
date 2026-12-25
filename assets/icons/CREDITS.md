@@ -191,6 +191,7 @@ game's own models, ours as well.
 | `wooden_door.png` | `delapouite/door` |
 | `wooden_double_door.png`, `sheet_metal_double_door.png` | renders of the game's own doors (ours) |
 | `wooden_floor_spikes.png` | `delapouite/spiky-pit` |
+| `wooden_ladder.png` | a render of the game's own ladder (ours) |
 | `wooden_spear.png` | `lorc/spears` |
 | `workbench.png` | `lorc/hammer-nails` |
 | `workbench_2.png` | `lorc/anvil-impact` |
