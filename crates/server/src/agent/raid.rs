@@ -41,7 +41,7 @@ use sim_core::bots::OpAddr;
 use sim_core::build::{
     anchor, facing_of, shape_has_facing, LOC_EDGE_XLO, LOC_EDGE_ZLO, LOC_NONE, LOC_PLANE,
 };
-use sim_core::deploy::{arch_is_door, box_key, cell_center, ARCH_BOX, ARCH_HEARTH};
+use sim_core::deploy::{arch_is_door, box_key, cell_center, is_chest, ARCH_HEARTH};
 use sim_core::input::BTN_PRIMARY;
 use sim_core::inventory::CONT_BOX;
 use sim_core::limits::{HOTBAR_SLOTS, INV_SLOTS, TICK_HZ};
@@ -453,7 +453,7 @@ impl Bases {
                 };
                 let what = if arch_is_door(def.arch) && ground {
                     What::Face(false)
-                } else if def.arch == ARCH_BOX {
+                } else if is_chest(def.arch) {
                     What::Box
                 } else if def.arch == ARCH_HEARTH {
                     What::Hearth

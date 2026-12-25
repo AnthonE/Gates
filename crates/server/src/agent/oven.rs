@@ -43,7 +43,7 @@ use sim_core::build::{build_cell_of, LOC_PLANE};
 use sim_core::deploy::{box_key, cell_center, ARCH_FIRE, ARCH_HEARTH, REFUSE_D_COST};
 use sim_core::gather::{ItemStack, NO_ITEM};
 use sim_core::inventory::CONT_BOX;
-use sim_core::limits::{BOX_SLOTS, HOTBAR_SLOTS, INV_SLOTS, MAX_BUILD_COORD, TICK_HZ};
+use sim_core::limits::{HOTBAR_SLOTS, INV_SLOTS, MAX_BUILD_COORD, TICK_HZ};
 use sim_core::movement::POS_XZ_Q;
 use sim_core::oven::{fuel_slots, input_slots, output_slots};
 use sim_core::research::{TABLE_COIN_SLOT, TABLE_ITEM_SLOT};
@@ -1097,7 +1097,7 @@ impl Session {
         if self.moves >= MAX_MOVES {
             return Tend::Close(look);
         }
-        let slots = &core.cont[..BOX_SLOTS];
+        let slots = core.open_slots();
         if self.moves == 0 && in_use(core, work, slots, lit) {
             return Tend::Fail(Why::Refused);
         }
@@ -1637,7 +1637,7 @@ mod tests {
         assert!(raw(&book, raw_meat) && !raw(&book, cooked) && !raw(&book, wood));
         core.inv[HOTBAR_SLOTS] = stack(raw_meat, 10);
         core.inv[HOTBAR_SLOTS + 1] = stack(wood, 100);
-        let mut fire = [ItemStack::default(); BOX_SLOTS];
+        let mut fire = [ItemStack::default(); sim_core::limits::STATION_SLOTS];
         fire[3] = stack(cooked, 1);
         fire[5] = stack(raw_meat, 1);
         let plan = |core: &ClientCore, fire: &[ItemStack]| {
@@ -1683,7 +1683,7 @@ mod tests {
         core.cold_pct = 40;
         assert!(wants_warmth(&core));
         assert!(can_tend(&core, &book, Work::Warm, true, &Keep::NONE));
-        let mut fire = [ItemStack::default(); BOX_SLOTS];
+        let mut fire = [ItemStack::default(); sim_core::limits::STATION_SLOTS];
         fire[1] = stack(raw_meat, 2);
         // What a cook left comes off; then a load of wood goes in.
         let (into, from, ..) = plan(Work::Warm, &core, &book, &fire, false, &Keep::NONE).unwrap();
@@ -1877,7 +1877,7 @@ mod tests {
         assert!(book.page(gears).recycles && !book.page(wood).recycles);
         core.inv[HOTBAR_SLOTS] = stack(wood, 10);
         core.inv[HOTBAR_SLOTS + 1] = stack(gears, 3);
-        let mut rec = [ItemStack::default(); BOX_SLOTS];
+        let mut rec = [ItemStack::default(); sim_core::limits::STATION_SLOTS];
         rec[2] = stack(junk, 7);
         let (into, from, _, count) =
             plan(Work::Recycle, &core, &book, &rec, true, &Keep::NONE).unwrap();
@@ -1914,7 +1914,7 @@ mod tests {
         keep.at_least(gears, 1);
         assert_eq!((keep.units(rope), keep.units(gears)), (2, 2));
         assert_eq!(held_for(Work::Recycle, &core, &book, &keep), 1);
-        let rec = [ItemStack::default(); BOX_SLOTS];
+        let rec = [ItemStack::default(); sim_core::limits::STATION_SLOTS];
         let (into, from, _, count) = plan(Work::Recycle, &core, &book, &rec, false, &keep).unwrap();
         assert_eq!(
             (into, usize::from(from), count),
@@ -1941,7 +1941,7 @@ mod tests {
         };
         core.inv[HOTBAR_SLOTS] = stack(revolver, 1);
         core.inv[HOTBAR_SLOTS + 1] = stack(junk, 100);
-        let mut table = [ItemStack::default(); BOX_SLOTS];
+        let mut table = [ItemStack::default(); sim_core::limits::STATION_SLOTS];
         let (into, from, to, count) = plan(work, &core, &book, &table, false, &Keep::NONE).unwrap();
         assert_eq!(
             (into, usize::from(from), usize::from(to), count),
@@ -2021,7 +2021,7 @@ mod tests {
             sample: hammer,
             cost: cost(hammer),
         };
-        let mut table = [ItemStack::default(); BOX_SLOTS];
+        let mut table = [ItemStack::default(); sim_core::limits::STATION_SLOTS];
         assert!(!in_use(&core, work, &table, false));
         assert!(in_use(&core, work, &table, true));
         table[TABLE_ITEM_SLOT] = stack(revolver, 1);

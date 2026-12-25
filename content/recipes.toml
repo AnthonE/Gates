@@ -1109,6 +1109,22 @@ blueprint = true
 inputs = [{ item = "item.metal_frags", count = 25 }]
 
 [[recipe]]
+id = "recipe.double_door_wood"
+output = "item.double_door_wood"
+count = 1
+station = "none"
+seconds = 15
+inputs = [{ item = "item.wood", count = 350 }]
+
+[[recipe]]
+id = "recipe.double_door_metal"
+output = "item.double_door_metal"
+count = 1
+station = "workbench1"
+seconds = 30
+inputs = [{ item = "item.metal_frags", count = 200 }]
+
+[[recipe]]
 id = "recipe.garage_door"
 output = "item.garage_door"
 count = 1

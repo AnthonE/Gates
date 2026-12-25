@@ -1364,7 +1364,7 @@ mod tests {
         assert_eq!(e.b, REFUSE_CR_INPUTS);
         assert_eq!(inv_count(&poor.inv, 1), 1, "nothing consumed on refusal");
         assert_eq!(poor.jobs[0], CraftJob::default());
-        // Queue full: fill all four, the fifth bounces.
+        // Queue full: fill it, the next one bounces.
         let mut busy = player(&[(0, 90)]);
         for _ in 0..CRAFT_QUEUE {
             enqueue(&cc, &gc, &SK, 0, &dc, &nod, 10, &mut busy, 0, 1, 0, &mut ev);

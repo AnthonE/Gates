@@ -81,8 +81,8 @@ use crate::ui::oven::{self as oven_ui, Section};
 use crate::ui::research::{self as research_ui, TableLine, UseAs};
 use crate::ui::slots::{
     container_bar, container_cols, container_name, container_title, count_badge, ghost_origin,
-    looting, move_args, pip_fraction, quick_move_stack, refusal_text, refusal_text_in, slots_in,
-    spoken_kind, supply_crate, take_only_bag, take_only_refused, takes_deposits, wear_slot_label,
+    looting, move_args, pip_fraction, quick_move_stack, refusal_text, refusal_text_in, spoken_kind,
+    supply_crate, take_only_bag, take_only_refused, takes_deposits, wear_slot_label,
     wearable_here, world_container_title, worn_pct, worn_ward, worn_warmth, Drag, Grab, Quick,
     Sweep,
 };
@@ -723,10 +723,9 @@ fn own_grid(row: &mut ChildSpawnerCommands, core: &ClientCore, icons: &Icons, se
     });
 }
 
-/// The open container. Its width is the container's own, not the view's:
-/// the wire ships `INV_SLOTS` slots whatever kind is open and the tail stays
-/// zero for a box, so a panel that drew all thirty would draw twelve slots
-/// and eighteen lies.
+/// The open container. Its width is the container's own
+/// (`ClientCore::open_width`), not the view's: a small box drawn thirty wide
+/// would be eighteen slots and twelve lies.
 fn container_grid(
     row: &mut ChildSpawnerCommands,
     core: &ClientCore,
@@ -752,7 +751,7 @@ fn container_grid(
     // its own stream and its own permanent column beside this one —
     // `core.cont_kind` can no longer be `CONT_WEAR` at all, because the
     // server refuses to open the body into the ground subscription.
-    let n = slots_in(kind);
+    let n = core.open_width();
     let name = container_name(
         kind,
         core.cont_handle,
@@ -841,7 +840,7 @@ fn turret_grid(row: &mut ChildSpawnerCommands, core: &ClientCore, icons: &Icons,
         );
         // A box filled before the panel can hold stacks past its slots.
         // They are drawn so they can be taken out; nothing goes back.
-        if core.cont[AMMO_SLOTS.end..sim_core::limits::BOX_SLOTS]
+        if core.cont[AMMO_SLOTS.end..sim_core::limits::STATION_SLOTS]
             .iter()
             .any(|s| s.count > 0)
         {
@@ -856,7 +855,7 @@ fn turret_grid(row: &mut ChildSpawnerCommands, core: &ClientCore, icons: &Icons,
                 icons,
                 CONT_BOX,
                 AMMO_SLOTS.end,
-                sim_core::limits::BOX_SLOTS,
+                sim_core::limits::STATION_SLOTS,
                 AMMO_SLOTS.len(),
                 NO_SEL,
             );
@@ -1284,7 +1283,7 @@ const TABLE_W_PX: f32 = 2.0 * SLOT_PX + 64.0;
 /// The cells are `cell()`, unchanged, so the drag path does not know this
 /// container is shaped differently — the slot indices are the sim's
 /// (`research::TABLE_ITEM_SLOT`, `TABLE_COIN_SLOT`) and nothing else of the
-/// box's twelve is drawn, because nothing else of it takes anything.
+/// box is drawn, because nothing else of it takes anything.
 fn table_grid(row: &mut ChildSpawnerCommands, ui: &Ui, core: &ClientCore, icons: &Icons) {
     let running = open_table_running(core);
     let line = research_ui::table_line(&core.research, &core.cont, running);
@@ -2502,7 +2501,7 @@ pub fn drag_pointer(
         target.slot,
         grab,
         &core.inv,
-        &core.cont,
+        core.open_slots(),
         &core.worn,
     ) else {
         // The refusals this side owns are all "the panel cannot address
@@ -2629,7 +2628,7 @@ fn quick(
             slot,
             &core.catalog,
             &core.inv,
-            &core.cont,
+            core.open_slots(),
             &core.worn,
             &mut moves,
         );
@@ -2691,7 +2690,7 @@ fn quick(
             slot,
             &core.catalog,
             &mut inv,
-            &mut cont,
+            &mut cont[..core.open_width()],
             &mut worn,
             &mut moves,
         )

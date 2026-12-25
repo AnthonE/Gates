@@ -200,7 +200,7 @@ gates every claim in this table.
 |---|---|---|---|---|
 | `deploy/bag.glb` | 0 bag | `019ff011-7dd5` | 24 | bedroll, 2.4:1 open on the ground. Regenerated once: the first was 1.5:1 and read as a bath mat |
 | `deploy/hearth.glb` | 1 hearth | `019ff00c-c2be` | 24 | plank cupboard, iron strap hinges, ajar on a shelf. Our building-privilege deployable |
-| `deploy/box.glb` | 2 box | `019fefe5-6198` | 24 | plank chest, iron brackets and hasp. Serves `box_small` AND `box_large` — one archetype, one model |
+| `deploy/box.glb` | 2 box | `019fefe5-6198` | 24 | plank chest, iron brackets and hasp. The small box; the large one is `ci/prop_kit.py`'s `deploy/box_large` |
 | `deploy/fire.glb` | 3 fire | `019feff4-8c6e` | 15 | stone ring, charred logs, embers. **The one asset that keeps its emissive map** (measured peak 0.24, genuine glow) |
 | `deploy/workbench.glb` | 5 workbench | `019feff2-cd94` | 24 | plank worktop, vice, scattered tools |
 
@@ -1019,6 +1019,9 @@ file draws the box where it stands, in a hand and on the ground, and
 | `bulkhead_door.glb` | Bulkhead Door (24) | `deploy/door_metal.glb` | `01a16b46-ea9b-7357-95e4-35e766cef161` |
 | `pump_rug.glb` | Pump Rug (25) | `deploy/abyss_rug.glb`'s slab | none: drawn in code by `ci/icons/pump_rug.py` (ours), which also writes `assets/icons/skins/25.png` |
 
+The Strongbox was scaled to the large box's row when that box got a size of its
+own (1.68 × 1.48 × 1.27 on `deploy/box.glb`'s), positions and normals only.
+
 > **Strongbox** — "the wooden planks become dark oiled oak with deep grain, bound by heavy riveted bands of blackened wrought iron across every edge and corner, iron corner caps, a large hammered iron hasp on the front, worn bright where hands touch it, a few dents and scratches. An old reinforced strongbox."
 >
 > **Bulkhead Door** — "heavy industrial bulkhead steel plate, painted dark gunmetal grey, rows of raised rivets along every seam, diagonal yellow and black hazard stripes across the bottom third, chipped and scraped paint showing bare steel beneath, streaks of rust from the rivets."
@@ -1189,6 +1192,7 @@ with `ci/prop_kit.py sheet <names…>`.
 |---|---|
 | `deploy/furnace`, `recycler`, `research_table`, `workbench2`, `workbench3` | the deployables that were cuboids |
 | `deploy/generator`, `solar`, `battery`, `switch`, `splitter`, `combiner`, `light` | the electricity rows (24–30), greyboxes until 2026-11-02; the small parts bake at 512 |
+| `deploy/box_large` | the large box (31): a long plank chest under a flat lid, iron straps, hasp and rope handles |
 | `deploy/door` | the wooden door (the metal door was its geometry under sheet metal until §Locks and the metal door) |
 | `held/metal_hatchet`, `metal_pickaxe`, `metal_spear`, `satchel_charge`, `bandage`, `medkit`, `berries`, `mushrooms`, `corn`, `raw_meat`, `cooked_meat`, `burnt_meat`, `green_keycard`, `blue_keycard`, `red_keycard` | held items that drew the stand-in tool |
 | `prop/death_bag` | the death backpack, centred like the cuboid it replaced |

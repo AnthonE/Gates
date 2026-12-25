@@ -681,11 +681,12 @@ mod tests {
     /// 449 → 481 at `SAVE_FORMAT` 12: four more worn stacks (clothing v1).
     /// 481 → 565 at `SAVE_FORMAT` 13: every stack carries its data (+4 × 37)
     /// and the per-body magazines it replaced are gone (−64).
+    /// 565 → 583 at `SAVE_FORMAT` 14: seven craft jobs, not four (+6 × 3).
     #[test]
     fn the_record_is_the_size_the_format_declares() {
-        assert_eq!(PLAYER_SAVE_BYTES, 565, "the on-disk record size moved");
+        assert_eq!(PLAYER_SAVE_BYTES, 583, "the on-disk record size moved");
         assert_eq!(INV_SLOTS, 30);
-        assert_eq!(CRAFT_QUEUE, 4);
+        assert_eq!(CRAFT_QUEUE, 7);
         assert_eq!(WEAR_SLOTS, 7);
     }
 
@@ -771,22 +772,22 @@ mod tests {
             &0x0C0Du16.to_le_bytes(),
             "jobs[0].skin at 101 — the job stride is 6 since format 7"
         );
-        assert_eq!(&buf[121..123], &5u16.to_le_bytes(), "inv[0].item at 121");
-        assert_eq!(&buf[123..125], &42u16.to_le_bytes(), "inv[0].count at 123");
+        assert_eq!(&buf[139..141], &5u16.to_le_bytes(), "inv[0].item at 139");
+        assert_eq!(&buf[141..143], &42u16.to_le_bytes(), "inv[0].count at 141");
         assert_eq!(
-            &buf[125..127],
+            &buf[143..145],
             &0x2233u16.to_le_bytes(),
-            "inv[0].cond at 125"
+            "inv[0].cond at 143"
         );
         assert_eq!(
-            &buf[127..129],
+            &buf[145..147],
             &0x0A0Bu16.to_le_bytes(),
-            "inv[0].skin at 127"
+            "inv[0].skin at 145"
         );
         assert_eq!(
-            &buf[129..133],
+            &buf[147..151],
             &0x0B06_0C0Du32.to_le_bytes(),
-            "inv[0].data at 129 — the slot stride is 12 since format 13"
+            "inv[0].data at 147 — the slot stride is 12 since format 13"
         );
         // The worn slots close the record (format 4), and they are pinned
         // here rather than left to the round trip for this block's stated
@@ -795,36 +796,36 @@ mod tests {
         // walk them with one shared `.chain()` — which means the two halves
         // agree about a wrong offset by construction and only an
         // independent decoder can say so.
-        assert_eq!(&buf[481..483], &9u16.to_le_bytes(), "worn[0].item at 481");
-        assert_eq!(&buf[483..485], &1u16.to_le_bytes(), "worn[0].count at 483");
+        assert_eq!(&buf[499..501], &9u16.to_le_bytes(), "worn[0].item at 499");
+        assert_eq!(&buf[501..503], &1u16.to_le_bytes(), "worn[0].count at 501");
         assert_eq!(
-            &buf[485..487],
+            &buf[503..505],
             &0x4455u16.to_le_bytes(),
-            "worn[0].cond at 485"
+            "worn[0].cond at 503"
         );
-        assert_eq!(&buf[493..495], &11u16.to_le_bytes(), "worn[1].item at 493");
+        assert_eq!(&buf[511..513], &11u16.to_le_bytes(), "worn[1].item at 511");
         assert_eq!(
-            &buf[497..499],
+            &buf[515..517],
             &0x6677u16.to_le_bytes(),
-            "worn[1].cond at 497"
+            "worn[1].cond at 515"
         );
         assert_eq!(
-            &buf[499..501],
+            &buf[517..519],
             &0x0E0Fu16.to_le_bytes(),
-            "worn[1].skin at 499"
+            "worn[1].skin at 517"
         );
-        assert_eq!(&buf[505..507], &13u16.to_le_bytes(), "worn[2].item at 505");
+        assert_eq!(&buf[523..525], &13u16.to_le_bytes(), "worn[2].item at 523");
         assert_eq!(
-            &buf[509..511],
+            &buf[527..529],
             &0x7788u16.to_le_bytes(),
-            "worn[2].cond at 509 — the feet (store format 10)"
+            "worn[2].cond at 527 — the feet (store format 10)"
         );
         assert_eq!(
-            &buf[553..555],
+            &buf[571..573],
             &17u16.to_le_bytes(),
-            "worn[6].item at 553 — the face closes the record (store format 12)"
+            "worn[6].item at 571 — the face closes the record (store format 12)"
         );
-        assert_eq!(buf.len(), 565);
+        assert_eq!(buf.len(), 583);
     }
 
     /// Every refusal, one per reason, built by hand off a legal record —
@@ -895,33 +896,33 @@ mod tests {
         );
         // An item past the table, and a non-canonical empty.
         assert_eq!(
-            bent(&|b| b[121..123].copy_from_slice(&(MAX_ITEM_DEFS as u16).to_le_bytes())),
+            bent(&|b| b[139..141].copy_from_slice(&(MAX_ITEM_DEFS as u16).to_le_bytes())),
             Err(SaveError::BadItemStack)
         );
         assert_eq!(
-            bent(&|b| b[123..125].copy_from_slice(&0u16.to_le_bytes())),
+            bent(&|b| b[141..143].copy_from_slice(&0u16.to_le_bytes())),
             Err(SaveError::BadItemStack)
         );
         // The cond half of canonical empty (format 3): inv[1] is a zeroed
-        // slot in the fixture, at offset 133; condition on an empty slot is
+        // slot in the fixture, at offset 151; condition on an empty slot is
         // state nothing can see and is refused exactly as "0 of item 7"
         // always was. This is the check nobody would think of — a slot
         // emptied by a path that forgot to zero `cond` hashes differently
         // from the sim's own empty (wall 5).
         assert_eq!(
-            bent(&|b| b[137..139].copy_from_slice(&7u16.to_le_bytes())),
+            bent(&|b| b[155..157].copy_from_slice(&7u16.to_le_bytes())),
             Err(SaveError::BadItemStack),
             "an empty slot may not carry condition"
         );
         // And the skin half (format 7), for the same reason.
         assert_eq!(
-            bent(&|b| b[139..141].copy_from_slice(&7u16.to_le_bytes())),
+            bent(&|b| b[157..159].copy_from_slice(&7u16.to_le_bytes())),
             Err(SaveError::BadItemStack),
             "an empty slot may not carry a skin"
         );
         // And the data half (format 13).
         assert_eq!(
-            bent(&|b| b[141..145].copy_from_slice(&7u32.to_le_bytes())),
+            bent(&|b| b[159..163].copy_from_slice(&7u32.to_le_bytes())),
             Err(SaveError::BadItemStack),
             "an empty slot may not carry data"
         );

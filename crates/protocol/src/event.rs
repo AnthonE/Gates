@@ -29,7 +29,7 @@ use sim_core::collide::{Part, PART_BITS};
 use sim_core::combat::{ARMOR_MAX_PCT, HURT_SECTORS, WEAR_NONE};
 use sim_core::craft::{CraftContent, CraftJob, RecipeDef, CLASS_MAX, CLASS_OTHER, STATION_MAX};
 use sim_core::deploy::{
-    BagAnchor, DeployContent, DeployDef, DeployRec, ARCH_LIGHT, BAG_CAP, MATTER_MAX, PLACE_FRAME,
+    BagAnchor, DeployContent, DeployDef, DeployRec, ARCH_MAX, BAG_CAP, MATTER_MAX, PLACE_FRAME,
 };
 use sim_core::frame::Frame;
 use sim_core::gather::ItemStack;
@@ -1202,8 +1202,9 @@ const DEPLOY_DEFS_COUNT_BITS: u32 = 4;
 /// values are now forgeable, so the decoder range-checks the field — the
 /// same shape `PLACEMENT_BITS` took one version earlier, and for the same
 /// reason: a width with slack is a width that has to be policed.
-/// Widened 4 → 5 in wire v97 for `ARCH_BARRICADE` = 16.
-const ARCH_BITS: u32 = 5;
+/// Widened 4 → 5 in wire v97 for `ARCH_BARRICADE` = 16, and 5 → 6 in v159
+/// for `ARCH_DOUBLE_DOOR` = 32.
+const ARCH_BITS: u32 = 6;
 /// Widened 2 → 3 in wire v28: `PLACE_DOOR` is the fifth placement class
 /// (lock v1) and two bits held exactly four. Three of the eight values
 /// are now forgeable, so the decoder range-checks the field, which two
@@ -4149,7 +4150,7 @@ pub fn encode_event_deploy_defs(
     // content can bake.
     w.write(heat_radius_cm as u32, 16)?;
     for def in dc.defs[first..first + count].iter() {
-        if def.arch > ARCH_LIGHT || def.placement > PLACE_FRAME || def.hp == 0 {
+        if def.arch > ARCH_MAX || def.placement > PLACE_FRAME || def.hp == 0 {
             return Err(WireError::Range);
         }
         if def.n_costs as usize > MAX_DEPLOY_COSTS || def.matter > MATTER_MAX {
@@ -5882,11 +5883,11 @@ pub fn encode_event_lodged_sync(
 ///    container, and the client would have to invent a rule for them.
 /// 3. A slot index past **that kind's** container. This is tighter than
 ///    the move action's bound, which checks every slot against `INV_SLOTS`
-///    even for a twelve-slot box, and the asymmetry is deliberate: on the
+///    even for a seven-slot wear, and the asymmetry is deliberate: on the
 ///    action lane a tight check would make an over-wide slot a *frame*
 ///    error, and a frame error ends the session — the disconnect the whole
 ///    verb exists to avoid — so the sim answers it with a refusal event
-///    instead. Here the server is the author. A box slot 17 leaving this
+///    instead. Here the server is the author. A wear slot 17 leaving this
 ///    encoder is not a forged client, it is us, and the honest response is
 ///    `Range` into `encode_range_errors` rather than a slot the client
 ///    stores somewhere no reader will ever look at again.
@@ -7734,7 +7735,7 @@ pub fn decode_event(buf: &[u8]) -> Result<EventMsg, WireError> {
                 let matter = r.read(MATTER_BITS)? as u8;
                 let item = r.read(16)? as u16;
                 let n_costs = r.read(DEPLOY_COSTS_BITS)? as u8;
-                if arch > ARCH_LIGHT
+                if arch > ARCH_MAX
                     || placement > PLACE_FRAME
                     || hp == 0
                     || n_costs as usize > MAX_DEPLOY_COSTS
@@ -9209,8 +9210,9 @@ mod tests {
         assert_eq!(WireBag::of(&b).species(), None);
     }
     use sim_core::combat::{WEAR_BODY, WEAR_HEAD};
+    use sim_core::inventory::CONT_WEAR;
     use sim_core::inventory::{CONT_BAG, CONT_BOX};
-    use sim_core::limits::BOX_SLOTS;
+    use sim_core::limits::{BOX_SLOTS, WEAR_SLOTS};
 
     #[test]
     fn gather_and_slot_change_round_trip() {
@@ -11169,9 +11171,7 @@ mod tests {
             },
         ];
 
-        // A box diff. Slot 11 is the last a `BOX_SLOTS` container has, so
-        // the tight per-kind bound is exercised at its edge rather than in
-        // its middle.
+        // A box diff.
         let len = encode_event_cont_sync(CONT_BOX, 0x0011_2233, false, &rows, &mut buf).unwrap();
         match decode_event(&buf[..len]).unwrap() {
             EventMsg::ContSync {
@@ -11254,9 +11254,10 @@ mod tests {
         // A slot inside `INV_SLOTS` but past **this kind's** container.
         // This is the tightness the action lane deliberately does not have
         // (see `encode_event_cont_sync`), so it needs its own assertion —
-        // the same slot is legal one line down under a bag.
-        let past_box = [InvSlot {
-            slot: BOX_SLOTS as u8,
+        // the same slot is legal one line down under a box. How wide the box
+        // in question is, only the sim knows (`deploy::box_slots`).
+        let past_wear = [InvSlot {
+            slot: WEAR_SLOTS as u8,
             stack: ItemStack {
                 item: 1,
                 count: 1,
@@ -11266,10 +11267,10 @@ mod tests {
             },
         }];
         assert_eq!(
-            encode_event_cont_sync(CONT_BOX, 1, true, &past_box, &mut buf),
+            encode_event_cont_sync(CONT_WEAR, 1, true, &past_wear, &mut buf),
             Err(WireError::Range)
         );
-        assert!(encode_event_cont_sync(CONT_BAG, 1, true, &past_box, &mut buf).is_ok());
+        assert!(encode_event_cont_sync(CONT_BOX, 1, true, &past_wear, &mut buf).is_ok());
 
         // And the decoder refuses the same shapes off the wire, because a
         // client that trusted the encoder's checks would be trusting a
@@ -12235,15 +12236,17 @@ mod wire_domains {
             home: "deploy.rs",
             prefix: "pub const ARCH_",
             ty: ": u8 = ",
-            exempt: &[],
+            // The bound itself, `ARCH_MAX`, is not an archetype.
+            exempt: &["MAX"],
             // 17 → 18 at wire v99: `ARCH_PLANTER`; 19 at v103: `ARCH_TURRET`;
             // 20 at v118: `ARCH_VENDING`; 22 at v123: the barbed barricade and
             // the floor spikes; 23 at v126: the rug; 24 at v135: the water
             // catcher.
             min_members: 24,
             bits: ARCH_BITS,
-            // 23 -> 30 at wire v150: electricity's seven parts.
-            live_max: 30,
+            // 23 -> 30 at wire v150: electricity's seven parts; -> 32 at v159:
+            // the large box and the double doors.
+            live_max: 32,
         },
         Domain {
             what: "deploy matter",

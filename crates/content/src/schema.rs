@@ -869,6 +869,9 @@ pub enum DeployArchetype {
     Bag,
     Hearth,
     Box,
+    /// The large storage box: the box with its own size and the widest store
+    /// (`sim-core/deploy.rs` `box_slots`).
+    BoxLarge,
     Fire,
     Furnace,
     Workbench,
@@ -895,6 +898,9 @@ pub enum DeployArchetype {
     Workbench3,
     WindowBars,
     GarageDoor,
+    /// Double doors: two leaves for a wall frame, wood or metal by the
+    /// row's `material`.
+    DoubleDoor,
     WindowGlass,
     WindowShutter,
     Barricade,

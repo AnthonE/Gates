@@ -787,6 +787,8 @@ pub const NAMES: &[&str] = &[
     "auto_turret",
     "metal_window_bars",
     "garage_door",
+    "wooden_double_door",
+    "sheet_metal_double_door",
     "glass_window",
     "camp_fire",
     "wood_shutters",
@@ -837,6 +839,8 @@ fn parts(name: &str) -> Option<Vec<Part>> {
         // The window inserts: the game's own solids, in a material here.
         "metal_window_bars" => insert(sim_core::deploy::ARCH_WINDOW_BARS, DARK_STEEL),
         "garage_door" => garage_door(),
+        "wooden_double_door" => double_door(false),
+        "sheet_metal_double_door" => double_door(true),
         "glass_window" => glass_window(),
         "camp_fire" => fire_pit(),
         "wood_shutters" => insert(sim_core::deploy::ARCH_WINDOW_SHUTTER, WOOD),
@@ -1725,6 +1729,34 @@ fn garage_door() -> Vec<Part> {
         DARK_STEEL,
         xf([0.0, 0.08, 0.0], [0.0; 3]),
     ));
+    out
+}
+
+/// Double doors, shut: two leaves under battens, or sheet in a ribbed frame.
+fn double_door(metal: bool) -> Vec<Part> {
+    let (board, bar) = if metal {
+        (m(0x8c949c, 0.5, 0.7, Tex::Brushed), DARK_STEEL)
+    } else {
+        (WOOD, WOOD_DARK)
+    };
+    let mut out = Vec::new();
+    for side in [-1.0f32, 1.0] {
+        let z = side * 0.24;
+        let mut add = |size: [f32; 3], at: [f32; 3], mat: Mat| {
+            let [x, y, w] = size;
+            out.push(p(cuboid(x, y, w), mat, xf(at, [0.0; 3])));
+        };
+        add([0.04, 1.0, 0.47], [0.0, 0.5, z], board);
+        for y in [0.1, 0.52, 0.9] {
+            add([0.07, 0.07, 0.44], [0.0, y, z], bar);
+        }
+        if metal {
+            for dz in [-0.215, 0.215] {
+                add([0.07, 0.98, 0.04], [0.0, 0.5, z + dz], bar);
+            }
+        }
+        add([0.11, 0.1, 0.025], [0.0, 0.4, side * 0.075], DARK_STEEL);
+    }
     out
 }
 

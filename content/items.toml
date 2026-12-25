@@ -355,7 +355,7 @@ tier = 0
 rarity = "common"
 slot = "hand"
 class = "items"
-description = "A small wooden chest for your things."
+description = "A small wooden chest. Holds 18 stacks."
 
 # Rust's key lock: wood, no bench, the prim base's first security.
 [[item]]
@@ -501,7 +501,7 @@ tier = 1
 rarity = "uncommon"
 slot = "hand"
 class = "items"
-description = "A large wooden chest with room for a base's stock."
+description = "A large wooden chest for a base's stock. Holds 30 stacks."
 
 [[item]]
 id = "item.lock_code"
@@ -1244,6 +1244,26 @@ rarity = "uncommon"
 slot = "hand"
 class = "construction"
 description = "Metal bars for a window frame."
+
+[[item]]
+id = "item.double_door_wood"
+name = "Wooden Double Door"
+stack = 1
+tier = 1
+rarity = "uncommon"
+slot = "hand"
+class = "construction"
+description = "Two wooden doors that fill a wall frame. Put a lock on them."
+
+[[item]]
+id = "item.double_door_metal"
+name = "Sheet Metal Double Door"
+stack = 1
+tier = 2
+rarity = "rare"
+slot = "hand"
+class = "construction"
+description = "Two metal doors that fill a wall frame. Harder to break than wood."
 
 [[item]]
 id = "item.garage_door"

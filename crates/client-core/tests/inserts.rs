@@ -3,8 +3,8 @@ use client_core::core::ClientCore;
 use protocol::*;
 use sim_core::build::{BuildContent, PieceRec, LOC_EDGE_XLO, SHAPE_FRAME, SHAPE_WINDOW};
 use sim_core::deploy::{
-    DeployContent, DeployRec, ARCH_GARAGE_DOOR, ARCH_WINDOW_BARS, ARCH_WINDOW_GLASS,
-    ARCH_WINDOW_SHUTTER, PLACE_FRAME, PLACE_WINDOW,
+    DeployContent, DeployRec, ARCH_DOUBLE_DOOR, ARCH_GARAGE_DOOR, ARCH_WINDOW_BARS,
+    ARCH_WINDOW_GLASS, ARCH_WINDOW_SHUTTER, PLACE_FRAME, PLACE_WINDOW,
 };
 
 #[test]
@@ -12,6 +12,7 @@ fn inserts_survive_late_definitions_and_rebuilds_then_unseal_on_removal() {
     for (arch, placement, shape) in [
         (ARCH_WINDOW_BARS, PLACE_WINDOW, SHAPE_WINDOW),
         (ARCH_GARAGE_DOOR, PLACE_FRAME, SHAPE_FRAME),
+        (ARCH_DOUBLE_DOOR, PLACE_FRAME, SHAPE_FRAME),
         (ARCH_WINDOW_GLASS, PLACE_WINDOW, SHAPE_WINDOW),
         (ARCH_WINDOW_SHUTTER, PLACE_WINDOW, SHAPE_WINDOW),
     ] {

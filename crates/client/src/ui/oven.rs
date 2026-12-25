@@ -19,7 +19,7 @@ use sim_core::oven::{
 };
 
 use crate::ui::slots::{
-    apply, move_args, quick_move, quick_move_stack, refusal_text, slots_in, Grab, MoveArgs, Quick,
+    apply, move_args, quick_move, quick_move_stack, refusal_text, Grab, MoveArgs, Quick,
 };
 
 /// The open container's archetype and sections, if it is a sectioned
@@ -327,8 +327,9 @@ fn floor_slots(catalog: &ItemCatalog, arch: u8, roles: u8, cont: &[ItemStack]) -
 /// A right-click from the pack into an open converter with no sections
 /// (`arch`: furnace, recycler, generator): the load spread over its slots
 /// ([`spread`]), or the plain container's plan short of the slots its products
-/// need ([`floor_slots`]). The moves land in `out`, as [`quick_move_stack`]'s
-/// do, and the flag says whether they are the spread.
+/// need ([`floor_slots`]). `cont` is the converter's own slots and no more
+/// (`ClientCore::open_slots`). The moves land in `out`, as
+/// [`quick_move_stack`]'s do, and the flag says whether they are the spread.
 #[allow(clippy::too_many_arguments)]
 pub fn converter_quick_move(
     arch: u8,
@@ -336,7 +337,7 @@ pub fn converter_quick_move(
     from_slot: usize,
     catalog: &ItemCatalog,
     inv: &[ItemStack; INV_SLOTS],
-    cont: &[ItemStack; INV_SLOTS],
+    cont: &[ItemStack],
     worn: &[ItemStack],
     out: &mut Vec<MoveArgs>,
 ) -> (Quick, bool) {
@@ -344,7 +345,7 @@ pub fn converter_quick_move(
     if let Some(&first) = out.first() {
         return (Quick::Send(first), true);
     }
-    let (mut to_inv, mut to_cont) = (*inv, *cont);
+    let (mut to_inv, mut to_cont) = (*inv, cont.to_vec());
     let mut body = [ItemStack::default(); WEAR_SLOTS];
     let n = worn.len().min(WEAR_SLOTS);
     body[..n].copy_from_slice(&worn[..n]);
@@ -359,19 +360,16 @@ pub fn converter_quick_move(
         &mut body[..n],
         out,
     );
-    let box_slots = &cont[..slots_in(CONT_BOX)];
     let roles = inv
         .get(from_slot)
         .and_then(|s| roles_of(catalog, arch, s.item))
         .unwrap_or(0);
-    let empties = box_slots.iter().filter(|t| t.count == 0).count();
-    let mut room = empties.saturating_sub(floor_slots(catalog, arch, roles, box_slots));
+    let empties = cont.iter().filter(|t| t.count == 0).count();
+    let mut room = empties.saturating_sub(floor_slots(catalog, arch, roles, cont));
     let fits = out
         .iter()
         .position(|m| {
-            let fresh = box_slots
-                .get(m.to_slot as usize)
-                .is_some_and(|t| t.count == 0);
+            let fresh = cont.get(m.to_slot as usize).is_some_and(|t| t.count == 0);
             if fresh && room == 0 {
                 return true;
             }
@@ -415,11 +413,9 @@ pub fn spread(
     from_slot: usize,
     catalog: &ItemCatalog,
     inv: &[ItemStack; INV_SLOTS],
-    cont: &[ItemStack; INV_SLOTS],
+    cont: &[ItemStack],
     worn: &[ItemStack],
 ) -> Vec<MoveArgs> {
-    // How many slots the open converter has.
-    let width = slots_in(CONT_BOX);
     let mut out = Vec::new();
     let src = inv.get(from_slot).copied().unwrap_or_default();
     // 0 is a row that has not dripped in, not a ceiling.
@@ -435,7 +431,7 @@ pub fn spread(
     // recycler's parts all pay the same few things.)
     let recycler = arch == sim_core::deploy::ARCH_RECYCLER;
     let mut kept = kept_slots(arch);
-    for (s, there) in cont.iter().enumerate().take(width) {
+    for (s, there) in cont.iter().enumerate() {
         if there.count == 0
             || there.item == src.item
             || cont[..s]
@@ -451,20 +447,22 @@ pub fn spread(
             kept = kept.saturating_sub(1);
         }
     }
-    let empties = cont[..width].iter().filter(|t| t.count == 0).count();
+    let empties = cont.iter().filter(|t| t.count == 0).count();
     let roles = roles_of(catalog, arch, src.item).unwrap_or(0);
-    kept = kept.max(floor_slots(catalog, arch, roles, &cont[..width]));
+    kept = kept.max(floor_slots(catalog, arch, roles, cont));
     let mut fresh = empties.saturating_sub(kept);
     if recycler {
-        let held = cont[..width]
+        let held = cont
             .iter()
             .filter(|t| t.count > 0 && t.item == src.item)
             .count();
         fresh = (fresh + held).div_ceil(2).saturating_sub(held).min(fresh);
     }
-    let same =
-        (0..width).filter(|&s| cont[s].count > 0 && cont[s].count < cap && cont[s].joins(&src));
-    let empty = (0..width).filter(|&s| cont[s].count == 0).take(fresh);
+    let same = (0..cont.len())
+        .filter(|&s| cont[s].count > 0 && cont[s].count < cap && cont[s].joins(&src));
+    let empty = (0..cont.len())
+        .filter(|&s| cont[s].count == 0)
+        .take(fresh);
     let slots: Vec<usize> = same.chain(empty).take(ACTION_RING_CAP).collect();
 
     // The highest level the load brings them all up to, then one more each
@@ -486,7 +484,7 @@ pub fn spread(
         }
     }
     let mut over = load - need(level);
-    let (mut inv, mut cont) = (*inv, *cont);
+    let (mut inv, mut cont) = (*inv, cont.to_vec());
     let mut body = [ItemStack::default(); WEAR_SLOTS];
     let n = worn.len().min(WEAR_SLOTS);
     body[..n].copy_from_slice(&worn[..n]);
@@ -538,7 +536,7 @@ pub fn leftovers(l: OvenLayout, cont: &[ItemStack]) -> Range<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sim_core::deploy::ARCH_FIRE;
+    use sim_core::deploy::{box_slots, ARCH_FIRE};
     use sim_core::oven::FIRE_LAYOUT;
 
     const WOOD: u16 = 1;
@@ -742,25 +740,24 @@ mod tests {
     /// Spread `load` over a furnace holding `held`, played as the sim plays
     /// it: each slot's count after, what is left in the pack, and the moves.
     fn load(load: ItemStack, held: &[(usize, ItemStack)]) -> (Vec<u16>, u16, usize) {
+        let arch = sim_core::deploy::ARCH_FURNACE;
         let mut inv = [ItemStack::EMPTY; INV_SLOTS];
-        let mut cont = [ItemStack::EMPTY; INV_SLOTS];
+        let mut cont = vec![ItemStack::EMPTY; box_slots(arch)];
         inv[9] = load;
         for &(s, st) in held {
             cont[s] = st;
         }
         let c = smelting();
-        let arch = sim_core::deploy::ARCH_FURNACE;
         let moves = spread(arch, 0x10, 9, &c, &inv, &cont, &[]);
         for m in &moves {
             let cap = c.stack_max(inv[9].item as usize);
             let (src, dst) = (inv[9], cont[m.to_slot as usize]);
             assert_eq!((m.bag, m.from_slot, m.to_kind), (0x10, 9, CONT_BOX));
-            assert!((m.to_slot as usize) < slots_in(CONT_BOX));
             sim_core::inventory::plan_move(cap, src, dst, m.count).expect("the sim takes it");
             apply(m, &mut inv, &mut cont, &mut []);
         }
-        let counts = cont[..slots_in(CONT_BOX)].iter().map(|s| s.count);
-        (counts.collect(), inv[9].count, moves.len())
+        let counts = cont.iter().map(|s| s.count).collect();
+        (counts, inv[9].count, moves.len())
     }
 
     #[test]
@@ -835,7 +832,7 @@ mod tests {
         held: &[ItemStack],
         loads: &[ItemStack],
     ) -> (Vec<ItemStack>, Vec<Quick>) {
-        let mut cont = [ItemStack::EMPTY; INV_SLOTS];
+        let mut cont = vec![ItemStack::EMPTY; box_slots(arch)];
         cont[..held.len()].copy_from_slice(held);
         let mut said = Vec::new();
         for &l in loads {
@@ -849,7 +846,7 @@ mod tests {
             }
             said.push(q);
         }
-        (cont[..slots_in(CONT_BOX)].to_vec(), said)
+        (cont, said)
     }
 
     fn empties(cont: &[ItemStack]) -> usize {

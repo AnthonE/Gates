@@ -449,8 +449,8 @@ pub struct ClientNetState {
     pub open_cont_reset: bool,
     /// The open container's slots as last successfully queued to this
     /// client — the `last_inv` shadow, one container over. Sized to the
-    /// widest container (`INV_SLOTS`); a box uses the first `BOX_SLOTS`
-    /// and the tail stays zero on both sides, so it never manufactures a
+    /// widest container (`INV_SLOTS`); a box uses the first
+    /// `deploy::box_slots` and the tail stays zero on both sides, so it never manufactures a
     /// change.
     pub last_cont: [ItemStack; INV_SLOTS],
     /// Whether this client was last *told* a ground container is open: set

@@ -640,7 +640,7 @@ fn walking_into_the_shelter_stands_on_the_plinth() {
 fn the_volume_table_covers_every_archetype() {
     assert_eq!(
         DEPLOY_VOL.len(),
-        sim_core::deploy::ARCH_LIGHT as usize + 1,
+        sim_core::deploy::ARCH_MAX as usize + 1,
         "a new archetype needs a volume row"
     );
     for (arch, [w, h, d]) in DEPLOY_VOL.iter().enumerate() {
@@ -675,6 +675,7 @@ fn the_volume_table_covers_every_archetype() {
         sim_core::deploy::ARCH_SPLITTER,
         sim_core::deploy::ARCH_COMBINER,
         sim_core::deploy::ARCH_LIGHT,
+        sim_core::deploy::ARCH_DOUBLE_DOOR,
     ] {
         assert!(
             solid_vol(arch).is_none(),

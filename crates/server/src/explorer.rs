@@ -77,8 +77,7 @@ use sim_core::gather::{cell_key, REACH_M};
 use sim_core::input::{InputFrame, BTN_CROUCH, BTN_PRIMARY};
 use sim_core::inventory::{CONT_BOX, CONT_SELF, CONT_WEAR, CONT_WORLD};
 use sim_core::limits::{
-    BOX_SLOTS, CRAFT_COUNT_MAX, CRAFT_QUEUE, HOTBAR_SLOTS, INV_SLOTS, MAX_ITEM_DEFS,
-    MAX_WORK_INPUTS, TICK_HZ,
+    CRAFT_COUNT_MAX, CRAFT_QUEUE, HOTBAR_SLOTS, INV_SLOTS, MAX_ITEM_DEFS, MAX_WORK_INPUTS, TICK_HZ,
 };
 use sim_core::melee;
 use sim_core::movement::{Body, POS_XZ_Q, POS_Y_Q};
@@ -8993,7 +8992,7 @@ impl Survivor {
             // still on offer until the last piece is done.
             let cooking = self.goal() == Some(Goal::Cook)
                 && core.cont_kind == CONT_BOX
-                && oven::should_run(Work::Cook, core, &self.book, &core.cont[..BOX_SLOTS]);
+                && oven::should_run(Work::Cook, core, &self.book, core.open_slots());
             self.memory.cook = cooking
                 || oven::can_tend(core, &self.book, Work::Cook, fire.is_some(), &Keep::NONE);
             self.memory.cook_held = self
@@ -12553,7 +12552,7 @@ mod tests {
         assert_eq!(bot.memory.last.unwrap().outcome, Outcome::Done);
         // A full queue takes nothing more.
         let core = bot.core.as_mut().unwrap();
-        core.jobs = [(1, 50), (1, 50), (1, 50), (1, 50)];
+        core.jobs = [(1, 50); CRAFT_QUEUE];
         core.jobs_count = CRAFT_QUEUE as u8;
         assert!(!bot.summary(&view, 1).unwrap().offers(Goal::Craft(hatchet)));
     }

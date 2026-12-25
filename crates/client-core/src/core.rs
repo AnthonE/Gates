@@ -17,10 +17,10 @@ use protocol::{
 use sim_core::build::{BuildContent, PieceRec, Pieces};
 use sim_core::collide::{ColIndex, Part};
 use sim_core::craft::CraftContent;
-use sim_core::deploy::{BagAnchor, DeployContent, DeployRec, BAG_CAP};
+use sim_core::deploy::{box_key, box_slots, BagAnchor, DeployContent, DeployRec, BAG_CAP};
 use sim_core::gather::{cell_key, ItemStack, NO_CELL, NO_ITEM};
 use sim_core::input::InputFrame;
-use sim_core::inventory::{CONT_SELF, CONT_WEAR};
+use sim_core::inventory::{slots_in, CONT_BOX, CONT_SELF, CONT_WEAR};
 use sim_core::limits::{
     CRAFT_QUEUE, HEARTH_STOCK_ROWS, HOTBAR_SLOTS, INV_SLOTS, MAX_BACKPACKS, MAX_BOXES, MAX_DEPLOYS,
     MAX_GROUND_ITEMS, MAX_PLANTS, MAX_SLOT_LIVES, MAX_SPENT_ARROWS, WEAR_SLOTS,
@@ -1838,9 +1838,9 @@ pub struct ClientCore {
     /// arrival order.
     pub cont_kind: u8,
     pub cont_handle: u32,
-    /// The open container's slots. Sized to the widest container; a box
-    /// fills the first `BOX_SLOTS` and the rest stay empty, which is what
-    /// the server's shadow holds too.
+    /// The open container's slots. Sized to the widest container; the ones
+    /// past what is open ([`Self::open_width`]) stay empty, which is what the
+    /// server's shadow holds too.
     pub cont: [ItemStack; INV_SLOTS],
     /// **What this player is wearing** — a second container view, fed by
     /// its own stream and never by the one above.
@@ -5601,6 +5601,30 @@ impl ClientCore {
         self.cont_handle = 0;
         self.cont = [ItemStack::default(); INV_SLOTS];
         self.applied2 |= APPLIED2_CONT;
+    }
+
+    /// How many slots the open container has: a box's by what stands at the
+    /// address (`deploy::box_slots`), any other kind's by its kind. A box this
+    /// client has not been told of yet reads as the widest, so nothing in it
+    /// is hidden; the sim refuses a move into a slot it does not have.
+    pub fn open_width(&self) -> usize {
+        let kind = self.cont_kind;
+        if kind != CONT_BOX {
+            return slots_in(kind);
+        }
+        self.deploys
+            .entries()
+            .iter()
+            .find(|d| box_key(d.cx, d.cz, d.level, d.loc) == self.cont_handle)
+            .filter(|d| (d.row as u16) < self.deploy_defs_have.min(self.deploy_defs.def_count))
+            .map_or(slots_in(kind), |d| {
+                box_slots(self.deploy_defs.defs[d.row as usize].arch)
+            })
+    }
+
+    /// The open container's own slots, [`Self::open_width`] of them.
+    pub fn open_slots(&self) -> &[ItemStack] {
+        &self.cont[..self.open_width()]
     }
 
     /// The selected hotbar slot, when what is in it stands a downed body up

@@ -465,9 +465,9 @@ pub const MAX_RECIPE_INPUTS: usize = 4;
 
 /// Per-player craft queue jobs (the reference crafting screen's queue
 /// strip). Overflow policy: **refuse** — the enqueue bounces with an
-/// integer reason code (EV_CRAFT_REFUSED). Proposed default, DECISIONS.md
-/// §open (craft verb row).
-pub const CRAFT_QUEUE: usize = 4;
+/// integer reason code (EV_CRAFT_REFUSED). Seven is all the wire's three-bit
+/// count holds.
+pub const CRAFT_QUEUE: usize = 7;
 
 /// Units one craft request may ask for (the quantity stepper's ceiling).
 /// Overflow policy: **refuse** the request. Proposed default, DECISIONS.md
@@ -1046,13 +1046,18 @@ pub const MAX_GLYPHS: usize = 64;
 pub const MAX_MECHS: usize = 8;
 pub const MAX_DIALS: usize = 4;
 
-/// Slots inside one deployed box. Deliberately under `INV_SLOTS`: a box
-/// is a place to put things down, not a second inventory, and the whole
-/// store is sized against this (`MAX_BOXES * BOX_SLOTS` stacks). Both
-/// box rows in `content/deployables.toml` share it — a per-row slot
-/// count is a content field and an open question, not a constant.
-/// Proposed default, DECISIONS.md §open (box v0).
-pub const BOX_SLOTS: usize = 12;
+/// Slots of the widest box, the large one, and so the width every container
+/// record is stored at (`MAX_BOXES * BOX_SLOTS` stacks). How many of them a
+/// given box has is `deploy::box_slots`: a stack past that would be in a slot
+/// nobody can see. No wider than `INV_SLOTS`, or a broken box's spill would
+/// not fit its bag and a slot would not fit the wire's field.
+pub const BOX_SLOTS: usize = 30;
+const _: () = assert!(BOX_SLOTS <= INV_SLOTS);
+/// Slots of the small box.
+pub const BOX_SMALL_SLOTS: usize = 18;
+/// Slots of every other container: a fire, a furnace, a recycler, a vending
+/// machine and the rest.
+pub const STATION_SLOTS: usize = 12;
 
 /// Vending machines with offers set, shard-wide (`shop.rs`). A machine with
 /// no offers holds no record; past the cap a first `SET` refuses.

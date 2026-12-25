@@ -105,6 +105,17 @@ pub struct Cell {
     pub row: usize,
 }
 
+/// How many slots of `kind` there are to address, `cont` being the open
+/// container's own slots: the kind's bound is only the widest box's, and a
+/// stack aimed past a small one's eighteen is refused by the sim.
+fn width(kind: u8, cont: &[ItemStack]) -> usize {
+    if is_own(kind) {
+        slots_in(kind)
+    } else {
+        slots_in(kind).min(cont.len())
+    }
+}
+
 /// The cell a slot index draws in, or `None` past the container's width.
 pub fn cell_of(kind: u8, slot: usize) -> Option<Cell> {
     if slot >= slots_in(kind) {
@@ -250,7 +261,7 @@ pub fn move_args(
     to_slot: usize,
     grab: Grab,
     inv: &[ItemStack; INV_SLOTS],
-    cont: &[ItemStack; INV_SLOTS],
+    cont: &[ItemStack],
     worn: &[ItemStack],
 ) -> Option<MoveArgs> {
     // 1 · a kind the wire's two-bit field will carry.
@@ -271,8 +282,9 @@ pub fn move_args(
     if !is_own(from_kind) && !is_own(to_kind) && from_kind != to_kind {
         return None;
     }
-    // 3 · each slot inside its OWN container's width.
-    if from_slot >= slots_in(from_kind) || to_slot >= slots_in(to_kind) {
+    // 3 · each slot inside its OWN container's width: the open container's is
+    //     as long as `cont` is handed in (`ClientCore::open_slots`).
+    if from_slot >= width(from_kind, cont) || to_slot >= width(to_kind, cont) {
         return None;
     }
     // 4 · not the address it came from.
@@ -628,7 +640,7 @@ pub fn quick_move(
     from_slot: usize,
     catalog: &ItemCatalog,
     inv: &[ItemStack; INV_SLOTS],
-    cont: &[ItemStack; INV_SLOTS],
+    cont: &[ItemStack],
     worn: &[ItemStack],
 ) -> Quick {
     let view = |kind: u8| -> &[ItemStack] {
@@ -702,7 +714,7 @@ pub fn quick_move(
 
     let dst = view(to_kind);
     let cap = catalog.stack_max(src.item as usize);
-    let width = slots_in(to_kind);
+    let width = width(to_kind, cont);
     let mut empty = None;
     let mut empty_belt = None;
     let mut belt_merge = None;
@@ -805,7 +817,7 @@ fn finish(
     to_slot: usize,
     grab: Grab,
     inv: &[ItemStack; INV_SLOTS],
-    cont: &[ItemStack; INV_SLOTS],
+    cont: &[ItemStack],
     worn: &[ItemStack],
 ) -> Quick {
     match move_args(
@@ -850,7 +862,7 @@ pub fn quick_move_stack(
     from_slot: usize,
     catalog: &ItemCatalog,
     inv: &mut [ItemStack; INV_SLOTS],
-    cont: &mut [ItemStack; INV_SLOTS],
+    cont: &mut [ItemStack],
     worn: &mut [ItemStack],
     out: &mut Vec<MoveArgs>,
 ) -> Quick {
@@ -963,13 +975,13 @@ pub fn to_belt(
 pub(crate) fn apply(
     a: &MoveArgs,
     inv: &mut [ItemStack; INV_SLOTS],
-    cont: &mut [ItemStack; INV_SLOTS],
+    cont: &mut [ItemStack],
     worn: &mut [ItemStack],
 ) {
     fn side<'a>(
         kind: u8,
         inv: &'a mut [ItemStack; INV_SLOTS],
-        cont: &'a mut [ItemStack; INV_SLOTS],
+        cont: &'a mut [ItemStack],
         worn: &'a mut [ItemStack],
     ) -> &'a mut [ItemStack] {
         match kind {
@@ -1313,10 +1325,8 @@ pub fn wear_slot_label(s: usize) -> &'static str {
     }
 }
 
-/// Width of the container panel's grid, in cells. A box is narrower than
-/// the view that carries it: the wire ships `INV_SLOTS` slots whatever kind
-/// is open, and the tail stays zero for a box — so a panel that drew all 30
-/// would draw twelve slots and eighteen lies.
+/// Width of the container panel's grid, in cells. How many it has in all is
+/// `ClientCore::open_width`.
 ///
 /// **Derived from `slots_in` rather than listed**, which is the same move
 /// the re-export at the top of this file makes and for the same reason.
@@ -1324,9 +1334,8 @@ pub fn wear_slot_label(s: usize) -> &'static str {
 /// else; that is a hand-kept mirror of `sim_core`'s width table, and a
 /// two-slot wear container would have drawn as six — four of them lies,
 /// which is the defect the paragraph above describes arriving at the next
-/// kind. This form is identical for all four older kinds (30 and 12 both
-/// clamp to `GRID_COLS`; 12 was already reaching `BOX_SLOTS.min`) and
-/// correct for the fifth without naming it.
+/// kind. This form is identical for every wider kind and correct for the
+/// body without naming it.
 pub fn container_cols(kind: u8) -> usize {
     slots_in(kind).min(GRID_COLS)
 }

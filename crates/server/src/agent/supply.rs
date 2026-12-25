@@ -38,8 +38,8 @@ use client_core::core::ClientCore;
 use protocol::EntityState;
 use sim_core::bots::OpAddr;
 use sim_core::deploy::{
-    bench_tier, box_key, cell_center, ARCH_BOX, ARCH_FURNACE, ARCH_HEARTH, ARCH_WORKBENCH,
-    ARCH_WORKBENCH2, ARCH_WORKBENCH3, REFUSE_D_OWNER,
+    bench_tier, box_key, cell_center, is_chest, ARCH_BOX, ARCH_BOX_LARGE, ARCH_FURNACE,
+    ARCH_HEARTH, ARCH_WORKBENCH, ARCH_WORKBENCH2, ARCH_WORKBENCH3, REFUSE_D_OWNER,
 };
 use sim_core::gather::ItemStack;
 use sim_core::limits::{BOX_SLOTS, HOTBAR_SLOTS, INV_SLOTS, TICK_HZ};
@@ -236,7 +236,7 @@ impl TeamHome {
         if self.anchor.is_some()
             || core.team().count == 0
             || self.knows(at)
-            || arch_at(core, at) != Some(ARCH_BOX)
+            || !arch_at(core, at).is_some_and(is_chest)
         {
             return;
         }
@@ -260,7 +260,7 @@ impl TeamHome {
             };
             ((d.cx, d.cz) == (cx, cz)
                 && u16::from(d.row) < have
-                && core.deploy_defs.defs[usize::from(d.row)].arch == ARCH_BOX
+                && is_chest(core.deploy_defs.defs[usize::from(d.row)].arch)
                 && !self.knows(at))
             .then_some(at)
         });
@@ -328,7 +328,7 @@ impl TeamHome {
 
     fn learn(&mut self, at: OpAddr, arch: u8) {
         match arch {
-            ARCH_BOX => {
+            _ if is_chest(arch) => {
                 let Some(slot) = self.boxes.iter_mut().find(|s| s.is_none()) else {
                     return;
                 };
@@ -354,7 +354,7 @@ impl TeamHome {
     /// with no box left, home is too.
     fn prune(&mut self, core: &ClientCore) {
         for s in self.boxes.iter_mut() {
-            if s.is_some_and(|k| arch_at(core, k.at) != Some(ARCH_BOX)) {
+            if s.is_some_and(|k| !arch_at(core, k.at).is_some_and(is_chest)) {
                 *s = None;
             }
         }
@@ -440,7 +440,7 @@ impl TeamHome {
             };
             for d in core.deploys.entries() {
                 if u16::from(d.row) >= have
-                    || core.deploy_defs.defs[usize::from(d.row)].arch != ARCH_BOX
+                    || !is_chest(core.deploy_defs.defs[usize::from(d.row)].arch)
                     || own(d.cx, d.cz, d.level, d.loc)
                 {
                     continue;
@@ -469,6 +469,7 @@ impl TeamHome {
                 let kind = matches!(
                     arch,
                     ARCH_BOX
+                        | ARCH_BOX_LARGE
                         | ARCH_HEARTH
                         | ARCH_FURNACE
                         | ARCH_WORKBENCH
@@ -1192,7 +1193,7 @@ impl HomeJob {
             self.leg = Leg::In;
             return Deliver::IDLE;
         };
-        if arch_at(core, chest) != Some(ARCH_BOX) {
+        if !arch_at(core, chest).is_some_and(is_chest) {
             self.visited |= 1 << i;
             self.target = None;
             self.leg = Leg::In;
@@ -1312,7 +1313,7 @@ fn plan(
     here: usize,
     puts: bool,
 ) -> Option<(bool, u8, u8, u16)> {
-    let boxed = &core.cont[..BOX_SLOTS];
+    let boxed = core.open_slots();
     let pack = &core.inv[..INV_SLOTS];
     let cap = |item: u16| core.catalog.row(usize::from(item)).stack_max;
     let into_pack = (HOTBAR_SLOTS..INV_SLOTS).chain(0..HOTBAR_SLOTS);

@@ -47,7 +47,7 @@ use sim_core::deploy::{box_key, DeployContent, DeployDef, ARCH_BOX, PLACE_FOUNDA
 use sim_core::gather::{GatherContent, ItemStack};
 use sim_core::inventory::{CONT_BOX, CONT_SELF};
 use sim_core::limits::{
-    BOX_SLOTS, INV_SLOTS, MAX_COMMANDS_PER_TICK, MAX_EVENTS_PER_TICK, MAX_PLAYERS,
+    BOX_SMALL_SLOTS, INV_SLOTS, MAX_COMMANDS_PER_TICK, MAX_EVENTS_PER_TICK, MAX_PLAYERS,
     MAX_TRUST_ROWS_PER_TICK, TRUST_ROWS_PER_COMMAND,
 };
 use sim_core::movement::Body;
@@ -107,9 +107,9 @@ const FOUNDATION_ROW: u16 = 0;
 const GOODS: u16 = 7;
 const STACK: u16 = 100;
 /// What the restock writes into each box slot: past the stack ceiling on
-/// purpose (a direct write), so twelve slots cover a ceiling tick's
+/// purpose (a direct write), so eighteen slots cover a ceiling tick's
 /// one-unit withdrawals.
-const BOX_STOCK: u16 = MAX_COMMANDS_PER_TICK.div_ceil(BOX_SLOTS) as u16;
+const BOX_STOCK: u16 = MAX_COMMANDS_PER_TICK.div_ceil(BOX_SMALL_SLOTS) as u16;
 
 fn storm_deploy() -> DeployContent {
     let mut d = DeployContent::probe_fixture();
@@ -169,14 +169,14 @@ fn mover_of(k: usize) -> (u32, u8) {
     )
 }
 
-/// One unit out of box slot `k % BOX_SLOTS` into the mover's own slot.
+/// One unit out of box slot `k % BOX_SMALL_SLOTS` into the mover's own slot.
 fn withdrawal(k: usize, key: u32) -> Command {
     let (id, to_slot) = mover_of(k);
     Command::Move {
         id,
         cont: key,
         from_kind: CONT_BOX,
-        from_slot: (k % BOX_SLOTS) as u8,
+        from_slot: (k % BOX_SMALL_SLOTS) as u8,
         to_kind: CONT_SELF,
         to_slot,
         count: 1,
@@ -285,7 +285,7 @@ fn stage(w: &mut World) -> (u32, usize) {
 /// every flooder's feet. Direct writes, the way `raid_storm.rs` restocks:
 /// the storm is about the rings, not the economy.
 fn restock(w: &mut World, bi: usize, flood: bool) {
-    for s in 0..BOX_SLOTS {
+    for s in 0..BOX_SMALL_SLOTS {
         w.deploys.set_box_slot(
             bi,
             s,
@@ -336,7 +336,7 @@ fn restock(w: &mut World, bi: usize, flood: bool) {
 }
 
 fn box_units(w: &World, bi: usize) -> usize {
-    (0..BOX_SLOTS)
+    (0..BOX_SMALL_SLOTS)
         .map(|s| w.deploys.box_slot(bi, s).count as usize)
         .sum()
 }

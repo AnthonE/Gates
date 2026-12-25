@@ -53,7 +53,7 @@ impl Pose {
 /// still cover ground nothing else may be placed on. Zero rows are not
 /// free-placed: the door and the window inserts live in their edge, and a
 /// lock is never a record.
-pub const DEPLOY_FOOT: [[f32; 2]; 31] = [
+pub const DEPLOY_FOOT: [[f32; 2]; crate::deploy::ARCH_MAX as usize + 1] = [
     [1.9, 0.8],   // 0 bag — a bedroll a body is longer than
     [1.54, 0.92], // 1 hearth
     [1.2, 0.7],   // 2 box
@@ -85,6 +85,8 @@ pub const DEPLOY_FOOT: [[f32; 2]; 31] = [
     [0.3, 0.2],   // 28 splitter
     [0.3, 0.2],   // 29 root combiner
     [0.4, 0.4],   // 30 ceiling light
+    [1.9, 0.9],   // 31 large box
+    [0.0, 0.0],   // 32 double doors — edge insert
 ];
 
 /// The farthest any footprint corner stands from its centre, metres: how far

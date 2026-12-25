@@ -86,10 +86,11 @@ use crate::craft::{inv_count, inv_take};
 use crate::footprint::{Pose, Rect};
 use crate::gather::{GatherContent, ItemStack};
 use crate::limits::{
-    BOX_SLOTS, HEARTH_CREW_CAP, HEARTH_STOCK_ROWS, INV_SLOTS, MAX_BOXES, MAX_BOXES_PER_OWNER,
-    MAX_BOX_SPILL_PER_TICK, MAX_BUILD_COORD, MAX_BUILD_SOCKETS, MAX_DEPLOYS, MAX_DEPLOY_COSTS,
-    MAX_DEPLOY_DEFS, MAX_GRIEF_PER_TICK, MAX_HEARTHS, MAX_HEARTHS_PER_OWNER, MAX_LOCKS,
-    MAX_POWER_NODES_PER_OWNER, MAX_TURRETS_PER_OWNER, UPKEEP_STEPS, UPKEEP_SWEEP_PER_TICK,
+    BOX_SLOTS, BOX_SMALL_SLOTS, HEARTH_CREW_CAP, HEARTH_STOCK_ROWS, INV_SLOTS, MAX_BOXES,
+    MAX_BOXES_PER_OWNER, MAX_BOX_SPILL_PER_TICK, MAX_BUILD_COORD, MAX_BUILD_SOCKETS, MAX_DEPLOYS,
+    MAX_DEPLOY_COSTS, MAX_DEPLOY_DEFS, MAX_GRIEF_PER_TICK, MAX_HEARTHS, MAX_HEARTHS_PER_OWNER,
+    MAX_LOCKS, MAX_POWER_NODES_PER_OWNER, MAX_TURRETS_PER_OWNER, STATION_SLOTS, UPKEEP_STEPS,
+    UPKEEP_SWEEP_PER_TICK,
 };
 use crate::lock::{self, LockRec, Locks, Outcome};
 use crate::roster::{Added, Roster};
@@ -206,6 +207,14 @@ pub const ARCH_SPLITTER: u8 = 28;
 pub const ARCH_COMBINER: u8 = 29;
 /// A ceiling light: lit with its draw met, the rest passed on.
 pub const ARCH_LIGHT: u8 = 30;
+/// The large storage box: a chest of its own size with the widest store
+/// ([`box_slots`]).
+pub const ARCH_BOX_LARGE: u8 = 31;
+/// Double doors: two leaves for a wall frame. The sim treats them as the
+/// garage door; wood or metal is the row's matter.
+pub const ARCH_DOUBLE_DOOR: u8 = 32;
+/// The last archetype: what every table is sized by and the wire bounds on.
+pub const ARCH_MAX: u8 = ARCH_DOUBLE_DOOR;
 
 /// The blocked volume of each archetype, `[w, h, d]` full extents in
 /// metres, centred on the deploy's cell centre with its base at the
@@ -228,7 +237,7 @@ pub const ARCH_LIGHT: u8 = 30;
 /// the comparison that item said could not exist while the sim had no
 /// table. Sim truth now: a row here is a collision change (wall 5 —
 /// `test_replay` moves with it, deliberately).
-pub const DEPLOY_VOL: [[f32; 3]; 31] = [
+pub const DEPLOY_VOL: [[f32; 3]; ARCH_MAX as usize + 1] = [
     [0.0, 0.0, 0.0],     // 0 bag — walk-over
     [1.54, 1.8, 0.92],   // 1 hearth — Rust's cupboard, as tall as you
     [1.2, 0.65, 0.7],    // 2 box
@@ -260,6 +269,8 @@ pub const DEPLOY_VOL: [[f32; 3]; 31] = [
     [0.0, 0.0, 0.0],     // 28 splitter — walk-over
     [0.0, 0.0, 0.0],     // 29 root combiner — walk-over
     [0.0, 0.0, 0.0],     // 30 ceiling light — hangs, walk-over
+    [1.9, 0.9, 0.9],     // 31 large box
+    [0.0, 0.0, 0.0],     // 32 double doors — edge insert
 ];
 
 /// The blocked volume of `arch` as `(half_w, h, half_d)`, or `None` for
@@ -377,6 +388,22 @@ pub fn op_is_turret(op: u8) -> bool {
     (ACCESS_OP_TURRET_AUTH..=ACCESS_OP_TURRET_ATTACK_ALL).contains(&op)
 }
 
+/// A storage box, small or large.
+pub const fn is_chest(arch: u8) -> bool {
+    matches!(arch, ARCH_BOX | ARCH_BOX_LARGE)
+}
+
+/// How many slots a container of `arch` has. Records are all stored
+/// `BOX_SLOTS` wide; the move verb, the client's grid and the agents stop
+/// here, so nothing is ever put where nobody can see it.
+pub const fn box_slots(arch: u8) -> usize {
+    match arch {
+        ARCH_BOX_LARGE => BOX_SLOTS,
+        ARCH_BOX => BOX_SMALL_SLOTS,
+        _ => STATION_SLOTS,
+    }
+}
+
 /// Does a deployable of this archetype hold items — that is, does
 /// placing it stand up a container record in the box store?
 ///
@@ -389,7 +416,7 @@ pub fn op_is_turret(op: u8) -> bool {
 /// a research half done, fall on the floor by the same route a box's do,
 /// with no second contract on the wire and none in the sim.
 pub fn holds_items(arch: u8) -> bool {
-    arch == ARCH_BOX
+    is_chest(arch)
         || arch == ARCH_FIRE
         || arch == ARCH_FURNACE
         || arch == ARCH_RECYCLER
@@ -433,7 +460,10 @@ pub const fn bench_tier(arch: u8) -> u8 {
 /// hand the lock remembers at full rights may join the crew
 /// ([`hearth_admits`]), so a code told to a friend is how a base is shared.
 pub fn lockable(arch: u8) -> bool {
-    matches!(arch, ARCH_DOOR | ARCH_GARAGE_DOOR | ARCH_BOX | ARCH_HEARTH)
+    matches!(
+        arch,
+        ARCH_DOOR | ARCH_GARAGE_DOOR | ARCH_DOUBLE_DOOR | ARCH_HEARTH
+    ) || is_chest(arch)
 }
 
 /// The one archetype the use verb toggles. Named so `use_door` and
@@ -441,7 +471,10 @@ pub fn lockable(arch: u8) -> bool {
 /// stand at the address: a box carries a lock, but pressing E at one is
 /// the container panel's business, never a leaf toggle.
 pub fn arch_is_door(arch: u8) -> bool {
-    matches!(arch, ARCH_DOOR | ARCH_GARAGE_DOOR | ARCH_WINDOW_SHUTTER)
+    matches!(
+        arch,
+        ARCH_DOOR | ARCH_GARAGE_DOOR | ARCH_DOUBLE_DOOR | ARCH_WINDOW_SHUTTER
+    )
 }
 
 /// Placement-class codes (schema order).
@@ -492,7 +525,7 @@ pub fn insert_parts(arch: u8) -> ([InsertPart; WINDOW_BAR_COUNT + 2], usize) {
     let mut parts = [InsertPart::default(); WINDOW_BAR_COUNT + 2];
     let span = crate::build::BUILD_CELL_M;
     match arch {
-        ARCH_DOOR | ARCH_GARAGE_DOOR => {
+        ARCH_DOOR | ARCH_GARAGE_DOOR | ARCH_DOUBLE_DOOR => {
             let (rim, top) = if arch == ARCH_DOOR {
                 (DOOR_POST_W_M, DOOR_HEAD_M)
             } else {
@@ -1193,7 +1226,7 @@ pub fn box_addr(key: u32) -> (u16, u16, u8, u8) {
 
 /// The contents of every standing box, plus the spill buffer a removal
 /// hands to `world.rs`. Boxed inside `Deploys` — `MAX_BOXES * BOX_SLOTS`
-/// stacks is 12 kB of fixed capacity and `World` is built on the stack
+/// stacks is 0.7 MB of fixed capacity and `World` is built on the stack
 /// (`ShardCore::new`, every wire test) where it is already tight, so this
 /// takes the same one-allocation-at-construction posture `Backpacks`
 /// takes for exactly the same reason. Nothing here allocates in the tick
@@ -1201,7 +1234,7 @@ pub fn box_addr(key: u32) -> (u16, u16, u8, u8) {
 pub struct BoxStore {
     /// Boxed via [`crate::boxed_array`] since `ItemStack` grew `cond`:
     /// `Box::new(BoxStore::new())` materialises the whole struct in a
-    /// frame first, and 256 records of 12 six-byte stacks crosses the
+    /// frame first, and a store of full records crosses the
     /// wasm shadow-stack line `CLAUDE.md`'s trap entry measures — the
     /// symptom is `test_parity_wasm` dying as an out-of-bounds read with
     /// every native test green.
@@ -1213,7 +1246,7 @@ pub struct BoxStore {
     ///
     /// A parallel array for `bag_ready`'s reason, one layer down: the box
     /// record is what the container-sync message is built from, so a burn
-    /// timer and twelve cook counters may not ride on it — the client
+    /// timer and its cook counters may not ride on it — the client
     /// draws a fire, it does not adjudicate one. Kept aligned by the two
     /// places that can move a box: the insert in `place_deploy` and the
     /// swap-remove in `remove_at`. Boxed with `entries`, for its reason.
@@ -1271,7 +1304,7 @@ pub struct Deploys {
     hearth_count: usize,
     /// The box contents, on the heap. Same wire decision as `bag_ready`
     /// above and the same one as the hearth list: `DeployRec` is what the
-    /// deploy-sync packet mirrors, so a box's twelve stacks may not ride
+    /// deploy-sync packet mirrors, so a box's stacks may not ride
     /// on it.
     boxes: Box<BoxStore>,
     /// The code locks bolted onto doors (lock v1, `lock.rs`). Third store
@@ -1790,11 +1823,19 @@ impl Deploys {
             .position(|b| box_key(b.cx, b.cz, b.level, b.loc) == key)
     }
 
+    /// How many slots box `i` has ([`box_slots`]); none past the store.
+    pub fn box_width(&self, i: usize) -> usize {
+        if i >= self.boxes.len {
+            return 0;
+        }
+        box_slots(self.boxes.ovens[i].arch)
+    }
+
     /// One slot of box `i`. Total: an index or slot out of range reads
     /// empty, the same posture `Backpacks::slot` takes, so a stale address
     /// can never panic the sim thread.
     pub fn box_slot(&self, i: usize, s: usize) -> ItemStack {
-        if i >= self.boxes.len || s >= BOX_SLOTS {
+        if s >= self.box_width(i) {
             return ItemStack::default();
         }
         self.boxes.entries[i].items[s]
@@ -1803,7 +1844,7 @@ impl Deploys {
     /// Write one slot of box `i`. Total in the same way: out of range
     /// writes nothing.
     pub fn set_box_slot(&mut self, i: usize, s: usize, stack: ItemStack) {
-        if i >= self.boxes.len || s >= BOX_SLOTS {
+        if s >= self.box_width(i) {
             return;
         }
         self.boxes.entries[i].items[s] = stack;
@@ -4189,7 +4230,7 @@ pub fn pick_up(
         return;
     }
     // A container comes up empty or not at all.
-    if (def.arch == ARCH_BOX || def.arch == ARCH_VENDING)
+    if (is_chest(def.arch) || def.arch == ARCH_VENDING)
         && deploys
             .box_index(box_key(cx, cz, level, loc))
             .is_some_and(|b| !deploys.boxes.entries[b].is_empty())

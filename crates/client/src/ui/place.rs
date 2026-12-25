@@ -1038,11 +1038,11 @@ pub fn blocked_by_deploy(arch: u8) -> &'static str {
     match arch {
         ARCH_BAG => "blocked by a sleeping bag",
         ARCH_HEARTH => "blocked by a hearth",
-        ARCH_BOX => "blocked by a box",
+        ARCH_BOX | ARCH_BOX_LARGE => "blocked by a box",
         ARCH_FIRE => "blocked by a fire",
         ARCH_FURNACE => "blocked by a furnace",
         ARCH_WORKBENCH | ARCH_WORKBENCH2 | ARCH_WORKBENCH3 => "blocked by a workbench",
-        ARCH_DOOR | ARCH_GARAGE_DOOR => "blocked by a door",
+        ARCH_DOOR | ARCH_GARAGE_DOOR | ARCH_DOUBLE_DOOR => "blocked by a door",
         ARCH_RECYCLER => "blocked by a recycler",
         ARCH_RESEARCH => "blocked by a research table",
         ARCH_WINDOW_BARS | ARCH_WINDOW_GLASS | ARCH_WINDOW_SHUTTER => "blocked by a window",

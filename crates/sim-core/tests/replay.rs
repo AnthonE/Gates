@@ -577,7 +577,9 @@ const TICKS: u64 = 900;
 /// hashes twelve bytes, a gun's magazine is its own.
 /// **Moved → `0x6E32_1378_5023_F85A` at the cold** (2026-10-25, wipe): the
 /// arctic's beaches are no spawn, and its air and the Snow row are the world's.
-const GOLDEN_FINAL_HASH: u64 = 0x0195_8E4D_02D2_578C;
+/// **Moved → `0x612F_A69E_A56E_BC3C` at seven craft jobs** (2026-12-25, wipe): `state_hash`
+/// reads three more of every body's; read over four, the old hash came back.
+const GOLDEN_FINAL_HASH: u64 = 0x612F_A69E_A56E_BC3C;
 
 /// The whole stamped TRACE, folded — every `STATE_HASH_INTERVAL` hash of the
 /// run, not just the last one.
@@ -712,7 +714,9 @@ const GOLDEN_FINAL_HASH: u64 = 0x0195_8E4D_02D2_578C;
 /// **Moved → `0x3102_AD7D_3CB4_FC60` at item data** (2026-10-24, wipe), with the final hash.
 /// **Moved → `0xE3FD_5E28_2574_C4CD` at the cold** (2026-10-25, wipe), with
 /// `GOLDEN_FINAL_HASH`.
-const GOLDEN_TRACE_HASH: u64 = 0x3C88_1AA4_AB68_E775;
+/// **Moved → `0x83AE_130E_BB66_EF92` at seven craft jobs** (2026-12-25, wipe), with the final
+/// hash.
+const GOLDEN_TRACE_HASH: u64 = 0x83AE_130E_BB66_EF92;
 
 /// Fold a stamped trace into one number.
 ///

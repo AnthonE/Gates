@@ -3268,10 +3268,10 @@ pub fn action_container_world() -> (u8, u32) {
 /// handle is a third distinct `cell_key`, `(31, 208)`, for the reason
 /// `action_move_box` gives about sharing a constant.
 ///
-/// The source slot is 23: inside `INV_SLOTS` and past `BOX_SLOTS`, which
-/// is the one address a world container accepts and a box does not, so a
-/// decoder that resolved kind 3's width against the box's table would
-/// refuse this fixture rather than quietly narrow the container.
+/// The source slot is 23: inside `INV_SLOTS` and past a small box, which
+/// a world container accepts, so a decoder that resolved kind 3's width
+/// against a narrower kind's would refuse this fixture rather than quietly
+/// narrow the container.
 pub fn action_move_world() -> (u32, u8, u8, u8, u8, u16) {
     (0x001F_00D0, 3, 23, 0, 4, 9)
 }
@@ -3282,7 +3282,7 @@ pub fn action_move_world() -> (u32, u8, u8, u8, u8, u16) {
 ///
 /// `reset` is true here where `event_cont_sync`'s is false, so the fourth
 /// kind is pinned in the state the third one is not. The slot indices
-/// again reach past `BOX_SLOTS` and up to 29 — the last addressable slot
+/// again reach up to 29 — the last addressable slot
 /// of the widest container — because the ceiling is exactly what a
 /// per-kind width check gets wrong.
 pub fn event_cont_sync_world() -> (u8, u32, bool, [InvSlot; 3]) {
@@ -3390,8 +3390,8 @@ pub fn action_container_wear() -> (u8, u32) {
 /// `(kind, slot)` pair for the other yields `(4, 1, 0, 19)`, which is
 /// different bytes. The handle is zero for the reason above.
 ///
-/// Slot 19 is also past `BOX_SLOTS`, so a decoder resolving the source
-/// width against the wrong container's table refuses this fixture.
+/// Slot 19 is also past `WEAR_SLOTS`, so a decoder resolving the source
+/// width against the destination's table refuses this fixture.
 pub fn action_move_wear() -> (u32, u8, u8, u8, u8, u16) {
     (0, 0, 19, 4, 1, 1)
 }

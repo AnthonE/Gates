@@ -1470,6 +1470,9 @@ pub use voice::{
 /// `SUB_CARD_DOORS` is 7 bits (`lab::DOOR_BITS`): a seal a lab after the
 /// labs' one door bit; and three labs' dwellers move the strays' and the
 /// carriers' slots down by 12.
+///
+/// A deployable's archetype is 6 bits (`ARCH_BITS`): the large box (31) and
+/// the double doors (32).
 pub const PROTO_VER: u16 = 159;
 
 /// Low bits of a player id that name its connection slot (v155). The rest,
@@ -2787,7 +2790,7 @@ const CONT_KIND_BITS: u32 = 3;
 /// and letting it cross would spend a refusal event on a message the
 /// wire could have declined itself.
 const MOVE_COUNT_BITS: u32 = 16;
-/// Cancel index width mirrors the queue (`CRAFT_QUEUE` = 4 fits 3 bits);
+/// Cancel index width mirrors the queue (`CRAFT_QUEUE` = 7 fits 3 bits);
 /// values past the queue refuse at decode like a forged hotbar selector.
 const CANCEL_INDEX_BITS: u32 = 3;
 /// Build-grid field widths (limits.rs: `MAX_BUILD_COORD` 2048 cells,
@@ -4866,7 +4869,7 @@ pub fn decode_action(buf: &[u8]) -> Result<ActionMsg, WireError> {
             // forgeable too. The same-slot ask is *not* refused here — it
             // is a legal shape and an illegal move, so the sim owns it and
             // answers with a reason the player can be shown. A box slot
-            // past `BOX_SLOTS` takes the same route for the same reason:
+            // past that box's own width takes the same route:
             // the shape is legal, the address is not, and the sim says so.
             if from_kind > sim_core::inventory::CONT_MAX
                 || to_kind > sim_core::inventory::CONT_MAX
