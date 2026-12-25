@@ -1957,6 +1957,12 @@ pub enum Command {
         item: u16,
         count: u16,
     },
+    /// Give up this body (`/kill`): the server queues it for the player who
+    /// asked, once a minute. Downed, whoever downed it keeps the kill. A
+    /// corpse, a sleeper or nobody is a no-op.
+    Suicide {
+        id: u32,
+    },
     /// Take `count` of `item` from a live body's pack, all or none, and say
     /// which (`EV_PAID`, carrying `tag` back). The shard's price for what it
     /// sells off the books, an unlock THE OUTFITTER records (`gifts.rs`).
@@ -6779,6 +6785,22 @@ impl World {
                     if from != dest {
                         let body = self.players[dest].body;
                         self.players[from].body = body;
+                    }
+                }
+            }
+            Command::Suicide { id } => {
+                if let Some(slot) = self.awake_slot_of(id) {
+                    let p = self.players[slot];
+                    if p.wounded {
+                        self.die(
+                            slot,
+                            p.death_by,
+                            p.death_cause,
+                            p.death_item,
+                            p.death_range_cm,
+                        );
+                    } else if !p.sleeping {
+                        self.die(slot, id, DEATH_BY_HAND, NO_ITEM, 0);
                     }
                 }
             }

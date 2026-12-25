@@ -159,6 +159,9 @@ fn crew_vital_due(tick: u64, slot: usize) -> bool {
 /// (0.2 s), on a phase of its own.
 const CLAIM_TICKS: u64 = 6;
 
+/// How long after a `/kill` the next one waits: 60 s.
+const KILL_WAIT_TICKS: u64 = 60 * sim_core::limits::TICK_HZ as u64;
+
 /// Priority accumulator v0 weights (NETCODE.md §3): players w=100; the
 /// distance falloff half-scale is 32 m. Other classes land with their
 /// entities.
@@ -4957,6 +4960,30 @@ impl ShardCore {
             return;
         }
 
+        // `/kill` is everybody's: the way out of a body that is stuck. The
+        // wait keeps it from being a teleport between beds.
+        if let AdminCmd::Kill = cmd {
+            let wait = self.clients[from_slot].kill_at.saturating_sub(tick);
+            let alive = self
+                .live_wslot(from_slot)
+                .is_some_and(|w| !self.world.players[w].dead);
+            let no = if !alive {
+                "you are already down for good".into()
+            } else if wait > 0 {
+                format!(
+                    "you can do that again in {} s",
+                    wait.div_ceil(sim_core::limits::TICK_HZ as u64)
+                )
+            } else if !self.queue(Command::Suicide { id: who }) {
+                "not now: try again".into()
+            } else {
+                self.clients[from_slot].kill_at = tick + KILL_WAIT_TICKS;
+                return;
+            };
+            self.answer(from_slot, no, stats, send);
+            return;
+        }
+
         // `/top` is everybody's: the standings, to the asker.
         if let AdminCmd::Top = cmd {
             let key = self.key_str(from_slot);
@@ -5199,6 +5226,7 @@ impl ShardCore {
             | AdminCmd::WipeWhen
             | AdminCmd::Top
             | AdminCmd::Achievements
+            | AdminCmd::Kill
             | AdminCmd::Team { .. }
             | AdminCmd::Lang { .. }
             | AdminCmd::LangWhat
