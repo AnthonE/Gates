@@ -54,6 +54,14 @@ pub fn web_cap() -> u8 {
     WEB_CAP.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Where the eye sees `at`, per cent of the screen each way, for a UI node to
+/// be placed by. Not `world_to_viewport`'s own pixels: below 100% those are
+/// the scaled frame's, and the UI is the window's.
+pub fn on_screen(eye: &Camera, eye_at: &GlobalTransform, at: Vec3) -> Option<Vec2> {
+    let px = eye.world_to_viewport(eye_at, at).ok()?;
+    Some(px / eye.logical_viewport_size()? * 100.0)
+}
+
 /// Physical pixels, including a high-DPI window's device scale. Zero-sized
 /// windows are deferred by the caller; even a one-pixel viewport stays valid.
 pub fn extent(window: UVec2, percent: u8) -> UVec2 {

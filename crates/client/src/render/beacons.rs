@@ -421,6 +421,12 @@ pub fn setup_words(mut commands: Commands) {
             CrateWords(i),
             Node {
                 position_type: PositionType::Absolute,
+                // Centred by eye: the line is one length for its whole life.
+                margin: UiRect {
+                    left: Val::Px(-40.0),
+                    top: Val::Px(-10.0),
+                    ..default()
+                },
                 ..default()
             },
             Text::new(""),
@@ -794,18 +800,15 @@ pub fn crate_words(
                 return None;
             }
             let (camera, xf) = cam?;
-            Some((
-                camera.world_to_viewport(xf, at).ok()?,
-                words::status(b, tick),
-            ))
+            let at = super::render_scale::on_screen(camera, xf, at)?;
+            Some((at, words::status(b, tick)))
         });
         match place {
             Some((px, line)) => {
                 if text.0 != line {
                     text.0 = line;
                 }
-                // Centred by eye: the line is one length for its whole life.
-                ui::place(&mut node, Val::Px(px.x - 54.0), Val::Px(px.y - 10.0));
+                ui::place(&mut node, Val::Percent(px.x), Val::Percent(px.y));
                 vis.set_if_neq(Visibility::Inherited);
             }
             None => {

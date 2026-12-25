@@ -829,6 +829,7 @@ pub fn setup(
                     mark.with_children(|mark| {
                         mark.spawn((
                             BeaconText(i),
+                            TextLayout::new_with_no_wrap(),
                             Node {
                                 position_type: PositionType::Absolute,
                                 top: Val::Px(DROP_PX),
