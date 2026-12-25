@@ -303,6 +303,10 @@ const DUST_FETCH_M: [f32; 2] = [250.0, 500.0];
 /// no sand, to dry ground, metres.
 const DUST_SHORE_M: f32 = 2.0;
 
+/// How high the crown carries an eye through the weather before it is clear
+/// of it, metres.
+const CLEAR_FROM_M: (f32, f32) = (60.0, 450.0);
+
 fn smooth(lo: f32, hi: f32, x: f32) -> f32 {
     let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -379,6 +383,7 @@ pub fn update(
     time: Res<Time>,
     composer: Option<Res<super::sky::SkyComposer>>,
     blight: Option<Res<super::blight::Blight>>,
+    crown: Option<Res<super::crown::Crown>>,
     mut now_res: ResMut<WeatherNow>,
     mut capture_snow: Local<Option<f32>>,
 ) {
@@ -429,6 +434,25 @@ pub fn update(
         now.fel + (fel_here - now.fel) * (dt / FEL_EASE_S).min(1.0)
     };
     now.fel_flash = false;
+    // The crown's hour: the Verdigris takes the whole sky once it went dark,
+    // or once it is gone; whoever it took climbs out of the weather and the
+    // green into a clear night.
+    let show = crown.as_ref().and_then(|c| c.show);
+    if let Some(s) = &show {
+        now.fel = now.fel.max(s.verdigris());
+    }
+    if let Some(up) = crown.as_ref().and_then(|c| c.ride()) {
+        let under = 1.0 - smooth(CLEAR_FROM_M.0, CLEAR_FROM_M.1, up);
+        for v in [
+            &mut now.cloud,
+            &mut now.dark,
+            &mut now.rain,
+            &mut now.fog,
+            &mut now.fel,
+        ] {
+            *v *= under;
+        }
+    }
     if pinned {
         // A probe's sky holds still and dry-or-soaked as asked. Its snow is
         // asked too (`GATES_CAPTURE_SNOW`, `0..1`: what falls, and how white
@@ -546,6 +570,14 @@ pub fn update(
             }
         }
         now.flash = flash;
+    }
+    // Its one flash, over everything the storm was doing.
+    if let (Some(s), Some(c)) = (show, &crown) {
+        if s.hushed() {
+            now.flash = s.flash(crate::ui::streamer::on());
+            now.fel_flash = false;
+            now.flash_dir = (c.pad - eye.pos).xz().normalize_or(Vec2::Y);
+        }
     }
 
     // How much of the sun's disk the deck covers: the rig puts the disk

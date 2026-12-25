@@ -3661,6 +3661,17 @@ fn a_work_event_plays_the_cue_its_table_names() {
         Some(Cue::Thunder)
     );
     assert_eq!(frame_work_cue(&a, &[(2, lit, 0)]), None, "an unknown row");
+    // The crown going has a sound of its own, over the thunder; going dark
+    // is thunder.
+    a.works[2].known = true;
+    a.works[2].def.act = sim_core::works::ACT_FINALE;
+    let dark = WORK_EV_EMBERS as u8;
+    assert_eq!(
+        frame_work_cue(&a, &[(1, lit, 0), (2, lit, 0)]),
+        Some(Cue::CrownGoes)
+    );
+    assert_eq!(frame_work_cue(&a, &[(2, dark, 0)]), Some(Cue::Thunder));
+    a.works[2].known = false;
     assert_eq!(frame_work_cue(&a, &[(255, lit, 0)]), None, "past the table");
 }
 
@@ -3687,6 +3698,10 @@ fn the_arc_s_cues_are_admitted_by_a_mixer_frame() {
     assert_eq!(solve.cue, Cue::Unlock);
     assert_eq!(admitted(solve), (vec![Cue::Unlock], 0), "the solve");
 
+    assert_eq!(
+        admitted(Request::own(Cue::CrownGoes)),
+        (vec![Cue::CrownGoes], 0)
+    );
     for what in 0..=WORK_EV_MAX as u8 {
         for tankless in [false, true] {
             if let Some(cue) = work_cue(what, tankless) {

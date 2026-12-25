@@ -30,6 +30,19 @@ pub struct ZigguratModel {
     done: bool,
 }
 
+/// The lapis of its seams and windows, boxes and dressing both: what
+/// `render::crown` dims and lights, each with the glow it was made with.
+#[derive(Resource, Default)]
+pub struct Seams(pub Vec<(Handle<StandardMaterial>, LinearRgba)>);
+
+impl Seams {
+    fn wear(&mut self, h: &Handle<StandardMaterial>, materials: &Assets<StandardMaterial>) {
+        if let Some(m) = materials.get(h) {
+            self.0.push((h.clone(), m.emissive));
+        }
+    }
+}
+
 pub const ZIGGURAT_GLB: &str = "models/site/ziggurat.glb";
 
 /// The lapis glow at each reader and lever. **(knob)**
@@ -78,6 +91,9 @@ pub fn spawn(
         .iter()
         .map(|&s| materials.add(depot::material(s, &server)))
         .collect();
+    let mut seams = Seams::default();
+    seams.wear(&mats[Surface::Lapis as usize], &materials);
+    commands.insert_resource(seams);
     let tf = transform(&z);
     for (surface, mesh) in kit_meshes(&body_parts()) {
         commands.spawn((
@@ -139,6 +155,7 @@ pub fn dress(
     gmeshes: Res<Assets<bevy::gltf::GltfMesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut weathered: ResMut<Assets<MonumentMaterial>>,
+    seams: Option<ResMut<Seams>>,
     root: Query<Entity, With<ZigguratVisual>>,
     fallback: Query<Entity, With<ZigguratFallback>>,
 ) {
@@ -181,6 +198,10 @@ pub fn dress(
             )
         });
         mat.insert(&mut commands.spawn((ChildOf(root), Mesh3d(mesh), tf)));
+    }
+    let lapis = mats[Surface::Lapis as usize].as_ref();
+    if let (Some(mut seams), Some(h)) = (seams, lapis.and_then(Dressed::plain)) {
+        seams.wear(h, &materials);
     }
     let mut gone = 0;
     for e in fallback.iter() {

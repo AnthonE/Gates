@@ -3437,6 +3437,10 @@ pub fn feedback(
     // A work changed (`ARC.md`): the whole island hears it, because what a
     // work gives it gives everybody.
     for &(index, what, by) in feed.work_events() {
+        // The crown's hour is the title card's to say (`render/title_card.rs`).
+        if crate::ui::arc::on_card(&core.arc, index, what) {
+            continue;
+        }
         let convoy = what as u32 == sim_core::works::WORK_EV_CONVOY;
         let who = (by != 0 && !convoy).then(|| crate::ui::names::shown(core, by));
         if let Some(line) = crate::ui::arc::feed_line(

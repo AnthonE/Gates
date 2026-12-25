@@ -92,9 +92,10 @@ pub mod foliage;
 // This frame's own-facts, drained from the core ONCE. Every `pop_*` call in
 // the client lives in there — see its header for the merge that made that a
 // rule rather than a preference.
+/// THE GATE's ruin, alive: hanging fragments, arcs, motes, beacons.
+pub mod crown;
 pub mod feed;
 pub mod fx;
-/// THE GATE's ruin, alive: hanging fragments, arcs, motes, beacons.
 pub mod gate_fx;
 pub mod guards;
 pub mod keepers;
@@ -761,6 +762,7 @@ impl Plugin for GatesRenderPlugin {
             .insert_resource(weather_pin)
             .init_resource::<rig::FlameGain>()
             .init_resource::<weather::WeatherNow>()
+            .init_resource::<crown::Crown>()
             .init_resource::<blight::Blight>()
             .init_resource::<hud::Surge>()
             .init_resource::<shafts::Shafts>()
@@ -1423,7 +1425,12 @@ impl Plugin for GatesRenderPlugin {
         // every session over.
         app.add_systems(
             OnEnter(Screen::Loading),
-            (hud::forget_surge, blight::forget, audio::forget_toll),
+            (
+                hud::forget_surge,
+                blight::forget,
+                audio::forget_toll,
+                crown::forget,
+            ),
         );
         app.add_systems(
             OnEnter(Screen::Loading),
@@ -1588,6 +1595,30 @@ impl Plugin for GatesRenderPlugin {
                     .before(fx::world::fires),
             )
                 .run_if(world_placed)
+                .run_if(world_running)
+                .run_if(move || !plate || filming),
+        )
+        // The crown's hour (`render/crown.rs`): read ahead of the input, the
+        // eye and the weather, which it moves; drawn after the ziggurat it
+        // stands on is dressed.
+        .add_systems(
+            Update,
+            crown::read
+                .before(input::gather)
+                .before(input::place_eye)
+                .before(weather::update)
+                .run_if(world_running),
+        )
+        .add_systems(
+            Update,
+            (
+                (crown::spawn, crown::drive)
+                    .chain()
+                    .after(ziggurat::dress)
+                    .after(weather::update)
+                    .run_if(world_placed),
+                crown::white.after(crown::read),
+            )
                 .run_if(world_running)
                 .run_if(move || !plate || filming),
         )

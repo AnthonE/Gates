@@ -504,6 +504,14 @@ pub fn feed_line(
     }
 }
 
+/// Whether a work's change is one the title card says (`ui::crown`): how the
+/// finale's hour went.
+pub fn on_card(arc: &ArcView, index: u8, what: u8) -> bool {
+    let w = arc.works.get(index as usize);
+    matches!(what as u32, WORK_EV_LIT | WORK_EV_EMBERS)
+        && w.is_some_and(|w| w.known && w.def.is_finale())
+}
+
 /// What the finale's change says to a player `aboard` it or not. On an
 /// island with no wipe posted it goes and nobody is taken.
 fn finale_line(w: &WorkView, what: u8, who: Option<&str>, aboard: bool) -> Option<String> {
@@ -655,16 +663,23 @@ pub fn work_cue(what: u8, tankless: bool) -> Option<crate::sound::Cue> {
 }
 
 /// The one work cue a frame plays for `events` (the feed's `(work, what,
-/// who)`), thunder over the chime. A work whose row has not arrived is as
+/// who)`), thunder over the chime, and the crown going over both. A work whose row has not arrived is as
 /// silent as its line.
 pub fn frame_work_cue(arc: &ArcView, events: &[(u8, u8, u32)]) -> Option<crate::sound::Cue> {
     events
         .iter()
         .filter_map(|&(index, what, _)| {
             let w = arc.works.get(index as usize).filter(|w| w.known)?;
+            if w.def.is_finale() && what as u32 == WORK_EV_LIT {
+                return Some(crate::sound::Cue::CrownGoes);
+            }
             work_cue(what, w.def.fuel_max == 0)
         })
-        .max_by_key(|&c| c == crate::sound::Cue::Thunder)
+        .max_by_key(|&c| match c {
+            crate::sound::Cue::CrownGoes => 2,
+            crate::sound::Cue::Thunder => 1,
+            _ => 0,
+        })
 }
 
 /// The one lock-solve cue a frame plays for `solves` (the feed's

@@ -85,6 +85,7 @@ pub mod boot;
 pub mod build;
 pub mod chat;
 pub mod craft;
+pub mod crown;
 pub mod death;
 pub mod draw;
 pub mod ease;

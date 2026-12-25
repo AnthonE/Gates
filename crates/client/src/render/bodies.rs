@@ -251,6 +251,7 @@ pub fn stream(
     mut materials: ResMut<Assets<StandardMaterial>>,
     draw_watched: Res<DrawWatched>,
     sea: Option<Res<super::water::Sea>>,
+    crown: Res<super::crown::Crown>,
 ) {
     // Nothing is drawn until the rig has loaded. A body spawned before it
     // would get no scene and no player, and the bind below only ever runs on
@@ -301,7 +302,10 @@ pub fn stream(
         // A dead body is drawn as its corpse, the `BAG_KIND_BODY` bag the
         // death laid down (`structures::stream`), which falls, is butchered
         // and goes; the player's own record would be a second body on it.
-        if rs.dead {
+        // A body the crown took goes up with it, and out of sight.
+        let taken = crown.lift(id);
+        rs.airborne |= taken.is_some();
+        if rs.dead || taken == Some(f32::INFINITY) {
             if let Some(live) = store.live.remove(&id) {
                 commands.entity(live.entity).despawn();
             }
@@ -323,7 +327,7 @@ pub fn stream(
             .as_deref()
             .map_or(0.0, |sea| sea.swimmer_ride(rs.x, rs.y, rs.z));
         let ride = if rs.airborne { ride } else { ride.max(-lift) };
-        let pos = feet + Vec3::Y * (lift + ride);
+        let pos = feet + Vec3::Y * (lift + ride + taken.unwrap_or(0.0));
         // The wire has carried yaw since the first snapshot and nothing ever
         // read it: bodies faced +Z no matter where they were looking or
         // walking. A capsule hid that; a figure with a face cannot.
