@@ -1241,6 +1241,9 @@ impl ShardCore {
     /// Hold the finale to the wipe: a shard that stalls drops ticks, and a
     /// week of them would put its hour past the shutdown. Moved only by a
     /// drift of two sweeps, as a command, and every client told its new hour.
+    /// One that had its hour gets another only for a wipe over an hour off
+    /// (`/wipe` put the old one off, then `cancel`), so a clock that slips in
+    /// the last seconds never wakes it twice.
     fn keep_finale(&mut self, now: u64) {
         use sim_core::works::{finale_tick, WORKS_PERIOD_TICKS};
         let (Some(at), false) = (self.wipe_tick(now), self.finale_staged) else {
@@ -1249,10 +1252,13 @@ impl ShardCore {
         let Some((_, d)) = self.world.works_def.finale() else {
             return;
         };
-        if self.world.tick < d.fallback_at
-            && finale_tick(at).abs_diff(d.fallback_at) > WORKS_PERIOD_TICKS
-            && self.queue(Command::WipeAt { tick: at })
-        {
+        let hour = finale_tick(at);
+        let moved = if self.world.tick < d.fallback_at {
+            hour.abs_diff(d.fallback_at) > WORKS_PERIOD_TICKS
+        } else {
+            hour > self.world.tick + 3_600 * sim_core::limits::TICK_HZ as u64
+        };
+        if moved && self.queue(Command::WipeAt { tick: at }) {
             for c in self.clients.iter_mut() {
                 c.work_cursor = 0;
             }
@@ -12813,6 +12819,48 @@ mod tests {
         assert_eq!(went, Some(0), "its own hour");
         assert!(has(&said, "IT WENT. Up there: HAZEL"), "{said:?}");
         assert!(!core.world.works_def.defs[0].ends);
+    }
+
+    /// An admin puts the posted wipe off, the crown has its hour anyway, and
+    /// a cancel hands the wipe back to the schedule: it wakes for that one.
+    #[test]
+    fn a_finale_that_had_its_hour_wakes_for_the_next_posted_wipe() {
+        use crate::wipe::{Clock, Schedule};
+        use sim_core::works::{self, WorksContent};
+        const HZ: u64 = sim_core::limits::TICK_HZ as u64;
+        let stats = ShardStats::default();
+        let week = 7 * 86_400u64;
+        let mut core = Box::new(ShardCore::new(SEED));
+        let mut wc = WorksContent::probe_fixture();
+        let d = &mut wc.defs[0];
+        d.act = works::ACT_FINALE;
+        d.set_window(168 * 3_600 * HZ, 24 * 3_600 * HZ);
+        core.world.works_def = wc;
+        core.world.tick = (week - 120) * HZ;
+        core.wipe = Clock::new(Some(Schedule::days(7, 0)), 2, 1, week - 120);
+        core.post_finale(week - 120);
+        let first = core.world.works_def.defs[0].fallback_at;
+        let run = |core: &mut ShardCore, from: u64, to: u64| {
+            for now in from..to {
+                core.wipe_poll(now);
+                for _ in 0..HZ {
+                    core.tick_bare(&stats, |_, _, _| true);
+                }
+            }
+        };
+        core.wipe.admin(week - 120, 120, false);
+        run(&mut core, week - 120, week + 60);
+        assert_eq!(core.world.works_def.defs[0].fallback_at, first);
+        assert!(core.world.works.w[0].lit_at >= first, "it had its hour");
+
+        assert!(core.wipe.cancel(week + 60));
+        run(&mut core, week + 60, week + 80);
+        let d = core.world.works_def.defs[0];
+        let left = d.fallback_at - core.world.tick;
+        let lead = (week - 80) * HZ - left;
+        assert!((70 * HZ..=90 * HZ).contains(&lead), "{lead} ticks before");
+        assert_eq!(d.fallback_at - d.opens_at, 24 * 3_600 * HZ);
+        assert_eq!(core.world.works.w[0], works::Work::default(), "asleep");
     }
 
     /// `dev_finale`: the crown wakes at boot, fed or not, its hour where the

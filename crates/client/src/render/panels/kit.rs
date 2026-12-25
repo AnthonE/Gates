@@ -133,6 +133,22 @@ pub fn section(p: &mut ChildSpawnerCommands, title: &str) {
 
 /// A progress bar, `pm` per mille full, the card's width unless `width` says.
 pub fn bar(p: &mut ChildSpawnerCommands, pm: u32, fill: Color, width: Option<f32>) {
+    bar_with(p, pm, fill, width, ());
+}
+
+/// How wide a bar's fill is drawn at `pm` per mille.
+pub fn fill_width(pm: u32) -> Val {
+    Val::Percent(pm.min(1000) as f32 / 10.0)
+}
+
+/// [`bar`] with `marker` on its fill, for one that moves in place.
+pub fn bar_with(
+    p: &mut ChildSpawnerCommands,
+    pm: u32,
+    fill: Color,
+    width: Option<f32>,
+    marker: impl Bundle,
+) {
     p.spawn((
         Node {
             width: width.map_or(Val::Percent(100.0), Val::Px),
@@ -144,11 +160,12 @@ pub fn bar(p: &mut ChildSpawnerCommands, pm: u32, fill: Color, width: Option<f32
     .with_children(|t| {
         t.spawn((
             Node {
-                width: Val::Percent(pm.min(1000) as f32 / 10.0),
+                width: fill_width(pm),
                 height: Val::Percent(100.0),
                 ..default()
             },
             BackgroundColor(fill),
+            marker,
         ));
     });
 }
