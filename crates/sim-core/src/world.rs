@@ -8883,33 +8883,22 @@ impl World {
                 continue;
             };
             let was = self.seals[k];
-            let feet = |p: &Player| {
-                (
-                    p.body.qx as f32 * crate::movement::POS_XZ_Q,
-                    p.body.qy as f32 * crate::movement::POS_Y_Q,
-                    p.body.qz as f32 * crate::movement::POS_XZ_Q,
-                )
-            };
-            // Somebody awake: past the seal (`inside`), or within `near` of
-            // its leaf as well or instead.
-            let anyone = |inside: bool, near: f32, both: bool| {
+            // Whether somebody awake fits: `is(past, off)`, whether they are
+            // past the seal and how far off its leaf.
+            let anyone = |is: fn(bool, f32) -> bool| {
                 self.players.iter().any(|p| {
                     if !p.active || p.dead || p.sleeping {
                         return false;
                     }
-                    let (x, y, z) = feet(p);
-                    let past = inside && crate::lab::in_vault(&marks, k, x, y, z);
-                    let by =
-                        crate::lab::seal_dist(&marks, k, x, y + 0.9, z).is_some_and(|d| d <= near);
-                    if both {
-                        past && by
-                    } else {
-                        past || by
-                    }
+                    let x = p.body.qx as f32 * crate::movement::POS_XZ_Q;
+                    let y = p.body.qy as f32 * crate::movement::POS_Y_Q;
+                    let z = p.body.qz as f32 * crate::movement::POS_XZ_Q;
+                    crate::lab::seal_dist(&marks, k, x, y + 0.9, z)
+                        .is_some_and(|off| is(crate::lab::in_vault(&marks, k, x, y, z), off))
                 })
             };
             if was.open_until == 0 {
-                if anyone(true, crate::lab::LET_OUT_M, true) {
+                if anyone(|past, off| past && off <= crate::lab::LET_OUT_M) {
                     self.seals[k].open_until = self.tick + crate::lab::LET_OUT_TICKS;
                 } else if was.dmg > 0
                     && self.tick >= was.hurt_at + u64::from(self.works_def.seal.mend_ticks)
@@ -8921,7 +8910,7 @@ impl World {
             if self.tick < was.open_until {
                 continue;
             }
-            if anyone(true, crate::collide::CAPSULE_RADIUS_M, false) {
+            if anyone(|past, off| past || off <= crate::collide::CAPSULE_RADIUS_M) {
                 self.seals[k].open_until = self.tick + crate::limits::TICK_HZ as u64;
                 continue;
             }

@@ -164,6 +164,51 @@ fn the_seal_takes_a_charge_only_from_in_front_of_it() {
     assert_eq!(tried(&mut w, HALL), 1);
 }
 
+/// A rocket's blast against the leaf owes it the whole number, as one on a
+/// wall does; one that lands short owes what the distance leaves, and one on
+/// the court far over it nothing.
+#[test]
+fn a_rocket_on_the_leaf_counts_in_full() {
+    use sim_core::charge::{blast, Blast, BlastKills, BlastMobs};
+    let (mut w, m) = raid();
+    let s = lab::seal_at(&w.haven.marks, K).unwrap();
+    let mut owed = |at: (f32, f32, f32)| {
+        let b = Blast {
+            at,
+            cell: (0, 0),
+            struck: None,
+            structure: 125,
+            damage: 0,
+            blast_cm: 300,
+            owner: 1,
+            mark_lift: 0.0,
+        };
+        let w = &mut *w;
+        let mut mobs = BlastMobs::new();
+        blast(
+            SHIPPED,
+            &w.haven,
+            &w.build,
+            &w.deploy,
+            &w.combat,
+            &b,
+            &mut w.pieces,
+            &mut w.deploys,
+            &mut w.players,
+            &mut 8,
+            &mut BlastKills::new(),
+            &w.mobs,
+            &mut mobs,
+            &mut w.events,
+        );
+        mobs.seals
+    };
+    assert_eq!(owed(s.off(0.2, 1.4)), [0, 0, 125]);
+    let short = owed(s.off(1.65, 1.4))[K];
+    assert!((50..75).contains(&short), "a metre and a half off: {short}");
+    assert_eq!(owed((s.x, m.y + 0.2, s.z)), [0; 3]);
+}
+
 /// A blast on the hall's side hurts whoever is in the hall and nobody past
 /// the door.
 #[test]
