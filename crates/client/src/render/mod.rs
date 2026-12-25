@@ -664,13 +664,17 @@ pub fn on_error(err: BevyError, ctx: bevy::ecs::error::ErrorContext) {
     if cfg!(debug_assertions) {
         return bevy::ecs::error::panic(err, ctx);
     }
-    // Bounded by the systems and command types in the binary.
+    // Bounded by the systems and command types in the binary. The browser's
+    // has no names, so there the error's own words tell two failures apart,
+    // without the entity ids in them.
     static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     let what = format!("{} {}", ctx.kind(), ctx.name());
+    let err = err.to_string();
+    let words: String = err.lines().take(1).collect();
+    let key = format!("{what} {}", words.replace(|c: char| c.is_ascii_digit(), ""));
     let mut said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
-    if !said.contains(&what) {
+    if said.len() < 256 && said.insert(key) {
         error!("gates: {what} failed: {err}");
-        said.insert(what);
     }
 }
 

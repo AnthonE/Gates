@@ -1434,7 +1434,9 @@ pub fn gates_anchor() -> u32 {
 pub fn panicked(info: &std::panic::PanicHookInfo<'_>) -> (String, String) {
     let trace = std::backtrace::Backtrace::force_capture();
     let frames = frames(&format!("{trace:#}"), gates_anchor as fn() -> u32 as usize);
-    let (mut text, _) = many_lines(&info.to_string(), PANIC_TEXT_MAX, BODY_LINES_MAX / 2);
+    // Redacted before it is cut: a path across the cut would keep half a name.
+    let said = redact_homes(&info.to_string(), &home_dirs(), cfg!(windows));
+    let (mut text, _) = many_lines(&said, PANIC_TEXT_MAX, BODY_LINES_MAX / 2);
     let thread = std::thread::current();
     text.push_str(&format!("\nthread {}\n", thread.name().unwrap_or("?")));
     text.push_str(&frames.join("\n"));
