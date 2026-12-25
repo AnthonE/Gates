@@ -118,7 +118,10 @@ impl Island {
         if slot >= MAX_PLAYERS {
             return Err(format!("a lockstep island seats at most {MAX_PLAYERS}"));
         }
-        let id = 1 + slot as u32 + (self.variant % 1_000_000) as u32 * MAX_PLAYERS as u32;
+        // An id as the shard mints one: the client reads the slot back out of
+        // it, and a slot past its table has no nametag and is no agent, so a
+        // crew on every other variant never knew its own.
+        let id = protocol::player_id(1 + (self.variant % 100_000) as u32, slot);
         let pk = PlayerKey::new(key.as_bytes()).ok_or("a wallet key is 0x and hex")?;
         self.core
             .connect_as(slot, id, Some(pk), None)
