@@ -1347,6 +1347,7 @@ pub async fn spawn_shard(
         let dev_spawn = cfg.dev_spawn;
         let dev_env = cfg.dev_env;
         let dev_arc_hour = cfg.dev_arc_hour;
+        let dev_panic = cfg.dev_panic.as_deref() == Some("sim");
         let admins = cfg.admins.clone();
         let team_max = cfg.team_max;
         let standings_base = cfg
@@ -1384,6 +1385,7 @@ pub async fn spawn_shard(
                     dev_spawn,
                     dev_env,
                     dev_arc_hour,
+                    dev_panic,
                     tables,
                     world_blob,
                     world_idents,
@@ -1429,9 +1431,11 @@ pub async fn spawn_shard(
         // including an accept.
         let stats = stats.clone();
         let file = saves.file;
+        let dev_panic = cfg.dev_panic.as_deref() == Some("store");
         std::thread::Builder::new()
             .name("store".into())
             .spawn(move || {
+                assert!(!dev_panic, "dev_panic: the store thread, as asked");
                 store_thread(
                     file,
                     write_rx,
@@ -5387,6 +5391,7 @@ fn sim_thread(
     dev_spawn: Option<(f32, f32)>,
     dev_env: Option<(u8, u16)>,
     dev_arc_hour: Option<u32>,
+    dev_panic: bool,
     tables: SimTables,
     world_blob: Vec<u8>,
     world_idents: crate::worldfile::Identities,
@@ -5569,6 +5574,7 @@ fn sim_thread(
     if ready.send(core.world.blight_salt).is_err() {
         return;
     }
+    assert!(!dev_panic, "dev_panic: the sim thread, as asked");
     let tick_dur = Duration::from_nanos(1_000_000_000 / TICK_HZ as u64);
     let mut next = Instant::now();
     let mut lead = PaceLead::default();
