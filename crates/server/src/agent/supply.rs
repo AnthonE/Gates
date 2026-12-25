@@ -233,10 +233,13 @@ impl TeamHome {
 
     /// A teammate said which box is the team's (a clan's word, as
     /// `agent::society` shares it): home is there if it knows none yet,
-    /// it is on the team, and the mirror shows a box at that address. The
-    /// rest of the base it learns by eye, as it would have.
+    /// or it is one more at the home it knows; it is on the team, and the
+    /// mirror shows a box at that address. The rest of the base it learns
+    /// by eye, as it would have.
     pub fn tell(&mut self, core: &ClientCore, at: OpAddr) {
-        if self.anchor.is_some()
+        let [x, z] = center(at);
+        let elsewhere = |a: [f32; 2]| (a[0] - x).hypot(a[1] - z) > HOME_M;
+        if self.anchor.is_some_and(elsewhere)
             || core.team().count == 0
             || self.knows(at)
             || !arch_at(core, at).is_some_and(is_chest)

@@ -24,7 +24,9 @@
 //! `Access`, `Demolish`, `Unlock` and `Research` actions
 //! (`crates/server/tests/agent_walls.rs` holds that to the client).
 
-use crate::agent::build::{craft_fits, queue_wait, queued, Act, Builder, Region, Stations, Way};
+use crate::agent::build::{
+    craft_fits, queue_wait, queued, Act, Builder, Region, Stations, Way, BOXES,
+};
 use crate::agent::combat::{self, Assess, Combat, End, Kit, Mode, Temperament, Verb, RESUME_TICKS};
 use crate::agent::cover;
 use crate::agent::crown;
@@ -1306,6 +1308,10 @@ pub struct Survivor {
     /// A visit home, and what the box held when last open.
     stash_job: StashJob,
     ledger: Ledger,
+    /// ...and box by box (`Builder::boxes`), and the one the next visit is
+    /// to.
+    ledgers: [Ledger; BOXES],
+    stash_box: usize,
     /// The barrels and crates it knows of, and the loot run in hand.
     loot: Loot,
     loot_job: LootJob,
@@ -1372,7 +1378,7 @@ pub struct Survivor {
     /// What its crew's founder last said the base is short of, a crewmate's;
     /// and how many times the crew's box had been said when it last read it.
     asks: Option<society::Asks>,
-    stock_said: u32,
+    stock_said: [u32; BOXES],
     /// A defence of home, and what defences came to.
     defend_job: DefendJob,
     pub defend_stats: DefendStats,
@@ -1634,6 +1640,8 @@ impl Survivor {
                 .unwrap_or_else(|| LockSecret::Code(LockCode::random())),
             stash_job: StashJob::default(),
             ledger: Ledger::EMPTY,
+            ledgers: [Ledger::EMPTY; BOXES],
+            stash_box: 0,
             loot: Loot::new(),
             loot_job: LootJob::default(),
             oven_job: DeviceJob::new(Work::Cook),
@@ -1665,7 +1673,7 @@ impl Survivor {
             flops: [None; FLOPS],
             strikes: [None; STRIKE_ROWS],
             asks: None,
-            stock_said: 0,
+            stock_said: [0; BOXES],
             defend_job: DefendJob::default(),
             defend_stats: DefendStats::default(),
             defend_failed: None,
@@ -2962,7 +2970,7 @@ impl Survivor {
         self.bag_leg = BagLeg::Here;
         self.bag_knocked = false;
         self.recover_job = RecoverJob::default();
-        self.stash_job = StashJob::default();
+        self.stash_job = StashJob::to(self.stash_box);
         self.loot_job = LootJob::default();
         self.home_job = HomeJob::new(match goal {
             Goal::GoHome | Goal::Defend => Trip::Stay,
@@ -4208,8 +4216,7 @@ impl Survivor {
                 soc.crew_no,
                 [body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q],
             );
-            let chest = self.builder.box_addr(core);
-            board.set_chest(soc.crew_no, chest);
+            let boxes = self.builder.boxes(core);
             // What the next step is short of, for every hand in the crew;
             // and what they have put in the box since it was last open.
             let survey = self.builder.survey();
@@ -4224,15 +4231,17 @@ impl Survivor {
             asks.needs[..n].copy_from_slice(survey.needs());
             asks.raw[..m].copy_from_slice(&self.memory.raw[..m]);
             board.set_asks(soc.crew_no, &asks);
-            let said = board.stock_said(soc.crew_no);
-            if chest.is_none() {
+            for (which, chest) in boxes.into_iter().enumerate() {
+                board.set_chest(soc.crew_no, which, chest);
+                let said = board.stock_said(soc.crew_no, which);
                 // No box: what the last one held went with it.
-                self.stock_said = said;
-            } else if said != self.stock_said {
-                let mut slots = [ItemStack::EMPTY; sim_core::limits::BOX_SLOTS];
-                let n = board.stock(soc.crew_no, &mut slots);
-                self.ledger.told(&slots[..n]);
-                self.stock_said = said;
+                if chest.is_some() && said != self.stock_said[which] {
+                    let mut slots = [ItemStack::EMPTY; sim_core::limits::BOX_SLOTS];
+                    let n = board.stock(soc.crew_no, which, &mut slots);
+                    self.ledgers[which].told(&slots[..n]);
+                    self.ledger = Ledger::both(&self.ledgers[0], &self.ledgers[1]);
+                }
+                self.stock_said[which] = said;
             }
             if soc.senior() {
                 if let Some(at) = self.builder.stand() {
@@ -4247,14 +4256,17 @@ impl Survivor {
             }
         } else if self.senses.society.founded {
             self.asks = board.asks(soc.crew_no);
-            if let Some(at) = board.chest(soc.crew_no) {
+            for which in 0..BOXES {
+                let Some(at) = board.chest(soc.crew_no, which) else {
+                    continue;
+                };
                 self.shared.tell(core, at);
-                let said = board.stock_said(soc.crew_no);
-                if said != self.stock_said {
+                let said = board.stock_said(soc.crew_no, which);
+                if said != self.stock_said[which] {
                     let mut slots = [ItemStack::EMPTY; sim_core::limits::BOX_SLOTS];
-                    let n = board.stock(soc.crew_no, &mut slots);
+                    let n = board.stock(soc.crew_no, which, &mut slots);
                     self.shared.told(at, &slots[..n]);
-                    self.stock_said = said;
+                    self.stock_said[which] = said;
                 }
             }
         }
@@ -4268,8 +4280,10 @@ impl Survivor {
         };
         let open =
             |b: sim_core::bots::OpAddr| stash::box_open(core, box_key(b.cx, b.cz, b.level, b.loc));
-        if board.chest(soc.crew_no).is_some_and(open) {
-            self.stock_said = board.set_stock(soc.crew_no, core.open_slots());
+        for which in 0..BOXES {
+            if board.chest(soc.crew_no, which).is_some_and(open) {
+                self.stock_said[which] = board.set_stock(soc.crew_no, which, core.open_slots());
+            }
         }
     }
 
@@ -7996,6 +8010,7 @@ impl Survivor {
             &mut self.builder,
             &self.home,
             &self.book,
+            &self.ledgers,
             tick,
         );
         let (sent, intent) = match chore {
@@ -9054,12 +9069,15 @@ impl Survivor {
             }
             // Once a second too: what stands of the base, what the next
             // part of it needs, and the chores waiting at home.
-            let chest = self.builder.box_addr(core);
-            if chest.is_none() {
-                self.ledger.clear();
+            let boxes = self.builder.boxes(core);
+            for (ledger, chest) in self.ledgers.iter_mut().zip(boxes) {
+                if chest.is_none() {
+                    ledger.clear();
+                }
             }
+            self.ledger = Ledger::both(&self.ledgers[0], &self.ledgers[1]);
             self.builder.survey_now(core, &self.ledger);
-            self.chores(core, chest.is_some(), tick);
+            self.chores(core, boxes.map(|b| b.is_some()), tick);
             // Its stations, what the next milestone comes down to at them,
             // and where loot is: what it has seen, and the map.
             let stations = self.stations(core);
@@ -9131,7 +9149,9 @@ impl Survivor {
             self.memory.home_holds = rows;
             self.memory.home_boxes = self.shared.box_count() as u8;
             self.memory.home_full = self.shared.full();
+            // A crew's boxes are its founder's to put down (`mind::more_room`).
             self.memory.add_box = self.memory.home_full
+                && self.society.is_none()
                 && self.memory.shared
                 && self.shared.box_room()
                 && self.shared.may_bag(core, self.team_code.is_some())
@@ -9347,7 +9367,7 @@ impl Survivor {
     /// What a visit home would do now: take out what the base needs, feed
     /// the cupboard, put things away. What the box holds is the ledger's
     /// word, an empty box until its panel has been seen.
-    fn chores(&mut self, core: &ClientCore, chest: bool, tick: u32) {
+    fn chores(&mut self, core: &ClientCore, stands: [bool; BOXES], tick: u32) {
         let survey = self.builder.survey();
         let grades = self.builder.charged();
         self.memory.feed = survey.hearth
@@ -9365,16 +9385,29 @@ impl Survivor {
         let makings = bill[billed..n]
             .iter()
             .any(|&(item, _)| self.ledger.units(item) > 0);
-        let next = (chest && book.ready())
-            .then(|| {
-                stash::plan(
-                    core,
-                    |item| stash::keeps(core, book, &has, item),
-                    &bill[..n],
-                    self.ledger.slots(),
-                )
-            })
-            .flatten();
+        // A visit is to one box: the one that gives something up, before one
+        // that takes something in.
+        let visit = |which: usize| {
+            (stands[which] && book.ready())
+                .then(|| {
+                    stash::plan(
+                        core,
+                        |item| stash::keeps(core, book, &has, item),
+                        &bill[..n],
+                        self.ledgers[which].slots(),
+                        &self.ledgers[1 - which],
+                    )
+                })
+                .flatten()
+        };
+        let moves = [visit(0), visit(1)];
+        let rank = |t: &Option<Transfer>| match t {
+            Some(Transfer::Take { .. }) => 0,
+            Some(Transfer::Put { .. }) => 1,
+            _ => 2,
+        };
+        self.stash_box = usize::from(rank(&moves[1]) < rank(&moves[0]));
+        let next = moves[self.stash_box];
         self.memory.take_out =
             (survey.take_out || makings) && matches!(next, Some(Transfer::Take { .. }));
         self.memory.put_away = matches!(next, Some(Transfer::Put { .. }));
@@ -9822,11 +9855,10 @@ impl Survivor {
         }
         // Its own box's panel: what it shows is what the box holds.
         if applied2 & APPLIED2_CONT != 0 {
-            if let Some(b) = self.builder.box_addr(core) {
-                if self
-                    .ledger
-                    .on_cont(core, box_key(b.cx, b.cz, b.level, b.loc))
-                {
+            for (which, b) in self.builder.boxes(core).into_iter().enumerate() {
+                let Some(b) = b else { continue };
+                if self.ledgers[which].on_cont(core, box_key(b.cx, b.cz, b.level, b.loc)) {
+                    self.ledger = Ledger::both(&self.ledgers[0], &self.ledgers[1]);
                     self.stash_job.on_panel();
                     self.say_stock(core);
                 }
@@ -10117,6 +10149,7 @@ impl BotDriver for Survivor {
         self.senses.lost = None;
         self.stash_job = StashJob::default();
         self.ledger.clear();
+        self.ledgers = [Ledger::EMPTY; BOXES];
         self.loot.clear();
         self.loot_job = LootJob::default();
         self.bases.clear();

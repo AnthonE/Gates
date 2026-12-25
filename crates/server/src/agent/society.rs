@@ -20,6 +20,7 @@
 //! alone, as THE GATE's own turrets leave alone anyone who has not attacked
 //! a player lately.
 
+use crate::agent::build::BOXES;
 use crate::agent::combat::Temperament;
 use crate::agent::lock::LockSecret;
 use crate::agent::tracks::{Species, Track};
@@ -272,7 +273,7 @@ pub fn town_seats(gate: [f32; 2], from: [f32; 2]) -> [[f32; 2]; PATROL_POSTS.len
 pub struct Board {
     seat: AtomicU64,
     founders: [AtomicU64; MAX_CREWS],
-    chests: [AtomicU64; MAX_CREWS],
+    chests: [[AtomicU64; BOXES]; MAX_CREWS],
     /// Who holds each post on this island now: the player id its own
     /// client was welcomed as. A guest agent has no nametag (the shard tags
     /// wallets), so this is how its guild knows it — what a clan member
@@ -282,11 +283,27 @@ pub struct Board {
     /// The step each crew's base is at, one past its place in
     /// `Milestone::ALL`; 0 before its founder has said.
     steps: [AtomicU32; MAX_CREWS],
-    /// Each crew's box: its slots, how many it has, and how many times it
-    /// has been said.
-    stock: [[AtomicU64; BOX_SLOTS]; MAX_CREWS],
-    widths: [AtomicU32; MAX_CREWS],
-    said: [AtomicU32; MAX_CREWS],
+    /// What each of a crew's boxes holds.
+    stock: [[Stock; BOXES]; MAX_CREWS],
+}
+
+/// A box as whoever had it open last says it stands: its slots, how many it
+/// has, and how many times it has been said.
+#[derive(Debug, Default)]
+struct Stock {
+    slots: [AtomicU64; BOX_SLOTS],
+    width: AtomicU32,
+    said: AtomicU32,
+}
+
+impl Stock {
+    const fn new() -> Self {
+        Self {
+            slots: [const { AtomicU64::new(0) }; BOX_SLOTS],
+            width: AtomicU32::new(0),
+            said: AtomicU32::new(0),
+        }
+    }
 }
 
 /// Rows of an ask: what the base's next step is short of, and what that
@@ -340,13 +357,11 @@ impl Board {
         Self {
             seat: AtomicU64::new(0),
             founders: [const { AtomicU64::new(0) }; MAX_CREWS],
-            chests: [const { AtomicU64::new(0) }; MAX_CREWS],
+            chests: [const { [const { AtomicU64::new(0) }; BOXES] }; MAX_CREWS],
             members: [const { AtomicU32::new(0) }; BOARD_POSTS],
             asks: [const { [const { AtomicU64::new(0) }; ASK_ROWS] }; MAX_CREWS],
             steps: [const { AtomicU32::new(0) }; MAX_CREWS],
-            stock: [const { [const { AtomicU64::new(0) }; BOX_SLOTS] }; MAX_CREWS],
-            widths: [const { AtomicU32::new(0) }; MAX_CREWS],
-            said: [const { AtomicU32::new(0) }; MAX_CREWS],
+            stock: [const { [const { Stock::new() }; BOXES] }; MAX_CREWS],
         }
     }
 
@@ -384,21 +399,24 @@ impl Board {
         step.store(at as u32 + 1, Ordering::Relaxed);
     }
 
-    /// How many times crew `crew`'s box has been said: a number that has
-    /// moved is news.
-    pub fn stock_said(&self, crew: u8) -> u32 {
-        self.said
-            .get(usize::from(crew))
-            .map_or(0, |w| w.load(Ordering::Relaxed))
+    fn stock_of(&self, crew: u8, which: usize) -> Option<&Stock> {
+        self.stock.get(usize::from(crew))?.get(which)
     }
 
-    /// What crew `crew`'s box held when one of them last had it open, into
-    /// `out`; how many slots it has.
-    pub fn stock(&self, crew: u8, out: &mut [ItemStack; BOX_SLOTS]) -> usize {
-        let Some(slots) = self.stock.get(usize::from(crew)) else {
+    /// How many times crew `crew`'s box `which` has been said: a number
+    /// that has moved is news.
+    pub fn stock_said(&self, crew: u8, which: usize) -> u32 {
+        self.stock_of(crew, which)
+            .map_or(0, |s| s.said.load(Ordering::Relaxed))
+    }
+
+    /// What crew `crew`'s box `which` held when one of them last had it
+    /// open, into `out`; how many slots it has.
+    pub fn stock(&self, crew: u8, which: usize, out: &mut [ItemStack; BOX_SLOTS]) -> usize {
+        let Some(stock) = self.stock_of(crew, which) else {
             return 0;
         };
-        for (s, w) in out.iter_mut().zip(slots) {
+        for (s, w) in out.iter_mut().zip(&stock.slots) {
             let w = w.load(Ordering::Relaxed);
             *s = ItemStack {
                 item: w as u16,
@@ -408,16 +426,15 @@ impl Board {
                 ..ItemStack::EMPTY
             };
         }
-        (self.widths[usize::from(crew)].load(Ordering::Relaxed) as usize).min(BOX_SLOTS)
+        (stock.width.load(Ordering::Relaxed) as usize).min(BOX_SLOTS)
     }
 
     /// Says what the box holds; the count to know it by.
-    pub fn set_stock(&self, crew: u8, slots: &[ItemStack]) -> u32 {
-        let c = usize::from(crew);
-        let Some(row) = self.stock.get(c) else {
+    pub fn set_stock(&self, crew: u8, which: usize, slots: &[ItemStack]) -> u32 {
+        let Some(stock) = self.stock_of(crew, which) else {
             return 0;
         };
-        for (i, w) in row.iter().enumerate() {
+        for (i, w) in stock.slots.iter().enumerate() {
             let s = slots.get(i).copied().unwrap_or(ItemStack::EMPTY);
             w.store(
                 u64::from(s.item)
@@ -427,8 +444,8 @@ impl Board {
                 Ordering::Relaxed,
             );
         }
-        self.widths[c].store(slots.len() as u32, Ordering::Relaxed);
-        self.said[c].fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+        stock.width.store(slots.len() as u32, Ordering::Relaxed);
+        stock.said.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
     }
 
     /// The player id holding `post` (one past [`post_of`]), 0 for none.
@@ -469,9 +486,13 @@ impl Board {
         }
     }
 
-    /// Crew `crew`'s box, as its founder last said.
-    pub fn chest(&self, crew: u8) -> Option<OpAddr> {
-        let bits = self.chests.get(usize::from(crew))?.load(Ordering::Relaxed);
+    /// Crew `crew`'s box `which`, as its founder last said.
+    pub fn chest(&self, crew: u8, which: usize) -> Option<OpAddr> {
+        let bits = self
+            .chests
+            .get(usize::from(crew))?
+            .get(which)?
+            .load(Ordering::Relaxed);
         (bits & CHEST_SET != 0).then_some(OpAddr {
             cx: bits as u16,
             cz: (bits >> 16) as u16,
@@ -480,7 +501,7 @@ impl Board {
         })
     }
 
-    pub fn set_chest(&self, crew: u8, at: Option<OpAddr>) {
+    pub fn set_chest(&self, crew: u8, which: usize, at: Option<OpAddr>) {
         let bits = at.map_or(0, |a| {
             CHEST_SET
                 | u64::from(a.cx)
@@ -488,7 +509,11 @@ impl Board {
                 | (u64::from(a.level) << 32)
                 | (u64::from(a.loc) << 40)
         });
-        if let Some(w) = self.chests.get(usize::from(crew)) {
+        if let Some(w) = self
+            .chests
+            .get(usize::from(crew))
+            .and_then(|c| c.get(which))
+        {
             w.store(bits, Ordering::Relaxed);
         }
     }
@@ -879,10 +904,10 @@ mod tests {
             level: 2,
             loc: 7,
         };
-        b.set_chest(2, Some(at));
-        assert_eq!(b.chest(2), Some(at));
-        b.set_chest(2, None);
-        assert_eq!(b.chest(2), None);
+        b.set_chest(2, 0, Some(at));
+        assert_eq!(b.chest(2, 0), Some(at));
+        b.set_chest(2, 0, None);
+        assert_eq!(b.chest(2, 0), None);
         let kin = Kin::member(protocol::Name::EMPTY, None, 1, 3);
         assert!(kin.is_set(), "a guest crewmate is known by its post");
         assert_eq!(b.member(kin.post), 0);

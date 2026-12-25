@@ -2925,7 +2925,10 @@ impl Summary {
 /// Living in a base whose boxes are all full: put another box down, or
 /// make one to put down (#551, #552).
 fn more_room(s: &Summary) -> Option<(Goal, &'static str)> {
-    if !(s.team.home_full && s.team.lives_there) {
+    // A crew's boxes are its founder's to put down, where they are out of
+    // the way: one of a crewmate's stood on the walk to the cupboard, and the
+    // founder never got out of its own base again.
+    if !(s.team.home_full && s.team.lives_there) || s.society.set {
         return None;
     }
     if s.offers(Goal::AddBox) {
