@@ -76,6 +76,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import lzma
 import os
 import re
 import shutil
@@ -106,6 +107,7 @@ TARGETS = {
         "triple": None,
         "exec": "gates",
         "strip": "strip",
+        "nm": "nm",
         "method": "elf-dt-needed",
         "dlopen": "libxkbcommon-x11, libGL, libvulkan",
     },
@@ -113,6 +115,7 @@ TARGETS = {
         "triple": "x86_64-pc-windows-gnu",
         "exec": "gates.exe",
         "strip": "x86_64-w64-mingw32-strip",
+        "nm": "x86_64-w64-mingw32-nm",
         "method": "pe-import-table",
         "dlopen": "vulkan-1.dll, d3d12.dll",
         # **How a DLL name is sorted into "Windows provides this" vs "we do".**
@@ -465,6 +468,37 @@ def build_depot_doc(stage: Path, build: str, root: str, *,
 
 # ── staging ──────────────────────────────────────────────────────────────────
 
+def built_binary(spec: dict) -> Path:
+    """Where cargo left it, symbols and all.
+
+    A cross build lands under `target/<triple>/release/`, the host build
+    straight in `target/release/`. Reading the wrong one is how a "windows
+    depot" ends up holding the linux binary under a .exe name.
+    """
+    return ROOT / "target" / (f"{spec['triple']}/release" if spec["triple"] else "release") / spec["exec"]
+
+
+def keep_symbols(spec: dict, dest: Path) -> None:
+    """The names the strip below throws away, for `ci/unframe.py`.
+
+    Beside the staged tree and never in it: everything in there ships. Not
+    fatal, because a build with no symbol file still plays.
+    """
+    nm = shutil.which(spec["nm"])
+    if not nm:
+        print(f"   NO symbol file — {spec['nm']} is not on this machine")
+        return
+    names = subprocess.run([nm, "-C", "--defined-only", "--numeric-sort", str(built_binary(spec))],
+                           capture_output=True).stdout
+    if b"gates_anchor" not in names:
+        print("   NO symbol file — the binary has no `gates_anchor` to measure from")
+        return
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(lzma.compress(names))
+    print(f"   symbols {dest} ({dest.stat().st_size:,} bytes) — keep it: "
+          "`ci/unframe.py` names this build's crashes with it")
+
+
 def stage_build(out: Path, *, platform: str, do_build: bool,
                 do_strip: bool) -> tuple[Path, dict]:
     """Compile (optionally), strip, and stage into `<out>/.staging`.
@@ -485,10 +519,7 @@ def stage_build(out: Path, *, platform: str, do_build: bool,
         if p.returncode != 0:
             sys.exit("depot: the build failed — nothing staged")
 
-    # cargo writes a cross build under `target/<triple>/release/`, the host
-    # build straight into `target/release/`. Reading the wrong one is how a
-    # "windows depot" ends up holding the linux binary under a .exe name.
-    built = ROOT / "target" / (f"{triple}/release" if triple else "release") / exec_name
+    built = built_binary(spec)
     if not built.is_file():
         sys.exit(f"depot: {built} is not there. Drop --no-build, or build it first.")
     binary = built
@@ -696,6 +727,14 @@ def self_test() -> int:
         passed += 1
         print(f"  ok: {label}")
 
+    # A crash's offsets come back as names (`ci/unframe.py`). `a+31` returns
+    # to the first byte of `main`, so the call was the last thing before it.
+    from unframe import unframe
+    addrs, names = [0x1000, 0x1010, 0x1041], ["hud::draw::h1", "client::report::gates_anchor", "main"]
+    ok(unframe("a-5\na+31\na+32 (outside)", addrs, names)
+       == "a-5 hud::draw::h1\na+31 client::report::gates_anchor\na+32 main (outside)",
+       "a stripped crash is named from its symbol file")
+
     tmp = Path(tempfile.mkdtemp(prefix="gates-depot-selftest-"))
     stage = tmp / "0.1.0-gdeadbeef"
     (stage / "lib").mkdir(parents=True)
@@ -847,7 +886,7 @@ def self_test() -> int:
     ok(set(TARGETS) == {"linux-x86_64", "win-x86_64"},
        "the platform tags are the launcher's own vocabulary, spelled its way")
     for tag, spec in TARGETS.items():
-        ok({"triple", "exec", "strip", "method", "dlopen"} <= set(spec),
+        ok({"triple", "exec", "strip", "nm", "method", "dlopen"} <= set(spec),
            f"{tag}: the target spec is complete")
     ok(TARGETS["win-x86_64"]["exec"].endswith(".exe"),
        "a windows build launches a .exe — the name is part of the launch contract")
@@ -969,6 +1008,9 @@ def main() -> int:
     if "-dirty." in build:
         print("   NOTE: the tree has uncommitted changes. The id carries the "
               "binary's own hash so two dirty builds cannot collide.")
+
+    keep_symbols(TARGETS[a.platform],
+                 Path(a.out) / "symbols" / f"{build}-{a.platform}.sym.xz")
 
     doc = build_depot_doc(stage, build, a.root, exec_name=exec_name,
                           platform=a.platform, requires=requires)

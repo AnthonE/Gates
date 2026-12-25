@@ -285,6 +285,8 @@ impl Kind {
             Kind::Crash => {
                 "The panic location under **The panic** is the fingerprint, and it is \
                  what groups this with every other report of the same crash. \
+                 The lines under the message are its callers, innermost first; \
+                 `ci/unframe.py` names the ones that are only an offset (`a+1f3c`). \
                  Reproduce it under `RUST_BACKTRACE=1` before changing a line."
             }
             Kind::Other => {
@@ -642,9 +644,9 @@ impl Report {
         let mut r = Report::new(Kind::Crash, "the client panicked", "", at, Build::here());
         // Sent without the player pressing anything, so it carries no file
         // path that names them: an `io::Error` quotes `/home/<name>/…`.
-        let home = home_dir();
-        let payload = redact_home(payload, home.as_deref());
-        let location = redact_home(&location, home.as_deref());
+        let homes = home_dirs();
+        let payload = redact_homes(payload, &homes, cfg!(windows));
+        let location = redact_homes(&location, &homes, cfg!(windows));
         let (message, cut) = many_lines(&payload, BODY_MAX, BODY_LINES_MAX);
         r.truncated |= cut;
         r.crash = Some(Crash { location, message });
@@ -1368,20 +1370,202 @@ pub fn fence_for(body: &str) -> String {
     "`".repeat(longest.max(2) + 1)
 }
 
-/// The player's home directory, as the OS names it; `None` on the web.
-fn home_dir() -> Option<String> {
+/// The player's home directory, by every name it goes by: Windows answers
+/// `USERPROFILE`, and a tool may have set `HOME` there as well. None on the web.
+fn home_dirs() -> Vec<String> {
     ["HOME", "USERPROFILE"]
         .iter()
-        .find_map(|k| std::env::var(k).ok())
+        .filter_map(|k| std::env::var(k).ok())
         .filter(|h| h.len() > 1)
+        // A Windows path in a message may be `Debug`-escaped, or slashed the
+        // other way.
+        .flat_map(|h| [h.replace('\\', "\\\\"), h.replace('\\', "/"), h])
+        .collect()
 }
 
-/// `text` with every `home` in it written `~`.
-fn redact_home(text: &str, home: Option<&str>) -> String {
-    match home {
-        Some(h) => text.replace(h, "~"),
-        None => text.to_string(),
+/// `text` with every one of `homes` in it written `~`. Windows paths ignore
+/// case, so there the match does too.
+fn redact_homes(text: &str, homes: &[String], any_case: bool) -> String {
+    // ASCII only, so every byte keeps its place.
+    let fold = |s: &str| match any_case {
+        true => s.to_ascii_lowercase(),
+        false => s.to_string(),
+    };
+    let mut text = text.to_string();
+    for home in homes {
+        let (hay, home) = (fold(&text), fold(home));
+        let (mut out, mut from) = (String::with_capacity(text.len()), 0);
+        for (at, m) in hay.match_indices(&home) {
+            out.push_str(&text[from..at]);
+            out.push('~');
+            from = at + m.len();
+        }
+        out.push_str(&text[from..]);
+        text = out;
     }
+    text
+}
+
+// --- who called into the panic --------------------------------------------
+
+/// The most callers a crash report lists, the most characters of all of them,
+/// and of one: with [`PANIC_TEXT_MAX`] they fit in [`BODY_MAX`] and
+/// [`BODY_LINES_MAX`]. At least 24 with names, and all 38 of a stripped
+/// build, whose first ten are the panic's own machinery.
+pub const FRAMES_MAX: usize = 38;
+pub const FRAMES_CHARS_MAX: usize = 2_880;
+pub const FRAME_CHARS: usize = 119;
+/// The most characters of the panic's own text, so it cannot push the frames
+/// out of the message.
+pub const PANIC_TEXT_MAX: usize = 1_000;
+
+/// A fixed point in the binary. A frame's address less this one is the same
+/// number on every machine, whatever ASLR did, and `ci/unframe.py` turns it
+/// back into a name from the build's symbol file.
+#[inline(never)]
+pub fn gates_anchor() -> u32 {
+    std::hint::black_box(0x6a7e5)
+}
+
+/// What a panic hook reports: where, and the panic's text with its thread and
+/// its callers under it. The location is what groups crashes, and a panic
+/// inside the standard library carries the library's own line, the same for
+/// every bad clamp in the game: that one names its caller too.
+pub fn panicked(info: &std::panic::PanicHookInfo<'_>) -> (String, String) {
+    let trace = std::backtrace::Backtrace::force_capture();
+    let frames = frames(&format!("{trace:#}"), gates_anchor as fn() -> u32 as usize);
+    let (mut text, _) = many_lines(&info.to_string(), PANIC_TEXT_MAX, BODY_LINES_MAX / 2);
+    let thread = std::thread::current();
+    text.push_str(&format!("\nthread {}\n", thread.name().unwrap_or("?")));
+    text.push_str(&frames.join("\n"));
+    (named(location(info), &frames), text)
+}
+
+/// Where a panic happened, `file:line:column`.
+pub fn location(info: &std::panic::PanicHookInfo<'_>) -> String {
+    info.location()
+        .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+        .unwrap_or_else(|| "unknown".into())
+}
+
+/// `location`, with the first caller outside the standard library after it if
+/// the location is the library's. A stripped build has no name to add.
+pub fn named(location: String, frames: &[String]) -> String {
+    if !location.starts_with("/rustc/") {
+        return location;
+    }
+    let ours = |f: &&String| {
+        let name = f.trim_start_matches(['<', '&', '[', '(', '*']);
+        let krate = name.split("::").next().unwrap_or("");
+        // `<f32>::clamp` is the library's as well: only it may write a method
+        // on a primitive.
+        f.contains("::")
+            && !krate.contains(['>', ']'])
+            && !["core", "std", "alloc"].contains(&krate)
+    };
+    match frames.iter().find(ours) {
+        Some(f) => format!("{location} < {}", f.rsplit_once(" (").map_or(&**f, |s| s.0)),
+        None => location,
+    }
+}
+
+/// The callers in `format!("{backtrace:#}")`, innermost first, as
+/// `name (a+1f3c)`: the name where the binary kept its symbols, and the offset
+/// from `anchor` ([`gates_anchor`]) either way. The panic's own machinery is
+/// dropped where it can be told by name.
+pub fn frames(backtrace: &str, anchor: usize) -> Vec<String> {
+    /// The frames between the panic and the hook that reads them. Not all of
+    /// `std::panicking`: its `catch_unwind` sits under every Bevy system.
+    const MACHINERY: [&str; 6] = [
+        "rust_end_short_backtrace",
+        "rust_begin_unwind",
+        "::panic_with_hook",
+        "core::panicking::",
+        "::begin_panic",
+        "error::handler::panic",
+    ];
+    let mut out: Vec<String> = Vec::new();
+    for line in backtrace.lines() {
+        // `  11:     0x55890115018f - <f32>::clamp`
+        let Some((ip, name)) = line.split_once(" - ") else {
+            continue;
+        };
+        let ip = ip.rsplit_once("0x").map(|(_, hex)| hex);
+        let Some(ip) = ip.and_then(|hex| usize::from_str_radix(hex, 16).ok()) else {
+            continue;
+        };
+        if ip == 0 {
+            continue;
+        }
+        let name = short_name(name.trim());
+        if MACHINERY.iter().any(|m| name.contains(m)) {
+            out.clear();
+            continue;
+        }
+        if name.contains("rust_begin_short_backtrace") {
+            break;
+        }
+        let off = ip as i64 - anchor as i64;
+        // Far outside the binary: the system's code, or a driver's.
+        let at = match off.unsigned_abs() {
+            n if n >= 1 << 29 => "outside".to_string(),
+            n => format!("a{}{n:x}", if off < 0 { '-' } else { '+' }),
+        };
+        out.push(match name.as_str() {
+            "<unknown>" => at,
+            _ => format!("{name} ({at})"),
+        });
+    }
+    let mut room = FRAMES_CHARS_MAX;
+    let fits = |f: &String| {
+        let n = f.chars().count() + 1;
+        let fits = n <= room;
+        room = room.saturating_sub(n);
+        fits
+    };
+    out.into_iter().take(FRAMES_MAX).take_while(fits).collect()
+}
+
+/// A demangled name a person can read: crate hashes gone, and generics
+/// inside generics cut to `…`, so
+/// `<bevy_ecs[cc53…]::FunctionSystem<fn(…) -> (), …> as …System>::run` keeps
+/// what it is and what it was doing.
+fn short_name(name: &str) -> String {
+    // Room for ` (a-1ffffff)` after it.
+    const MAX: usize = FRAME_CHARS - 15;
+    let mut out = String::new();
+    let (mut depth, mut prev, mut n) = (0i32, ' ', 0);
+    let mut rest = name.chars();
+    while let Some(c) = rest.next() {
+        // A crate's hash is up to 16 hex digits, so `[f32; 3]` is left alone.
+        if c == '[' {
+            let hex = rest.clone().take_while(char::is_ascii_hexdigit).count();
+            if hex >= 12 && rest.clone().nth(hex) == Some(']') {
+                rest.nth(hex);
+                continue;
+            }
+        }
+        if c == '>' && prev != '-' {
+            depth -= 1;
+        }
+        if depth < 2 {
+            out.push(c);
+            n += 1;
+        }
+        if c == '<' {
+            depth += 1;
+            if depth == 2 {
+                out.push('…');
+                n += 1;
+            }
+        }
+        prev = c;
+        if n >= MAX {
+            out.push('…');
+            break;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1394,10 +1578,16 @@ mod tests {
     fn a_crash_report_writes_the_home_directory_as_a_tilde() {
         let msg = "No such file: /home/ana/.gates/agent.key at /home/ana/x";
         assert_eq!(
-            redact_home(msg, Some("/home/ana")),
+            redact_homes(msg, &["/home/ana".into()], false),
             "No such file: ~/.gates/agent.key at ~/x"
         );
-        assert_eq!(redact_home(msg, None), msg);
+        assert_eq!(redact_homes(msg, &[], false), msg);
+        // Windows, with another tool's HOME set as well, in any case.
+        let homes = ["/c/Users/Ana".to_string(), r"C:\Users\Ana".to_string()];
+        assert_eq!(
+            redact_homes(r"é c:\users\ana\x and /c/Users/Ana/y", &homes, true),
+            r"é ~\x and ~/y"
+        );
     }
 
     #[test]

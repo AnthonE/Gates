@@ -805,7 +805,11 @@ rustls = { version = "0.23", optional = true, default-features = false, features
 # `warn!` arm is inside the `not(wasm32)` branch. So every shipped model is
 # absent in a browser until a web asset variant exists, and the manifest's
 # older "draws the white fallback" line is a NATIVE fact only.
-bevy = { version = "0.18", optional = true, features = ["basis-universal"] }
+#
+# `debug`: Bevy's own panics name the system instead of `<Enable the debug
+# feature to see the name>`, which is what a crash report has to go on. Not in
+# the browser, where every name is a download.
+bevy = { version = "0.18", optional = true, features = ["basis-universal", "debug"] }
 basis-universal = { version = "0.3", optional = true }
 # The native audio output seam (`render/audio_out.rs`): the engine renders
 # inside cpal's own device callback. Already in `Cargo.lock` at this exact

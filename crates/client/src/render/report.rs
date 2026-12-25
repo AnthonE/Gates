@@ -752,13 +752,22 @@ pub fn draw(mut reports: ResMut<Reports>, mut line: Query<&mut Text, With<Report
 /// Called from the binary rather than from a plugin: `set_hook` is
 /// process-global, and a test harness that installed it would be a test
 /// harness changing how every other test in the binary reports its failures.
+///
+/// Once a run: a second panic is the first one's echo, and each send may hold
+/// its thread for [`CRASH_TIMEOUT_S`].
 #[cfg(not(target_arch = "wasm32"))]
 pub fn install_panic_hook() {
     let dir = shot::dir();
     let url = report::intake_url(crate::ui::names::PLATFORM_ORIGIN);
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let r = Report::crash(location(info), &info.to_string(), shot::now_secs());
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static SENT: AtomicBool = AtomicBool::new(false);
+        if SENT.swap(true, Ordering::Relaxed) {
+            return previous(info);
+        }
+        let (location, text) = report::panicked(info);
+        let r = Report::crash(location, &text, shot::now_secs());
         if let Some(dir) = &dir {
             if let Ok((stem, _)) = report::write_pair(dir, &r) {
                 eprintln!(
@@ -782,7 +791,7 @@ pub fn install_panic_hook() {
 /// after it is gone. Once per page — a second panic is the first one's echo.
 #[cfg(target_arch = "wasm32")]
 pub fn web_crash(info: &std::panic::PanicHookInfo<'_>) {
-    web_beacon(location(info), &info.to_string());
+    web_beacon(report::location(info), &info.to_string());
 }
 
 /// A trap the panic hook never saw: an out-of-memory abort, a stack overflow
@@ -815,12 +824,6 @@ fn web_beacon(location: String, text: &str) {
             .navigator()
             .send_beacon_with_opt_str(&url, Some(&r.submission(None)));
     }
-}
-
-fn location(info: &std::panic::PanicHookInfo<'_>) -> String {
-    info.location()
-        .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
-        .unwrap_or_else(|| "unknown".into())
 }
 
 /// Wire the report key in. **Not on a capture run** — the caller enforces

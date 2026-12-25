@@ -268,6 +268,18 @@ jobs:
           else
             tar czf "$STAGE.tar.gz" "$STAGE"
           fi
+      # The names a Windows build cannot carry: its crash reports hold offsets,
+      # and this turns them back into functions. Its own asset, because a
+      # player has no use for it.
+      - name: the Windows symbols
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          if [ -f target/release/gates.pdb ]; then
+            7z a -tzip "$STAGE.pdb.zip" ./target/release/gates.pdb
+          else
+            echo "::warning::no gates.pdb: this build's crash reports cannot be named"
+          fi
       # A checksum beside every artifact, because the whole point of a download
       # page is that somebody who is not us fetched the bytes.
       - name: checksum
@@ -285,6 +297,7 @@ jobs:
           path: |
             ${{ env.STAGE }}.${{ matrix.archive }}
             ${{ env.STAGE }}.${{ matrix.archive }}.sha256
+            ${{ env.STAGE }}.pdb.zip
 
   release:
     needs: [check, build]

@@ -266,11 +266,8 @@ fn crash(info: &std::panic::PanicHookInfo<'_>) {
     if TAKEN.fetch_add(1, Ordering::Relaxed) >= PER_RUN {
         return;
     }
-    let location = info
-        .location()
-        .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
-        .unwrap_or_else(|| "unknown".into());
-    let mut r = Report::crash(location, &info.to_string(), client::shot::now_secs());
+    let (location, text) = report::panicked(info);
+    let mut r = Report::crash(location, &text, client::shot::now_secs());
     r.build = Build::agent();
     r.title = "an agent player's body panicked".into();
     r.wallet = desk.wallet.clone();
