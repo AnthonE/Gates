@@ -596,7 +596,7 @@ fn step_line(step: Step, seen: &Seen, book: &Book) -> Line {
             "TURN THE TWIG TO WOOD".into(),
             poor(seen.wood, book.upgrade_wood, "A wooden wall").unwrap_or_else(|| {
                 format!(
-                    "Twig breaks easily and rots away in an hour. Look at a wall and press [U]: \
+                    "Twig breaks easily and rots away within the hour. Look at a wall and press [U]: \
                      {} wood.",
                     thousands(book.upgrade_wood)
                 )

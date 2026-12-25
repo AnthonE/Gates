@@ -3620,7 +3620,10 @@ impl ClientCore {
                     // A broadcast is a placement HAPPENING; only it rings
                     // (see `placed`). The walk's tail batch carrying the
                     // same record fails the insert above and stays silent.
-                    self.push_placed(rec.cx, rec.cz, rec.level, rec.loc, false);
+                    // Named as every other event names it, so a reader can
+                    // find a piece the grid cannot name.
+                    let (cx, cz, level, loc) = rec.target();
+                    self.push_placed(cx, cz, level, loc, false);
                     flags |= APPLIED_PIECES;
                 }
             }

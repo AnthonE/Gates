@@ -247,10 +247,9 @@ fn base(core: &client_core::core::ClientCore, guide: &Guide) -> Base {
             })
         };
         for rec in core.pieces.entries() {
+            let (cx, cz, level, loc) = rec.target();
             if by_a_bag(core.pieces.store().anchor_of(rec))
-                && !guide
-                    .mine
-                    .contains(&(rec.cx, rec.cz, rec.level, rec.loc, false))
+                && !guide.mine.contains(&(cx, cz, level, loc, false))
             {
                 piece(&mut out, rec);
             }
