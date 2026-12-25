@@ -1011,9 +1011,9 @@ pub const MAX_WORLD_CONTS: usize = 256;
 
 /// Sealed vaults (`Occupant::Vault`) one island may author: one at every
 /// landmark (`landmark::anchors`, a const block holds each kit to exactly
-/// one), one outside the town's walls (`town::VAULT`) and the ziggurat's
-/// (`monument::CRATES`). That ceiling is 66; `landmark.rs` asserts it fits
-/// here, and that the vaults leave most of [`MAX_WORLD_CONTS`] to the rest.
+/// one), one outside the town's walls (`town::VAULT`), the ziggurat's
+/// (`monument::CRATES`) and the deep lab's (`lab::LABS`). That ceiling is
+/// 67; `landmark.rs` asserts it fits here, and that the vaults leave most of [`MAX_WORLD_CONTS`] to the rest.
 pub const MAX_VAULTS: usize = 72;
 
 /// Vendor offers on the island, all kiosks together (`vend.rs`). Refused

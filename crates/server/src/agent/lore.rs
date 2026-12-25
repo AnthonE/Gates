@@ -45,7 +45,8 @@ pub const READ_STAND_M: f32 = LORE_REACH_M - 1.5;
 pub const DIAL_STAND_M: f32 = 0.6;
 /// Where it swipes from, and pulls a lever from.
 pub const SWIPE_STAND_M: f32 = 1.0;
-/// In a room, it stands this near the lever's spot.
+/// In a room, it stands this near the lever's spot, or its passage's mouth
+/// where it has one.
 pub const ROOM_STAND_M: f32 = 1.5;
 /// Under this far, the last steps are walked straight.
 const STRAIGHT_M: f32 = 2.5;
@@ -651,7 +652,8 @@ const PATHS: [&[(f32, f32, f32)]; CARD_DOORS] = [
 ];
 
 /// From the reader to square in front of the doorway, then through it to
-/// the lever; out, the other way. The green door's is the route's.
+/// the room ([`MOUTHS`]); out, the other way, by the lever. The green door's
+/// is the route's.
 const INS: [&[(f32, f32, f32)]; CARD_DOORS] = [&[], &[(25.0, 5.0, 0.0)], &[(-8.0, 15.0, 14.5)]];
 
 /// The mouth of each card room's passage, inside: the way between the
@@ -890,8 +892,11 @@ impl SwipeJob {
                 }
             }
             Leg::In => {
+                // Past the passage to its mouth, where the room is in sight:
+                // from the lever only its walls are.
+                let end = MOUTHS[i].map_or(lever, |m| at_zig(&zig, m));
                 if room_of(&zig, x, y, z) == Some(d)
-                    && (lever[0] - x).hypot(lever[2] - z) <= ROOM_STAND_M
+                    && (end[0] - x).hypot(end[2] - z) <= ROOM_STAND_M
                 {
                     return Visit::Done;
                 }
@@ -909,8 +914,8 @@ impl SwipeJob {
                             some => some,
                         }
                     }
-                    None if up => straight_on(&mut self.progress, x, z, lever, ROOM_STAND_M, tick),
-                    None => approach(core, body, route, lever, ROOM_STAND_M, tick),
+                    None if up => straight_on(&mut self.progress, x, z, end, ROOM_STAND_M, tick),
+                    None => approach(core, body, route, end, ROOM_STAND_M, tick),
                 };
                 match step {
                     Some(Ok(intent)) => Visit::Go(intent),
