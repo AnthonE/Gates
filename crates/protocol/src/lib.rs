@@ -1457,6 +1457,9 @@ pub use voice::{
 ///
 /// v159 — the batch for the 31 December wipe. Every wire change in it rides
 /// this one number.
+///
+/// `SUB_WORK_DEF` carries one bit after `countdown`: the island ends
+/// `works::LAST_LEAD_TICKS` after this work's hour (`WorkDef::ends`).
 pub const PROTO_VER: u16 = 159;
 
 /// Low bits of a player id that name its connection slot (v155). The rest,

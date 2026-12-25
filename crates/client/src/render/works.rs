@@ -19,7 +19,7 @@
 use bevy::prelude::*;
 use client_core::arc::WorkView;
 use sim_core::landmark::LandmarkKind;
-use sim_core::spot::{Spot, SITE_LANDMARK0, SITE_TOWN};
+use sim_core::spot::{Spot, SITE_LANDMARK0, SITE_TOWN, SITE_ZIGGURAT};
 use sim_core::terrain::Haven;
 use sim_core::works::{WORK_COUNTDOWN, WORK_LIT, WORK_OPEN};
 
@@ -423,12 +423,16 @@ pub fn spawn(
         if have.iter().any(|m| m.0 as usize == k) {
             continue;
         }
-        let Some((x, _, z)) = sim_core::spot::world(&world.haven, &w.def.spot) else {
+        let Some((x, y, z)) = sim_core::spot::world(&world.haven, &w.def.spot) else {
             continue;
         };
         let look = look(&w.def);
         let turn = Quat::from_rotation_y(site_yaw(&world.haven, &w.def.spot) + look.turn);
         let ground = |at: Vec3| {
+            // The ziggurat's floors are its own, not the ground under it.
+            if w.def.spot.site == SITE_ZIGGURAT {
+                return y;
+            }
             let p = turn * at;
             sim_core::terrain::ground(world.seed, &world.haven, x + p.x, z + p.z)
         };

@@ -206,7 +206,8 @@ async fn main() {
             "⚠ dev_works_lit: every work opens and lights on the first sweep — the arc's \
              top and fel tier C at boot, a DEV shard, never a public one"
         );
-        for d in tables.works.defs.iter_mut() {
+        // The finale never lights itself: it would only go dark at boot.
+        for d in tables.works.defs.iter_mut().filter(|d| !d.is_finale()) {
             d.opens_at = 0;
             d.fallback_at = 0;
         }
@@ -219,6 +220,13 @@ async fn main() {
     }
     if let Some(t) = &cfg.dev_panic {
         println!("⚠ dev_panic: the {t} thread will panic — a DEV shard, never a public one");
+    }
+    if let Some((fed, s)) = cfg.dev_finale {
+        println!(
+            "⚠ dev_finale: the wipe's finale has its hour {s} s after boot, {} — a DEV \
+             shard, never a public one",
+            if fed { "fed" } else { "not fed" }
+        );
     }
     // What this shard IS, before what it loaded. Three numbers and they are
     // three different questions (`protocol::version`): the build is what to
@@ -309,8 +317,8 @@ async fn main() {
             wipe_state = server::wipe::read_state(path).ok().flatten();
         } else if wipe_state.is_none() {
             let st = server::wipe::State {
-                wipes: 0,
                 last: now,
+                ..Default::default()
             };
             if let Err(e) = server::wipe::write_state(path, &st) {
                 eprintln!("shard: wipe state {}: {e}", path.display());
@@ -334,31 +342,6 @@ async fn main() {
             }
         ),
         None => println!("wipe: no schedule (an admin's /wipe still works)"),
-    }
-    // Content writes the arc's hours for one length of wipe; this shard's
-    // may be another (`WorksContent::fit`). Without a schedule there is
-    // nothing to fit to and the written week runs. Without a world file the
-    // island, and so the arc's clock, begins at this boot.
-    if let Some(sched) = cfg.wipe {
-        let began = wipe_state
-            .filter(|_| cfg.world_file.is_some())
-            .map_or(now, |s| s.last);
-        let hours = sched.hours_from(began);
-        tables.works.fit(content.arc.wipe_hours, hours);
-        println!(
-            "arc: written for {} h, fitted to this wipe's {hours}",
-            content.arc.wipe_hours
-        );
-        let when =
-            |tick: u64| server::wipe::fmt_utc(began + tick / u64::from(sim_core::limits::TICK_HZ));
-        for (w, d) in content.works.iter().zip(tables.works.defs.iter()) {
-            println!(
-                "arc: {} opens {}, wakes on its own {}",
-                w.name,
-                when(d.opens_at),
-                when(d.fallback_at)
-            );
-        }
     }
 
     // The player store, opened and validated before a port is bound — the
@@ -449,6 +432,9 @@ async fn main() {
         .world_file
         .as_ref()
         .map(|_| sim_core::probe::probe_terrain(cfg.seed));
+    // The tick the island resumes at, 0 for a fresh one: the arc's clock.
+    let mut world_tick =
+        u64::from(cfg.dev_arc_hour.unwrap_or(0)) * sim_core::blight::TICKS_PER_HOUR;
     let mut world_boot = match cfg.world_file.as_deref() {
         None => {
             println!("world off: no world_file — the island is generated fresh every boot");
@@ -487,6 +473,7 @@ async fn main() {
                             cfg.world_save_interval_ticks
                         );
                     } else {
+                        world_tick = found.tick;
                         println!(
                             "world ok: resumed {path} at tick {} · {} bodies \
                              ({} claimable) · {} backup(s) rotated ({path}.1 \
@@ -527,6 +514,51 @@ async fn main() {
             }
         }
     };
+    // Content writes the arc's hours for one length of wipe; this shard's
+    // may be another (`WorksContent::fit`), and the finale has its hour on
+    // the wipe itself (`WorksContent::end_at`, which the sim thread runs
+    // again on its first tick's own clock). Both count from the tick the
+    // island is on now, never from when it began: its clock stands still
+    // while the shard is down. Without a schedule the written week runs.
+    if let Some(p) = wipe_clock.next() {
+        let hz = u64::from(sim_core::limits::TICK_HZ);
+        let now = unix_now();
+        let left = p.at.saturating_sub(now);
+        let mut st = wipe_state.unwrap_or_default();
+        let hours = server::wipe::arc_hours(world_tick / hz, left, st.arc_hours);
+        if let (Some(path), true) = (wipe_state_path.as_deref(), st.arc_hours != hours) {
+            st.arc_hours = hours;
+            if let Err(e) = server::wipe::write_state(path, &st) {
+                eprintln!("shard: wipe state {}: {e}", path.display());
+                std::process::exit(1);
+            }
+        }
+        tables.works.fit(content.arc.wipe_hours, hours);
+        tables.works.end_at(world_tick + left * hz);
+        println!(
+            "arc: written for {} h, fitted to this wipe's {hours}",
+            content.arc.wipe_hours
+        );
+        let when = |tick: u64| {
+            server::wipe::fmt_utc(match tick.checked_sub(world_tick) {
+                Some(ahead) => now + ahead / hz,
+                None => now.saturating_sub((world_tick - tick) / hz),
+            })
+        };
+        for (w, d) in content.works.iter().zip(tables.works.defs.iter()) {
+            println!(
+                "arc: {} opens {}, {} {}",
+                w.name,
+                when(d.opens_at),
+                if d.is_finale() {
+                    "has its hour"
+                } else {
+                    "wakes on its own"
+                },
+                when(d.fallback_at)
+            );
+        }
+    }
     // The `AUTH WARNING` that used to print here is **deleted, not moved**.
     // It existed because `validate_session` was a stub that accepted any
     // non-empty token and filed the save under the token's own bytes, so
@@ -1139,6 +1171,7 @@ fn end_world(cfg: &server::config::ShardConfig, now: u64, n: u32, blueprints: bo
         let st = server::wipe::State {
             wipes: n,
             last: now,
+            ..Default::default()
         };
         if let Err(e) = server::wipe::write_state(&path, &st) {
             eprintln!(

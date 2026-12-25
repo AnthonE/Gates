@@ -4861,6 +4861,7 @@ pub fn encode_event_work_def(
     w.write(d.opens_at as u32, 32)?;
     w.write(d.fallback_at as u32, 32)?;
     w.write(d.countdown as u32, 32)?;
+    w.write(d.ends as u32, 1)?;
     w.write(d.floor as u32, 6)?;
     w.write(d.ceiling as u32, 6)?;
     w.write(d.fuel as u32, 16)?;
@@ -7964,6 +7965,7 @@ pub fn decode_event(buf: &[u8]) -> Result<EventMsg, WireError> {
                 opens_at: r.read(32)? as u64,
                 fallback_at: r.read(32)? as u64,
                 countdown: r.read(32)? as u64,
+                ends: r.read(1)? == 1,
                 floor: r.read(6)? as u8,
                 ceiling: r.read(6)? as u8,
                 fuel: r.read(16)? as u16,

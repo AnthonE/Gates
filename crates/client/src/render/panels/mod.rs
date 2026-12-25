@@ -1067,6 +1067,13 @@ pub fn register(app: &mut App) {
                 .after(rebuild)
                 .run_if(in_state(super::Screen::InWorld)),
         )
+        // The hours a work's screens name, every frame and in place.
+        .add_systems(
+            Update,
+            arc::tick
+                .after(rebuild)
+                .run_if(in_state(super::Screen::InWorld)),
+        )
         // The casino's clock and turning reels, every frame and in place.
         .add_systems(
             Update,

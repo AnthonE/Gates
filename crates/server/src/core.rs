@@ -493,6 +493,9 @@ pub struct ShardCore {
     /// How much of the wipe's last sky is out: 1 the storm, 2 the night too
     /// ([`Self::close_sky`]).
     last_sky: u8,
+    /// `dev_finale` put the finale's hour where it is ([`Self::stage_finale`]),
+    /// so the wipe clock leaves it alone.
+    finale_staged: bool,
     /// The act at the last look, 0 before the first: an act turning over
     /// is told to everyone.
     standings_act: u8,
@@ -1169,6 +1172,7 @@ impl ShardCore {
             standings_tell: [0; MAX_PLAYERS],
             standings_say: Vec::new(),
             last_sky: 0,
+            finale_staged: false,
             standings_act: 0,
             standings_freeze_said: false,
             standings_owed: [0; MAX_PLAYERS],
@@ -1215,6 +1219,70 @@ impl ShardCore {
             }
         }
         self.close_sky(now);
+        self.keep_finale(now);
+    }
+
+    /// The world tick the schedule's own wipe falls on, by the wall clock. An
+    /// admin's `/wipe` has no finale, as it has no sky.
+    fn wipe_tick(&self, now: u64) -> Option<u64> {
+        let p = self.wipe.next().filter(|p| !p.by_admin)?;
+        let left = p.at.saturating_sub(now);
+        Some(self.world.tick + left * sim_core::limits::TICK_HZ as u64)
+    }
+
+    /// Give the finale its hour for this wipe, at boot, before the first
+    /// tick. Without a schedule it keeps the hour content wrote.
+    pub fn post_finale(&mut self, now: u64) {
+        if let Some(at) = self.wipe_tick(now) {
+            self.world.works_def.end_at(at);
+        }
+    }
+
+    /// Hold the finale to the wipe: a shard that stalls drops ticks, and a
+    /// week of them would put its hour past the shutdown. Moved only by a
+    /// drift of two sweeps, as a command, and every client told its new hour.
+    /// One that had its hour gets another only for a wipe over an hour off
+    /// (`/wipe` put the old one off, then `cancel`), so a clock that slips in
+    /// the last seconds never wakes it twice.
+    fn keep_finale(&mut self, now: u64) {
+        use sim_core::works::{finale_tick, WORKS_PERIOD_TICKS};
+        let (Some(at), false) = (self.wipe_tick(now), self.finale_staged) else {
+            return;
+        };
+        let Some((_, d)) = self.world.works_def.finale() else {
+            return;
+        };
+        let hour = finale_tick(at);
+        let moved = if self.world.tick < d.fallback_at {
+            hour.abs_diff(d.fallback_at) > WORKS_PERIOD_TICKS
+        } else {
+            hour > self.world.tick + 3_600 * sim_core::limits::TICK_HZ as u64
+        };
+        if moved && self.queue(Command::WipeAt { tick: at }) {
+            for c in self.clients.iter_mut() {
+                c.work_cursor = 0;
+            }
+        }
+    }
+
+    /// `dev_finale` (`config.rs`): the finale opens now, fed or not, and has
+    /// its hour `secs` from now, as if the wipe followed it.
+    pub fn stage_finale(&mut self, fed: bool, secs: u32) {
+        let tick = self.world.tick;
+        let wc = &mut self.world.works_def;
+        let Some((k, _)) = wc.finale() else {
+            return;
+        };
+        let hz = sim_core::limits::TICK_HZ as u64;
+        wc.end_at(tick + secs as u64 * hz + sim_core::works::LAST_LEAD_TICKS);
+        let d = &mut wc.defs[k];
+        d.set_window(d.fallback_at, d.fallback_at.saturating_sub(tick));
+        let mut w = sim_core::works::Work::default();
+        if fed {
+            w.got = d.inputs.map(|i| i.need);
+        }
+        self.world.works.w[k] = w;
+        self.finale_staged = true;
     }
 
     /// The last minutes of a scheduled wipe: the sky closes over the island,
@@ -1883,10 +1951,16 @@ impl ShardCore {
             match ev.code {
                 EV_GAVE => {
                     self.note_played(ev.a);
+                    // What the finale takes scores nothing: the last day
+                    // moves no board.
+                    if self.is_finale(ev.b & 0xffff) {
+                        continue;
+                    }
                     if let Some((k, l)) = self.standing_who(ev.a) {
                         self.standings.gave(&k, &l, (ev.b >> 16) as u16, ev.c);
                     }
                 }
+                EV_WORK if self.is_finale(ev.a) => self.note_crown(ev),
                 // The exchange opening, lighting or going to embers moves
                 // everyone's way out.
                 EV_WORK if Some(ev.a as usize) == self.exchange() => {
@@ -2621,6 +2695,93 @@ impl ShardCore {
         }
     }
 
+    /// Whether work `k` is the wipe's finale.
+    fn is_finale(&self, k: u32) -> bool {
+        let wc = &self.world.works_def;
+        wc.get(k as usize).is_some_and(|d| d.is_finale())
+    }
+
+    /// The finale: who fed the last of it, worth a deed and no points, and at
+    /// its hour what went. Said to everyone and scored on no board, so
+    /// nothing done on the last day moves a placing or a payout.
+    fn note_crown(&mut self, ev: sim_core::world::SimEvent) {
+        use sim_core::works::{WORK_EV_COUNTDOWN, WORK_EV_EMBERS, WORK_EV_LIT};
+        let k = ev.a as usize;
+        match ev.b {
+            WORK_EV_COUNTDOWN => {
+                if let Some((key, l)) = self.standing_who(ev.c) {
+                    let name = self.work_names.get(k).map_or("the finale", |n| n.as_str());
+                    let what = format!("fed {name}");
+                    self.standings.deed(&key, &l, 0, Some(&what));
+                }
+            }
+            WORK_EV_LIT => {
+                let lines = self.crown_lines(k);
+                self.standings_say.extend(lines);
+            }
+            WORK_EV_EMBERS => self
+                .standings_say
+                .push("NOTHING WENT. The crown was not fed".into()),
+            _ => {}
+        }
+    }
+
+    /// The crown went: whom it took, people before agents, and who fed it
+    /// most. On an island that goes on after it, nobody is taken.
+    fn crown_lines(&self, k: usize) -> Vec<String> {
+        use sim_core::movement::{POS_XZ_Q, POS_Y_Q};
+        /// Names said of each; the rest are a number.
+        const NAMED: usize = 16;
+        const FED: usize = 5;
+        let z = &self.world.haven.ziggurat;
+        let mut aboard: Vec<(bool, u32)> = self
+            .world
+            .players
+            .iter()
+            .filter(|p| p.active && !p.sleeping && !p.dead && !p.wounded)
+            .filter(|p| {
+                let (x, wz) = (p.body.qx as f32 * POS_XZ_Q, p.body.qz as f32 * POS_XZ_Q);
+                sim_core::monument::on_crown(z, x, p.body.qy as f32 * POS_Y_Q, wz)
+            })
+            .map(|p| {
+                let slot = self.client_slot_of(p.id);
+                (slot.is_some_and(|s| self.standings_agent[s]), p.id)
+            })
+            .collect();
+        aboard.sort_unstable();
+        let name = |id: u32| {
+            let (key, name) = self.standing_who(id)?;
+            Some(match (name.is_empty(), self.standings.label_of(&key)) {
+                (false, _) => name,
+                (true, Some(l)) if !l.is_empty() => l.to_string(),
+                _ => crate::standings::short_label(&key),
+            })
+        };
+        let names: Vec<String> = aboard
+            .iter()
+            .filter_map(|&(_, id)| name(id))
+            .take(NAMED)
+            .collect();
+        let ends = self.world.works_def.get(k).is_some_and(|d| d.ends);
+        let mut lines = match (aboard.len(), ends) {
+            (0, _) => vec!["IT WENT EMPTY".to_string()],
+            (n, true) => crate::wipe::roll("IT WENT. It took", &names, n - names.len()),
+            (n, false) => crate::wipe::roll("IT WENT. Up there:", &names, n - names.len()),
+        };
+        let mut fed: Vec<sim_core::works::Credit> = self.world.works.w[k].credits.to_vec();
+        fed.sort_by_key(|c| core::cmp::Reverse(c.points));
+        let fed: Vec<String> = fed
+            .iter()
+            .filter(|c| c.points > 0)
+            .filter_map(|c| name(c.id))
+            .take(FED)
+            .collect();
+        if !fed.is_empty() {
+            lines.extend(crate::wipe::roll("fed most by", &fed, 0));
+        }
+        lines
+    }
+
     /// The exchange's work index: the work whose floor opens extraction.
     fn exchange(&self) -> Option<usize> {
         let wc = &self.world.works_def;
@@ -2740,7 +2901,11 @@ impl ShardCore {
     ) {
         let tick = self.world.tick;
         let act = self.world.works.act(&self.world.works_def);
-        if self.standings_act != 0 && act > self.standings_act {
+        // A finale open under a shut Gate (`dev_finale`) is an act nobody
+        // reached.
+        let gate = self.world.works.gate_open(&self.world.works_def);
+        let told = act < sim_core::works::ACT_FINALE || gate;
+        if self.standings_act != 0 && act > self.standings_act && told {
             use sim_core::works::{ACT_FINALE, ACT_GATE};
             self.standings_say.push(
                 match act {
@@ -8858,6 +9023,11 @@ impl ShardCore {
                     got: w.got,
                     mine: w.points_of(id),
                     unlocks: self.world.works.unlocks,
+                    lights_at: if w.state == sim_core::works::WORK_COUNTDOWN {
+                        w.lit_at
+                    } else {
+                        0
+                    },
                 };
                 if self.clients[slot].last_works[k] == Some(seen) {
                     continue;
@@ -12494,6 +12664,236 @@ mod tests {
             core.wipe_poll(at - 1_800 - left);
         }
         assert!(skies(&core).is_empty());
+    }
+
+    /// How a wipe ends, on a posted schedule: the finale has its hour 75 to
+    /// 85 s before the wipe whenever it is fed, follows the wipe when the
+    /// shard's ticks fall behind, takes who is standing on it, and moves
+    /// nothing: not the wipe, not a board, not a point.
+    #[test]
+    fn the_finale_goes_on_the_wipes_hour_and_moves_nothing() {
+        use crate::wipe::{Clock, Schedule};
+        use sim_core::gather::{GatherContent, ItemStack};
+        use sim_core::limits::TICK_HZ;
+        use sim_core::movement::{POS_XZ_Q, POS_Y_Q};
+        use sim_core::works::{self, WorksContent, ARG_ALL, OP_DEPOSIT};
+        const HZ: u64 = TICK_HZ as u64;
+        let stats = ShardStats::default();
+        let wipe_at = 7 * 86_400u64;
+        let week = Some(Schedule::days(7, 0));
+        // The last minutes of a week; `fed` says when, if ever, the
+        // last of the quota goes in, `lost` how many seconds of ticks the
+        // shard drops on the way.
+        let run = |fed: Option<u64>, lost: u64, schedule: bool| {
+            let mut core = Box::new(ShardCore::new(SEED));
+            core.world.gather = GatherContent::probe_fixture();
+            let mut wc = WorksContent::probe_fixture();
+            let d = &mut wc.defs[0];
+            d.act = works::ACT_FINALE;
+            d.spot.site = sim_core::spot::SITE_ZIGGURAT;
+            d.spot.y_cm = 2_500;
+            (d.floor, d.ceiling, d.fuel_max, d.burn_per_hour) = (0, 0, 0, 0);
+            let hour = 3_600 * HZ;
+            (d.opens_at, d.fallback_at, d.countdown) = (144 * hour, 168 * hour, 24 * hour);
+            core.world.works_def = wc;
+            core.work_names = vec!["THE BROKEN CROWN".into()];
+            core.standings.rules = crate::standings::Rules {
+                given_pct: 200,
+                lit_points: 300,
+                worth: vec![100, 250],
+                ..crate::standings::Rules::default()
+            };
+            let from = 420;
+            // A sweep's phase late, so the authored hour falls inside the run.
+            core.world.tick = 168 * hour - from * HZ + works::WORKS_PERIOD_TICKS / 10;
+            let mut now = wipe_at - from;
+            core.wipe = Clock::new(week.filter(|_| schedule), 2, 1, now);
+            core.post_finale(now);
+            let posted = core.wipe.next();
+            // Four bodies: one on the crown awake, one asleep there, one on
+            // the stairs under it, one guest on it.
+            let z = core.world.haven.ziggurat;
+            for (slot, name) in ["HAZEL", "ROOK", "FLINT", ""].into_iter().enumerate() {
+                let id = 256 + slot as u32;
+                let key = PlayerKey::new(format!("0x{id:040x}").as_bytes()).unwrap();
+                let key = (slot < 3).then_some(key);
+                assert!(core.connect_as(slot, id, key, None).is_some());
+                core.tag_join(slot, id, key.as_ref());
+                core.tick_bare(&stats, |_, _, _| true);
+                if let Some(n) = protocol::Name::new(name).filter(|_| slot < 3) {
+                    core.set_face(slot, id, n, 0, protocol::Guild::NONE);
+                }
+                let w = ShardCore::world_slot_of(&core.world, id).expect("seated");
+                let p = &mut core.world.players[w];
+                let (lz, up) = [(2.0, 25.0), (2.0, 25.0), (-10.0, 22.5), (2.0, 25.0)][slot];
+                let (x, wz) = sim_core::kit::to_world(&z.placed(), slot as f32, lz);
+                p.body.qx = (x / POS_XZ_Q) as i32;
+                p.body.qz = (wz / POS_XZ_Q) as i32;
+                p.body.qy = ((z.floor_y + up) / POS_Y_Q) as i32 + 1;
+            }
+            let giver = ShardCore::world_slot_of(&core.world, 256).unwrap();
+            for (i, n) in [(0usize, 50u16), (1, 50)] {
+                core.world.players[giver].inv[i] = ItemStack {
+                    item: i as u16,
+                    count: n,
+                    ..ItemStack::EMPTY
+                };
+            }
+            let (mut said, mut went, mut rows) = (Vec::new(), None, 0);
+            while now < wipe_at {
+                now += 1;
+                core.wipe_poll(now);
+                assert_eq!(core.wipe.next(), posted, "nothing moves the wipe");
+                if fed.is_some_and(|left| wipe_at - now == left) {
+                    assert!(core.queue(Command::Arc {
+                        id: 256,
+                        op: OP_DEPOSIT,
+                        target: 0,
+                        arg: ARG_ALL,
+                    }));
+                }
+                if wipe_at - now == 90 {
+                    // Asleep where it stands, the sim's own way.
+                    assert!(core.queue(Command::Leave { id: 257 }));
+                }
+                // A stall drops ticks, the wall clock does not wait.
+                let ticks = if wipe_at - now > 200 && wipe_at - now <= 200 + lost {
+                    0
+                } else {
+                    HZ
+                };
+                for _ in 0..ticks {
+                    core.tick_bare(&stats, |lane, slot, bytes| {
+                        if lane == Lane::Event && slot == 0 {
+                            match decode_event(bytes) {
+                                Ok(EventMsg::Chat { text, .. }) => {
+                                    said.push(String::from_utf8(text.as_bytes().into()).unwrap())
+                                }
+                                Ok(EventMsg::WorkDef { def, .. }) => {
+                                    rows += 1;
+                                    assert_eq!(def.ends, schedule);
+                                }
+                                _ => {}
+                            }
+                        }
+                        true
+                    });
+                    let state = core.world.works.w[0].state;
+                    let over = fed.map_or(works::WORK_SEALED, |_| works::WORK_LIT);
+                    if went.is_none() && core.world.works.w[0].lit_at > 0 && state == over {
+                        went = Some(wipe_at - now);
+                    }
+                }
+            }
+            (core, said, went, rows)
+        };
+        let has = |said: &[String], what: &str| said.iter().any(|l| l.contains(what));
+        for (fed, lost) in [(Some(100), 0), (Some(400), 120)] {
+            let (mut core, said, went, rows) = run(fed, lost, true);
+            let left = went.expect("it went");
+            assert!((50..=86).contains(&left), "{left} s before the wipe");
+            assert_eq!(
+                rows,
+                usize::from(lost > 0),
+                "every client told its new hour"
+            );
+            assert!(has(&said, "IT WENT. It took HAZEL, and 1 more"), "{said:?}");
+            assert!(has(&said, "fed most by HAZEL"), "{said:?}");
+            assert!(!has(&said, "FLINT") && !has(&said, "ROOK"), "{said:?}");
+            // Eight things given and the last of a quota: no score.
+            let row = core.standings.row_of(&format!("0x{:040x}", 256)).unwrap();
+            assert_eq!((row.given, row.deeds), (0, 0));
+            assert_eq!(core.standings.deeds()[0].1, "fed THE BROKEN CROWN");
+            core.standings.rebuild();
+            for b in 0..4 {
+                assert!(core.standings.board(b).top.is_empty(), "board {b}");
+            }
+        }
+        let (_, said, went, _) = run(None, 0, true);
+        assert!((50..=86).contains(&went.expect("it went dark")));
+        assert!(
+            has(&said, "NOTHING WENT") && !has(&said, "IT WENT"),
+            "{said:?}"
+        );
+        // No wipe posted: the hour content wrote, and nobody is taken.
+        let (core, said, went, _) = run(Some(300), 0, false);
+        assert_eq!(went, Some(0), "its own hour");
+        assert!(has(&said, "IT WENT. Up there: HAZEL"), "{said:?}");
+        assert!(!core.world.works_def.defs[0].ends);
+    }
+
+    /// An admin puts the posted wipe off, the crown has its hour anyway, and
+    /// a cancel hands the wipe back to the schedule: it wakes for that one.
+    #[test]
+    fn a_finale_that_had_its_hour_wakes_for_the_next_posted_wipe() {
+        use crate::wipe::{Clock, Schedule};
+        use sim_core::works::{self, WorksContent};
+        const HZ: u64 = sim_core::limits::TICK_HZ as u64;
+        let stats = ShardStats::default();
+        let week = 7 * 86_400u64;
+        let mut core = Box::new(ShardCore::new(SEED));
+        let mut wc = WorksContent::probe_fixture();
+        let d = &mut wc.defs[0];
+        d.act = works::ACT_FINALE;
+        d.set_window(168 * 3_600 * HZ, 24 * 3_600 * HZ);
+        core.world.works_def = wc;
+        core.world.tick = (week - 120) * HZ;
+        core.wipe = Clock::new(Some(Schedule::days(7, 0)), 2, 1, week - 120);
+        core.post_finale(week - 120);
+        let first = core.world.works_def.defs[0].fallback_at;
+        let run = |core: &mut ShardCore, from: u64, to: u64| {
+            for now in from..to {
+                core.wipe_poll(now);
+                for _ in 0..HZ {
+                    core.tick_bare(&stats, |_, _, _| true);
+                }
+            }
+        };
+        core.wipe.admin(week - 120, 120, false);
+        run(&mut core, week - 120, week + 60);
+        assert_eq!(core.world.works_def.defs[0].fallback_at, first);
+        assert!(core.world.works.w[0].lit_at >= first, "it had its hour");
+
+        assert!(core.wipe.cancel(week + 60));
+        run(&mut core, week + 60, week + 80);
+        let d = core.world.works_def.defs[0];
+        let left = d.fallback_at - core.world.tick;
+        let lead = (week - 80) * HZ - left;
+        assert!((70 * HZ..=90 * HZ).contains(&lead), "{lead} ticks before");
+        assert_eq!(d.fallback_at - d.opens_at, 24 * 3_600 * HZ);
+        assert_eq!(core.world.works.w[0], works::Work::default(), "asleep");
+    }
+
+    /// `dev_finale`: the crown wakes at boot, fed or not, its hour where the
+    /// key put it, and the posted wipe does not pull it back.
+    #[test]
+    fn a_staged_finale_keeps_the_hour_it_was_given() {
+        use crate::wipe::{Clock, Schedule};
+        use sim_core::works::{self, WorksContent};
+        let stats = ShardStats::default();
+        for (fed, over) in [(true, works::WORK_LIT), (false, works::WORK_SEALED)] {
+            let mut core = Box::new(ShardCore::new(SEED));
+            let mut wc = WorksContent::probe_fixture();
+            wc.defs[0].act = works::ACT_FINALE;
+            core.world.works_def = wc;
+            core.wipe = Clock::new(Some(Schedule::days(7, 0)), 2, 1, 1_000);
+            core.stage_finale(fed, 60);
+            let waking = if fed {
+                works::WORK_COUNTDOWN
+            } else {
+                works::WORK_OPEN
+            };
+            for s in 0..=60 {
+                core.wipe_poll(1_000 + s);
+                for _ in 0..sim_core::limits::TICK_HZ {
+                    core.tick_bare(&stats, |_, _, _| true);
+                }
+                if s == 40 {
+                    assert_eq!(core.world.works.w[0].state, waking);
+                }
+            }
+            assert_eq!(core.world.works.w[0].state, over, "fed {fed}");
+        }
     }
 
     /// A standings minute is played only by a wallet that moved or acted in

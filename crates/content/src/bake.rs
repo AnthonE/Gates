@@ -2520,6 +2520,7 @@ impl Content {
                 opens_at: w.opens_hour as u64 * hour,
                 fallback_at: w.fallback_hour as u64 * hour,
                 countdown: w.countdown_hours as u64 * hour,
+                ends: false,
                 floor: code(&w.floor_unlock, &w.id)?,
                 ceiling: code(&w.ceiling_unlock, &w.id)?,
                 fuel,
@@ -2545,6 +2546,23 @@ impl Content {
                     item,
                     need: s.count,
                 };
+            }
+            if def.is_finale() {
+                if def.countdown != def.fallback_at - def.opens_at
+                    || def.fuel_max > 0
+                    || (def.floor, def.ceiling)
+                        != (sim_core::works::NO_UNLOCK, sim_core::works::NO_UNLOCK)
+                    || w.convoy_carriers > 0
+                {
+                    return Err(format!(
+                        "arc: {}: act 4 is the finale: countdown_hours is its whole window, \
+                         and it has no tank, unlock or convoy",
+                        w.id
+                    ));
+                }
+                if self.works[..k].iter().any(|o| o.act == w.act) {
+                    return Err(format!("arc: {}: one finale ends a wipe", w.id));
+                }
             }
             wc.defs[k] = def;
             if w.convoy_carriers > 0 || w.convoy_minutes > 0 {
@@ -3455,7 +3473,8 @@ impl When {
         let w = |k: u8| works.w.get(k as usize).copied().unwrap_or_default();
         match *self {
             When::Always => true,
-            When::Sealed(k) => w(k).state == WORK_SEALED,
+            // A finale that went dark is sealed too, and keeps when.
+            When::Sealed(k) => w(k).state == WORK_SEALED && w(k).lit_at == 0,
             When::Open(k) => w(k).state == WORK_OPEN,
             When::Lit(k) => w(k).state == WORK_LIT,
             When::Burning(k) => w(k).state == WORK_LIT && w(k).fuel > 0,

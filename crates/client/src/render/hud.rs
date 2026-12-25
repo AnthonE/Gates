@@ -3439,7 +3439,14 @@ pub fn feedback(
     for &(index, what, by) in feed.work_events() {
         let convoy = what as u32 == sim_core::works::WORK_EV_CONVOY;
         let who = (by != 0 && !convoy).then(|| crate::ui::names::shown(core, by));
-        if let Some(line) = crate::ui::arc::feed_line(&core.arc, index, what, by, who.as_deref()) {
+        if let Some(line) = crate::ui::arc::feed_line(
+            &core.arc,
+            index,
+            what,
+            by,
+            who.as_deref(),
+            crate::ui::arc::aboard(core),
+        ) {
             toast.say(line);
         }
     }

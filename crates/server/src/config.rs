@@ -134,6 +134,11 @@ pub struct ShardConfig {
     /// Dev-only: `dev_panic = "sim"` (or `"store"`) panics that thread once
     /// the shard is up, for `tests/crash_exit.rs`. Default `None`.
     pub dev_panic: Option<String>,
+    /// Dev-only: `dev_finale = "fed,120"` (or `"dark,120"`) opens the wipe's
+    /// finale at boot with its quota full (or empty) and its hour that many
+    /// seconds out, whatever the schedule says: the one way to look at how a
+    /// wipe ends without waiting a week. Default `None`.
+    pub dev_finale: Option<(bool, u32)>,
     /// Where `content/*.toml` lives (CLAUDE.md wall 7). Default `content`
     /// resolves against the CWD, which the repo commands make the repo
     /// root. The shard binary refuses to boot on invalid content.
@@ -483,6 +488,7 @@ impl ShardConfig {
             dev_works_lit: false,
             dev_arc_hour: None,
             dev_panic: None,
+            dev_finale: None,
             content_dir: "content".into(),
             save_file: None,
             world_file: None,
@@ -676,6 +682,22 @@ pub fn parse_min_client(s: &str) -> Result<u32, String> {
 /// wipe, far past anything the arc or the blight still changes.
 pub const DEV_ARC_HOUR_MAX: u32 = 24 * 90;
 
+/// The seconds `dev_finale` may put the finale's hour out: past the first
+/// sweeps, within its shipped day.
+const DEV_FINALE_S: std::ops::RangeInclusive<u32> = 20..=86_400;
+
+/// `dev_finale`'s value: `fed` or `dark`, then the seconds.
+fn parse_dev_finale(value: &str) -> Option<(bool, u32)> {
+    let (how, secs) = value.split_once(',')?;
+    let fed = match how.trim() {
+        "fed" => true,
+        "dark" => false,
+        _ => return None,
+    };
+    let secs = secs.trim().parse().ok()?;
+    DEV_FINALE_S.contains(&secs).then_some((fed, secs))
+}
+
 /// `dev_env`'s value: comma parts, each a `/weather` or a `/time` word, read
 /// by the admin lane's own parser so the two cannot spell a sky twice.
 fn parse_dev_env(value: &str) -> Option<(u8, u16)> {
@@ -730,6 +752,7 @@ pub fn parse_shard_toml(text: &str) -> Result<ShardConfig, String> {
     let mut dev_works_lit: Option<bool> = None;
     let mut dev_arc_hour: Option<u32> = None;
     let mut dev_panic: Option<String> = None;
+    let mut dev_finale: Option<(bool, u32)> = None;
     let mut cert_pem: Option<String> = None;
     let mut key_pem: Option<String> = None;
     let mut save_file: Option<String> = None;
@@ -980,6 +1003,17 @@ pub fn parse_shard_toml(text: &str) -> Result<ShardConfig, String> {
                     ))
                 }
             },
+            "dev_finale" => {
+                dev_finale = Some(parse_dev_finale(value).ok_or_else(|| {
+                    format!(
+                        "shard.toml line {}: dev_finale wants \"fed,<seconds>\" or \
+                         \"dark,<seconds>\", {} to {} of them",
+                        n + 1,
+                        DEV_FINALE_S.start(),
+                        DEV_FINALE_S.end()
+                    )
+                })?);
+            }
             "dev_arc_hour" => {
                 dev_arc_hour = Some(
                     value
@@ -1815,6 +1849,7 @@ pub fn parse_shard_toml(text: &str) -> Result<ShardConfig, String> {
         dev_works_lit: dev_works_lit.unwrap_or(false),
         dev_arc_hour,
         dev_panic,
+        dev_finale,
         content_dir: content_dir.unwrap_or_else(|| "content".into()),
         save_file,
         world_file,
@@ -2448,6 +2483,20 @@ mod auth_cfg_tests {
         ] {
             let err = parse_shard_toml(&format!("{base}{bad}")).unwrap_err();
             assert!(err.contains("dev_arc_hour"), "{err}");
+        }
+    }
+
+    #[test]
+    fn dev_finale_is_off_by_default_and_refuses_a_bad_one() {
+        let base = "bind = \"127.0.0.1:1\"\nseed = 7\n";
+        assert_eq!(parse_shard_toml(base).unwrap().dev_finale, None);
+        for (line, want) in [("fed,120", (true, 120)), ("dark, 600", (false, 600))] {
+            let c = parse_shard_toml(&format!("{base}dev_finale = \"{line}\"\n")).unwrap();
+            assert_eq!(c.dev_finale, Some(want));
+        }
+        for bad in ["fed", "120", "lit,120", "fed,-1", "dark,5", "fed,90000"] {
+            let err = parse_shard_toml(&format!("{base}dev_finale = \"{bad}\"\n")).unwrap_err();
+            assert!(err.contains("dev_finale"), "{err}");
         }
     }
 

@@ -399,9 +399,7 @@ pub fn setup(
     // The map: the named places for orientation, your bags as buttons, and
     // the skull over everything.
     let mut arc = map::ArcMarks::default();
-    for (_, w) in core.arc.known() {
-        arc.add_work(w.def.spot, w.name());
-    }
+    arc.add_works(&core.arc);
     let mut sites = map::Marks::default();
     map::resolve_sites(&mut sites, &world.haven, &arc);
     let mut beds = map::Marks::default();

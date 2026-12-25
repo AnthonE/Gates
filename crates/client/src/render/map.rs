@@ -598,9 +598,7 @@ pub fn setup(
     // The arc's places: every work, named, and every inscribed stone, as
     // far as their rows have arrived.
     let mut arc = map::ArcMarks::default();
-    for (_, w) in core.arc.known() {
-        arc.add_work(w.def.spot, w.name());
-    }
+    arc.add_works(&core.arc);
     for (_, s) in core.lore.known_inscriptions() {
         arc.add_stone(s.spot);
     }

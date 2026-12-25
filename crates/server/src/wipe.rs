@@ -32,7 +32,7 @@
 //! The default anchor is 1970-01-01 19:00 UTC, which was a Thursday — so
 //! `wipe_days = 7` is every Thursday at 19:00 UTC (Rust's forced-wipe slot),
 //! 14 every other Thursday, 28 every fourth. `wipe_anchor` moves it.
-//! The arc's hours are fitted to it at boot ([`Schedule::hours_from`]).
+//! The arc's hours are fitted to it at boot ([`arc_hours`]).
 //! `blueprint_wipe_every` makes every Nth wipe a blueprint wipe (default 2:
 //! blueprints survive one wipe, `DESIGN.md` §2).
 
@@ -92,14 +92,21 @@ impl Schedule {
             None => self.anchor,
         }
     }
+}
 
-    /// How long the wipe of a world begun at `began` runs, in whole hours,
-    /// never 0: what its arc is fitted to (`WorksContent::fit`). Rounded, so
-    /// the seconds a wipe takes to apply do not move it, and every boot of
-    /// one wipe reads the same number.
-    pub fn hours_from(&self, began: u64) -> u32 {
-        ((self.next_after(began) - began + 1_800) / 3_600).max(1) as u32
+/// How many hours of the arc's own clock this wipe holds, never 0: what its
+/// hours are fitted to (`WorksContent::fit`). `age_s` is the world's tick in
+/// seconds, which stands still while the shard is down; `left_s` is the wall
+/// clock's time to the wipe. `said` is what the last boot of this world used
+/// ([`State::arc_hours`], 0 for none) and holds while it is within a fiftieth
+/// (half an hour at least), so the minutes a restart loses move nothing.
+pub fn arc_hours(age_s: u64, left_s: u64, said: u32) -> u32 {
+    let total = age_s.saturating_add(left_s);
+    let was = u64::from(said) * 3_600;
+    if said > 0 && total.abs_diff(was) <= (was / 50).max(1_800) {
+        return said;
     }
+    (total.saturating_add(1_800) / 3_600).clamp(1, u32::MAX as u64) as u32
 }
 
 /// Days since 1970-01-01 of a civil date (Hinnant's algorithm).
@@ -214,6 +221,9 @@ pub fn blueprints_due(wipe_number: u32, every: u32) -> bool {
 pub struct State {
     pub wipes: u32,
     pub last: u64,
+    /// The hours its arc was fitted to ([`arc_hours`]), 0 before its first
+    /// boot under a schedule.
+    pub arc_hours: u32,
 }
 
 /// Where the state lives: beside the world file, else the player store.
@@ -240,6 +250,7 @@ pub fn read_state(path: &Path) -> Result<Option<State>, String> {
         match k.trim() {
             "wipes" => st.wipes = v.trim().parse().map_err(|_| bad())?,
             "last" => st.last = v.trim().parse().map_err(|_| bad())?,
+            "arc_hours" => st.arc_hours = v.trim().parse().map_err(|_| bad())?,
             _ => return Err(bad()),
         }
     }
@@ -251,8 +262,9 @@ pub fn write_state(path: &Path, st: &State) -> std::io::Result<()> {
     let text = format!(
         "# Gates wipe state, written by the shard at every wipe.\n\
          # last = the unix second the current world began.\n\
-         wipes = {}\nlast = {}\n",
-        st.wipes, st.last
+         # arc_hours = the wipe its arc is fitted to, 0 to fit it afresh.\n\
+         wipes = {}\nlast = {}\narc_hours = {}\n",
+        st.wipes, st.last, st.arc_hours
     );
     {
         let mut f = std::fs::File::create(&tmp)?;
@@ -632,6 +644,30 @@ impl Restart {
     }
 }
 
+/// `head` and then every name, as few lines as they fit: each short enough
+/// for [`chat`] behind the server's prefix. `more` is how many went unnamed.
+pub fn roll(head: &str, names: &[String], more: usize) -> Vec<String> {
+    const ROOM: usize = 110;
+    let mut parts: Vec<String> = names.to_vec();
+    match (names.is_empty(), more) {
+        (_, 0) => {}
+        (true, n) => parts.push(n.to_string()),
+        (false, n) => parts.push(format!("and {n} more")),
+    }
+    let mut out = vec![head.to_string()];
+    for (i, p) in parts.iter().enumerate() {
+        let sep = if i == 0 { " " } else { ", " };
+        let line = out.last_mut().expect("never empty");
+        if line.len() + sep.len() + p.len() <= ROOM {
+            line.push_str(sep);
+            line.push_str(p);
+        } else {
+            out.push(p.clone());
+        }
+    }
+    out
+}
+
 /// A clock line as chat. `None` only for a line the chat lane refuses,
 /// which none of the above can be.
 pub fn chat(line: &str) -> Option<ChatText> {
@@ -694,16 +730,63 @@ mod tests {
     }
 
     #[test]
-    fn a_wipes_length_is_whole_hours_from_the_world_it_began() {
-        let s = Schedule::days(7, DEFAULT_ANCHOR);
-        let t = parse_anchor("2026-12-31 19:00").unwrap();
-        assert_eq!(s.hours_from(t), 168);
-        assert_eq!(s.hours_from(t + 1), 168, "the wipe took a second to apply");
-        assert_eq!(s.hours_from(t + 68 * 3_600 + 40), 100, "a mid-week release");
-        assert_eq!(s.hours_from(t + 7 * DAY - 60), 1, "never 0");
-        let two = Schedule::days(14, DEFAULT_ANCHOR);
-        assert_eq!(two.hours_from(t), 336);
-        assert_eq!(two.hours_from(t + 7 * DAY), 168, "begun off its schedule");
+    fn the_arcs_hours_are_the_worlds_age_and_what_is_left() {
+        const H: u64 = 3_600;
+        let week = 7 * DAY;
+        assert_eq!(arc_hours(0, week - 5, 0), 168, "the wipe took seconds");
+        assert_eq!(arc_hours(0, 100 * H - 40, 0), 100, "a mid-week release");
+        assert_eq!(arc_hours(0, 60, 0), 1, "never 0");
+        // A schedule posted on an old island counts the age it has.
+        assert_eq!(arc_hours(300 * H, 100 * H, 0), 400);
+        // Every ordinary restart of one wipe reads the same number, however
+        // the minutes it loses fall against the hour.
+        for left0 in [week, week + 1_799, week - 1_800] {
+            let first = arc_hours(0, left0, 0);
+            let mut age = 0;
+            for boot in 1..=40u64 {
+                let left = left0 - boot * 4 * H;
+                age += 4 * H - 180;
+                assert_eq!(arc_hours(age, left, first), first, "boot {boot}");
+            }
+        }
+        // Days dark, or a fresh world file under the old state: fitted again.
+        assert_eq!(arc_hours(50 * H, 70 * H, 168), 120);
+        assert_eq!(arc_hours(0, 70 * H, 168), 70);
+    }
+
+    #[test]
+    fn a_roll_of_names_is_split_and_never_cut() {
+        assert_eq!(roll("IT WENT. It took", &[], 3), ["IT WENT. It took 3"]);
+        let names: Vec<String> = (0..16).map(|i| format!("LONGEST NAME {i:03}")).collect();
+        let lines = roll("IT WENT. It took", &names, 9);
+        assert!(lines.len() > 1);
+        let mut all = String::new();
+        for l in &lines {
+            let t = chat(l).expect("a legal line");
+            assert!(t.as_bytes().ends_with(l.as_bytes()), "{l} was cut");
+            all.push_str(l);
+        }
+        assert!(names.iter().all(|n| all.contains(n.as_str())), "{all}");
+        assert!(all.ends_with("and 9 more"), "{all}");
+    }
+
+    /// The state file keeps the hours, and one written before it had them
+    /// still loads.
+    #[test]
+    fn the_state_file_keeps_the_arcs_hours() {
+        let dir = std::env::temp_dir().join(format!("gates-wipe-state-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("w.wipe");
+        let st = State {
+            wipes: 3,
+            last: 77,
+            arc_hours: 168,
+        };
+        write_state(&path, &st).unwrap();
+        assert_eq!(read_state(&path), Ok(Some(st)));
+        std::fs::write(&path, "wipes = 3\nlast = 77\n").unwrap();
+        assert_eq!(read_state(&path), Ok(Some(State { arc_hours: 0, ..st })));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

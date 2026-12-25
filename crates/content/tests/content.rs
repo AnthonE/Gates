@@ -5293,6 +5293,82 @@ fn the_steel_doors_are_spoken_of_in_their_act() {
     );
 }
 
+/// THE TRADER on the finale, phase by phase, by the sim's own sweep: the last
+/// line covers both ends, since a crown that went dark is sealed again. And
+/// nothing it is called or said of it names what it is (`WORLD.md` §11.3).
+#[test]
+fn the_crown_is_spoken_of_until_its_hour_and_never_named() {
+    use sim_core::works::{sweep, Works, ACT_FINALE};
+    let c = build(&sources()).expect("shipped content loads");
+    let mut wc = c.bake_arc().expect("the arc bakes");
+    let text = c.bake_arc_text().expect("the words bake");
+    wc.end_at(168 * 108_000);
+    let (k, d) = wc.finale().map(|(k, d)| (k, *d)).expect("a finale");
+    assert_eq!((c.works[k].id.as_str(), d.act), ("work.crown", ACT_FINALE));
+    let s = c.speakers.iter().position(|s| s.id == "speaker.trader");
+    let s = s.expect("a trader");
+    let topics = &c.speakers[s].topic;
+    let t = topics.iter().position(|t| t.title == "THE CROWN").unwrap();
+    let said = |fed: bool, tick: u64| {
+        let mut w = Works::default();
+        let mut ev = sim_core::world::EventQueue::default();
+        let at = |t: u64| t - t % 300 + 7;
+        sweep(&wc, &mut w, at(tick.min(d.opens_at + 600)), 1, &mut ev);
+        if fed {
+            for (g, i) in w.w[k].got.iter_mut().zip(d.inputs) {
+                *g = i.need;
+            }
+        }
+        sweep(&wc, &mut w, at(tick), 1, &mut ev);
+        let line = text.line(s, t, &w).expect("a line holds");
+        let at = topics[t].lines.iter().position(|l| l.text == line);
+        at.unwrap()
+    };
+    let hour = d.fallback_at;
+    assert_eq!(said(false, 1_000), 0, "asleep");
+    assert_eq!(said(false, hour - 600), 1, "it takes what you bring");
+    assert_eq!(said(true, hour - 600), 2, "fed");
+    assert_eq!((said(true, hour), said(false, hour)), (3, 3), "over");
+    for line in topics[t].lines.iter().map(|l| l.text.as_str()) {
+        for text in [line, &c.works[k].name, &topics[t].title] {
+            let low = text.to_lowercase();
+            for word in [
+                "machine",
+                "beneath",
+                "below",
+                "underground",
+                "launch",
+                "rocket",
+                "space",
+                "ship",
+                "engine",
+                "core",
+            ] {
+                assert!(!low.contains(word), "`{word}` in `{text}`");
+            }
+        }
+    }
+}
+
+/// A finale that could be hurried, burned or fed by a convoy is refused, and
+/// so is a second one.
+#[test]
+fn a_finale_is_only_a_finale() {
+    for (from, to) in [
+        ("countdown_hours = 24", "countdown_hours = 6"),
+        (
+            "countdown_hours = 24\nfuel = \"item.lowgrade\"\nfuel_max = 0",
+            "countdown_hours = 24\nfuel = \"item.lowgrade\"\nfuel_max = 5",
+        ),
+        (
+            "countdown_hours = 24",
+            "countdown_hours = 24\nfloor_unlock = \"unlock.sky\"",
+        ),
+    ] {
+        refuses("arc.toml", from, to, "act 4 is the finale");
+    }
+}
+
 /// The arc's references refuse when they dangle: a recipe waiting on an
 /// unlock no work grants, and a work naming a site that does not exist.
 #[test]
@@ -5873,7 +5949,12 @@ fn strange_gear_comes_only_out_of_the_vaults() {
         ) {
             continue;
         }
-        let text = if file == "loot.toml" {
+        // The finale takes them: they go in and nothing comes out.
+        let text = if file == "arc.toml" {
+            let start = text.find("id = \"work.crown\"").expect("work.crown");
+            let end = start + text[start..].find("\n]\n").expect("its inputs end");
+            format!("{}{}", &text[..start], &text[end..])
+        } else if file == "loot.toml" {
             let start = text.find("id = \"loot.vault\"").expect("loot.vault");
             let end = text[start..]
                 .find("[[loot_table]]")

@@ -308,6 +308,18 @@ pub fn open_bits(until: &[u64; CARD_DOORS], tick: u64) -> u32 {
     bits
 }
 
+/// Whether a body at (`x`, `wz`) with its feet at `feet` stands on the
+/// crown: the top terrace, its broken blocks and the air over them. **One
+/// function for both sides**: who a finale on it takes (`works.rs`).
+pub fn on_crown(z: &Ziggurat, x: f32, feet: f32, wz: f32) -> bool {
+    if !near(z, x, wz, 12.0) {
+        return false;
+    }
+    let (lx, lz) = kit::to_local(&z.placed(), x, wz);
+    let up = feet - z.floor_y;
+    crate::fmath::fabs(lx) <= 8.0 && crate::fmath::fabs(lz) <= 8.0 && (24.0..=32.0).contains(&up)
+}
+
 /// Whether the ziggurat's boxes stop a volume.
 #[allow(clippy::too_many_arguments)]
 pub fn blocks(z: &Ziggurat, doors: u32, x: f32, wz: f32, feet: f32, r: f32, h: f32) -> bool {

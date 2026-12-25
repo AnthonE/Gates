@@ -1945,7 +1945,7 @@ impl Survivor {
         if let Some(at) = gate::gate(core) {
             seen.place(PlaceKind::Gate, named("THE GATE"), at);
         }
-        for (_, w) in core.arc.known() {
+        for (_, w) in gate::works(core) {
             if let Some((x, _, z)) = sim_core::spot::world(core.haven(), &w.def.spot) {
                 seen.place(PlaceKind::Work, named(w.name()), [x, z]);
             }
@@ -10497,7 +10497,7 @@ pub fn observe(
     let named = |item: u16| Name::new(core.catalog.name(usize::from(item))).unwrap_or(Name::EMPTY);
     s.gate_open = core.arc.gate_open();
     let now = core.server_tick_est();
-    for (_, w) in core.arc.known() {
+    for (_, w) in gate::works(core) {
         let n = usize::from(s.works_len);
         if n >= s.works.len() {
             break;
