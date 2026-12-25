@@ -4233,8 +4233,8 @@ pub fn encode_event_removed(
 /// The feed ack: `rows` are the hearth's live stock rows, aligned to the
 /// baked upkeep-material list, each `(item, units, bill)` — `bill` is what
 /// a day charges in that material for everything the hearth covers
-/// (`sim_core::upkeep::bill`, per day since wire v89). Empty is legal (a hearth with no
-/// priced materials cannot exist, but the width allows the message shape).
+/// (`sim_core::upkeep::bill`, per day since wire v89). Empty takes the reading
+/// back: that hearth is no longer the client's.
 pub fn encode_event_stock(
     cx: u16,
     cz: u16,

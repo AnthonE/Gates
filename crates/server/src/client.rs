@@ -519,7 +519,7 @@ pub struct ClientNetState {
     /// connection was sent — what its client's `stock_addr` holds. The crew
     /// vital's push keeps to it while it still covers the body, so a push
     /// never re-latches the client away from a panel open at it (NOW §0up
-    /// 3). `None` at a fresh join.
+    /// 3). `None` at a fresh join, and once the client is off its crew.
     pub stock_hearth: Option<(u16, u16, u8)>,
     /// Next skin-catalog row the drip sends (skins v0).
     pub skins_cursor: usize,

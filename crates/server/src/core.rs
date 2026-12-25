@@ -8584,6 +8584,32 @@ impl ShardCore {
                     }
                 }
             }
+            // The hearth this client holds a reading of is no longer its
+            // own: the crew was cleared by another hand, or it came down.
+            // An empty `Stock` takes the reading back, and the mark the map
+            // draws off it; the crew vital may then name another.
+            let c = &self.clients[slot];
+            let lost = c.stock_hearth.filter(|&at| {
+                !self
+                    .world
+                    .deploys
+                    .hearths()
+                    .iter()
+                    .any(|h| (h.cx, h.cz, h.level) == at && h.crew.contains(c.id))
+            });
+            if let Some((cx, cz, level)) = lost {
+                match encode_event_stock(cx, cz, level, &[], &mut self.ev_buf) {
+                    Ok(len) => {
+                        if send(Lane::Event, slot, &self.ev_buf[..len]) {
+                            self.clients[slot].stock_hearth = None;
+                            ShardStats::bump(&stats.ev_sent);
+                        } else {
+                            return;
+                        }
+                    }
+                    Err(_) => ShardStats::bump(&stats.encode_range_errors),
+                }
+            }
         }
 
         // THE GATE's respawn point (wire v92), for the death screen: 0 while
@@ -8736,8 +8762,8 @@ impl ShardCore {
         // full ring skips one push; the next is ten seconds off. A seat runs
         // it against its target's body and id, as it runs every drip.
         //
-        // A client that has heard of no hearth since it joined is told one
-        // of its own from anywhere, once: the map marks it.
+        // A client that holds no hearth's reading is told one of its own
+        // from anywhere, once: the map marks it.
         if crew_vital_due(self.world.tick, slot) {
             let here = self.live_wslot(slot).and_then(|w| {
                 let b = self.world.players[w].body;
@@ -9610,8 +9636,8 @@ impl ShardCore {
         // the cursor only needs clamping; aimed from the same anchor, so a
         // joiner pays for the deployables it landed beside. The one
         // difference is the owner's exemption (`interest::
-        // owned_in_interest`): a client's own beds and hearths are always
-        // owed, because its map draws them wherever it stands.
+        // owned_in_interest`): a client's own deployables are always owed,
+        // because its map draws its beds wherever it stands.
         let c = &self.clients[slot];
         let deploys = self.world.deploys.entries();
         let anchor = c.piece_anchor_cm;

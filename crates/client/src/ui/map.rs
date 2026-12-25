@@ -21,9 +21,7 @@
 
 use protocol::event::WireBag;
 use sim_core::build::BUILD_CELL_M;
-use sim_core::deploy::{
-    BagAnchor, DeployContent, DeployRec, ARCH_BAG, ARCH_HEARTH, ARCH_VENDING, BAG_CAP,
-};
+use sim_core::deploy::{BagAnchor, DeployContent, DeployRec, ARCH_BAG, ARCH_VENDING, BAG_CAP};
 use sim_core::movement::POS_XZ_Q;
 use sim_core::terrain::{self, Haven, ISLAND_SIZE, MINOR_SITES, SEA_LEVEL};
 
@@ -1703,11 +1701,13 @@ pub fn resolve_sites(out: &mut Marks, haven: &Haven, arc: &ArcMarks) {
 /// Whose a thing is comes from own-facts, because neither mirror says:
 /// `own_bag` is `ClientCore::own_bag` (the death-position join), `own_beds`
 /// `ClientCore::own_bags()` (`SUB_BAGS`), and `own_hearth` the hearth whose
-/// stock the shard told you, which it tells only its crew. The mirror stays
-/// the truth: an address with no record of the right kind draws nothing (the
-/// thing was destroyed since), and a bed's readiness stays the death
-/// screen's fact — [`MarkKind::BedSpent`] is only [`resolve_wake_marks`]'s to
-/// make.
+/// stock the shard told you, which it tells only its crew and takes back when
+/// you are off it or it falls. The hearth is drawn off that address alone: a
+/// crew mate far from home holds no record of a hearth they did not place.
+/// For a bed and a bag the mirror stays the truth: an address with no record
+/// draws nothing (the thing was destroyed since), and a bed's readiness stays
+/// the death screen's fact — [`MarkKind::BedSpent`] is only
+/// [`resolve_wake_marks`]'s to make.
 ///
 /// Every vending machine in the mirror is a shop: the shard sends one with
 /// something for sale from anywhere, and one with nothing only from near.
@@ -1765,9 +1765,12 @@ pub fn resolve_marks(
             rec.cz as f32 * BUILD_CELL_M + half,
         );
     }
-    if let Some(rec) = known(ARCH_HEARTH).find(|r| own_hearth == Some((r.cx, r.cz, r.level))) {
-        let (x, z) = rec.xz();
-        out.push(MarkKind::Hearth, x, z);
+    if let Some((cx, cz, _)) = own_hearth {
+        out.push(
+            MarkKind::Hearth,
+            cx as f32 * BUILD_CELL_M + half,
+            cz as f32 * BUILD_CELL_M + half,
+        );
     }
     for spot in arc.stones.iter().take(arc.n_stones) {
         if let Some((x, _, z)) = sim_core::spot::world(haven, spot) {
@@ -2318,7 +2321,7 @@ mod tests {
 
     // ---- the markers ----------------------------------------------------
 
-    use sim_core::deploy::{DeployDef, ARCH_BOX, ARCH_DOOR, ARCH_FIRE};
+    use sim_core::deploy::{DeployDef, ARCH_BOX, ARCH_DOOR, ARCH_FIRE, ARCH_HEARTH};
     use sim_core::terrain::MINOR_SITES;
 
     /// `1 + MINOR_SITES` site marks lead every resolve — the pad plus
@@ -2518,6 +2521,26 @@ mod tests {
             .map(|m| (m.kind, (m.px, m.py)))
             .collect();
         assert_eq!(got, want);
+
+        // A crew mate far from home holds no record of the hearth, only the
+        // address it was told.
+        resolve_marks(
+            &mut out,
+            &haven,
+            &[],
+            &defs,
+            have,
+            &[],
+            0,
+            &[],
+            Some((300, 400, 0)),
+            &ArcMarks::default(),
+        );
+        let got: Vec<_> = out.a[authored(&haven)..out.count]
+            .iter()
+            .map(|m| (m.kind, (m.px, m.py)))
+            .collect();
+        assert_eq!(got, [(MarkKind::Hearth, at(300, 400))]);
 
         // Nothing told: a stranger's map of the same ground holds the shop.
         resolve_marks(

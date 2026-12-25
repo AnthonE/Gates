@@ -2530,7 +2530,7 @@ pub struct ClientCore {
     pub charge_deploy: bool,
     /// The last stock ack: hearth address, rows `(item, units, bill)` —
     /// `bill` being what one upkeep period charges in that material — and
-    /// the live row count.
+    /// the live row count. No rows: that hearth is not yours any more.
     pub stock_addr: (u16, u16, u8),
     pub stock: [(u16, u32, u32); HEARTH_STOCK_ROWS],
     pub stock_count: u8,
@@ -4599,10 +4599,6 @@ impl ClientCore {
                 self.auths[(self.auth_head + self.auth_len) % REFUSAL_RING] =
                     (cx, cz, level, loc, grant);
                 self.auth_len += 1;
-                // Off that hearth's crew: its stock is not yours to know.
-                if grant == sim_core::lock::GRANT_NONE && self.stock_addr == (cx, cz, level) {
-                    self.stock_count = 0;
-                }
             }
             EventMsg::Chat {
                 from,

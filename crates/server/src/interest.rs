@@ -42,7 +42,7 @@
 //! predicate, so the guarantee above holds for all three stores. The one
 //! difference is the **owner's exemption** ([`owned_in_interest`]): a
 //! client is always owed the deployables and bags that are its own,
-//! wherever it stands, because the map draws them — its beds and hearths,
+//! wherever it stands, because the map draws them — its beds,
 //! and its death bag after a respawn on the far side of the island.
 //!
 //! **What this is not.** It is not §7's chunk subscription: there is still
