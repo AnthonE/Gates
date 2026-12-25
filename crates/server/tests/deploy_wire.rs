@@ -694,6 +694,21 @@ fn the_crew_in_their_claim_hear_the_stock_unasked() {
         pump(&mut core, &stats, &mut clients);
     }
     assert_eq!(clients[0].1.claim, (true, false), "the crew's own ground");
+
+    // Back after a disconnect, far from home: told its own hearth once, for
+    // the map, and not again out there.
+    core.disconnect(0);
+    pump(&mut core, &stats, &mut clients);
+    assert!(core.connect(0, id_of(0)));
+    clients[0].1 = ClientCore::new(SEED, id_of(0), 0);
+    pump(&mut core, &stats, &mut clients);
+    let w0 = world_slot(&core, id_of(0));
+    core.world.players[w0].body = sim_core::movement::Body::at(SEED, hv(SEED), far_x, SPAWN.1);
+    seen.clear();
+    for _ in 0..2 * CREW_VITAL_TICKS {
+        pump_seen(&mut core, &stats, &mut clients, &mut seen);
+    }
+    assert_eq!(stocks(&seen, 0), [(CX, CZ, 0)], "its own hearth, once");
 }
 
 /// The door lane end to end (lock v1): a door places **bare** and closed

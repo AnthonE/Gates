@@ -421,6 +421,10 @@ pub struct ShardCore {
     /// leaves, the seat stops receiving anything, and the accept loop closes
     /// it with `REFUSE_WATCH_ENDED` on its next sweep.
     watching: [Option<Seat>; MAX_SPECTATORS],
+    /// Box keys of the shops a deploy walk has sent to a client far from
+    /// them: what a removal has to reach everyone for. At most the vending
+    /// machines standing, since a removal takes its key.
+    shops_told: Vec<u32>,
     /// The trust ledger's sink (`trustlog.rs`), drained once per tick.
     /// `Tap::off()` unless the shard installed a log.
     pub trust: crate::trustlog::Tap,
@@ -1132,6 +1136,7 @@ impl ShardCore {
             evicted: EvictMemo::new(),
             evict_ids: EvictIds::default(),
             watching: [None; MAX_SPECTATORS],
+            shops_told: Vec::with_capacity(sim_core::limits::MAX_SHOPS),
             trust: crate::trustlog::Tap::off(),
             play: crate::playlog::Tap::off(),
             wipe: crate::wipe::Clock::off(),
@@ -7538,6 +7543,14 @@ impl ShardCore {
                             .find(cx, cz, level, loc)
                             .map(|r| (r.cx, r.cz)),
                     };
+                    // A shop told to clients far from it (`shops_told`) goes
+                    // from every map at once.
+                    let key = sim_core::deploy::box_key(cx, cz, level, loc);
+                    let shop = (!piece)
+                        .then(|| self.shops_told.iter().position(|&k| k == key))
+                        .flatten()
+                        .map(|i| self.shops_told.swap_remove(i))
+                        .is_some();
                     match encode_event_removed(piece, cx, cz, level, loc, &mut self.ev_buf) {
                         Ok(len) => {
                             for slot in 0..MAX_PLAYERS {
@@ -7550,6 +7563,7 @@ impl ShardCore {
                                 // `drop_deploy` names the owner in `c`.
                                 let own = !piece && ev.c == self.clients[slot].id;
                                 if !own
+                                    && !shop
                                     && tile
                                         .is_some_and(|(x, z)| !self.clients[slot].holds_tile(x, z))
                                 {
@@ -8327,6 +8341,18 @@ impl ShardCore {
         true
     }
 
+    /// The box key of a vending machine with something for sale, `None` for
+    /// anything else.
+    fn for_sale(&self, rec: &DeployRec) -> Option<u32> {
+        let arch = self.world.deploy.defs.get(rec.row as usize)?.arch;
+        if arch != sim_core::deploy::ARCH_VENDING {
+            return None;
+        }
+        let key = sim_core::deploy::box_key(rec.cx, rec.cz, rec.level, rec.loc);
+        let offers = self.world.deploys.shops().offers(key);
+        offers.iter().any(|o| o.live()).then_some(key)
+    }
+
     /// A piece or deployable at build cell `(cx, cz)` went to connection
     /// `slot` (`ClientNetState::held_tiles`). A seat's walk marks its
     /// target's map too: removals are routed on the players' maps and reach
@@ -8709,8 +8735,11 @@ impl ShardCore {
         // Phased by slot, so a full shard pays at most one bill a tick. A
         // full ring skips one push; the next is ten seconds off. A seat runs
         // it against its target's body and id, as it runs every drip.
+        //
+        // A client that has heard of no hearth since it joined is told one
+        // of its own from anywhere, once: the map marks it.
         if crew_vital_due(self.world.tick, slot) {
-            let hi = self.live_wslot(slot).and_then(|w| {
+            let here = self.live_wslot(slot).and_then(|w| {
                 let b = self.world.players[w].body;
                 let (x, z) = (
                     b.qx as f32 * sim_core::movement::POS_XZ_Q,
@@ -8722,6 +8751,11 @@ impl ShardCore {
                 self.world
                     .deploys
                     .crew_hearth_at(x, z, c.id, c.stock_hearth)
+            });
+            let c = &self.clients[slot];
+            let hi = here.or_else(|| {
+                let mut all = self.world.deploys.hearths().iter();
+                all.position(|h| c.stock_hearth.is_none() && h.crew.contains(c.id))
             });
             let stock = hi.and_then(|hi| self.encode_stock(hi, stats).map(|len| (hi, len)));
             if let Some((hi, len)) = stock {
@@ -9605,7 +9639,14 @@ impl ShardCore {
             for src in deploys[owed - window..owed].iter().rev() {
                 scanned += 1;
                 if !interest::deploy_in_interest(anchor, viewer, src, &self.world.pieces) {
-                    continue;
+                    // A shop is on everybody's map (`ui::map`), from
+                    // anywhere: at most `MAX_SHOPS` extra records.
+                    let Some(key) = self.for_sale(src) else {
+                        continue;
+                    };
+                    if !self.shops_told.contains(&key) {
+                        self.shops_told.push(key);
+                    }
                 }
                 let dst = &mut wire[n];
                 *dst = *src;
@@ -9644,8 +9685,8 @@ impl ShardCore {
             // a record the anchor sent. The owner's exemption walks its own
             // from anywhere, and marking those tiles would hand it every
             // removal around them: a cheap bed beside a base would be a raid
-            // radar on it. Its own removals reach it by id instead
-            // (`route_events`).
+            // radar on it. Its own removals reach it by id instead, and a
+            // far shop's by `shops_told` (`route_events`).
             for d in &wire[..n] {
                 let (x, z) = interest::deploy_cell(d, &self.world.pieces);
                 if interest::point_in_interest(anchor, interest::cell_cm(x, z)) {

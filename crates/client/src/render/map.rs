@@ -588,8 +588,8 @@ pub fn setup(
     };
     let bearing = bearing_text(look.yaw);
 
-    // The markers: the authored destinations off the memoized `Haven`, the
-    // beds and hearths off the deploy mirror, the standing death bags.
+    // The markers: the authored destinations off the memoized `Haven`, your
+    // own hearth, beds and death bag, and the island's shops.
     // Resolved on OPEN, like the paint — the marked things move on the
     // timescale of raids, not frames, so a deploy placed while the screen is
     // open waits for the next M. The player marker is the one thing `track`
@@ -614,6 +614,8 @@ pub fn setup(
         core.bags.entries(),
         core.own_bag,
         core.own_bags(),
+        // Told only to its crew.
+        (core.stock_count > 0).then_some(core.stock_addr),
         &arc,
     );
 

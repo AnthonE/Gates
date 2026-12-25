@@ -21,7 +21,9 @@
 
 use protocol::event::WireBag;
 use sim_core::build::BUILD_CELL_M;
-use sim_core::deploy::{BagAnchor, DeployContent, DeployRec, ARCH_BAG, ARCH_HEARTH, BAG_CAP};
+use sim_core::deploy::{
+    BagAnchor, DeployContent, DeployRec, ARCH_BAG, ARCH_HEARTH, ARCH_VENDING, BAG_CAP,
+};
 use sim_core::movement::POS_XZ_Q;
 use sim_core::terrain::{self, Haven, ISLAND_SIZE, MINOR_SITES, SEA_LEVEL};
 
@@ -1265,20 +1267,21 @@ pub fn paint_blight(cache: &BlightCache, now: &sim_core::blight::Now, out: &mut 
 // change. `NOW.md` §0a's "systems lane, one export please" is this, answered.
 //
 // Everything else here comes off data the client already holds: the deploy
-// mirror and the standing death bags, both streamed island-wide for the 3D
-// scene and `interact::resolve`. Nothing new crosses the wire.
+// mirror and the standing death bags, which hold what it has come within
+// `interest::PIECE_INTEREST_CM` of, its own from anywhere, and every machine
+// with something for sale.
 //
-// What it deliberately does NOT mark: boxes, doors, fires, furnaces,
-// workbenches, locks. A base is a dozen boxes and a door per room, and
-// marking them buries the two anchors a player is actually looking for
-// (`DECISIONS.md`, map marker cap v0 — retired with the browser, defaults
-// carried forward here). The death marker stays unbuilt: an operator call
+// What it deliberately does NOT mark: a stranger's hearth, bed or bag. The
+// browser's map did, at the exact cell, so a raider who had walked past a base
+// once could read where its hearth stood without breaking in. Nor boxes, doors,
+// fires, furnaces, workbenches, locks: a base is a dozen boxes and a door per
+// room, and marking them buries the anchors a player is looking for. The death marker stays unbuilt: an operator call
 // (`ALPHA.md` §1 has the death screen's position rule), not a lane's.
 
 /// The most markers the map will draw. A wall (`CLAUDE.md` §4: bounded
 /// everything, with a stated overflow policy), not a budget a player meets —
-/// the marked archetypes are the two a base has one of, so a real map draws
-/// a handful. Overflow policy: drop-newest, and the refused count is kept on
+/// a real map draws the named places, your own few things and the island's
+/// shops. Overflow policy: drop-newest, and the refused count is kept on
 /// [`Marks`] rather than discarded — a cap that truncates silently reads as
 /// "everything is drawn" when it is not. `DECISIONS.md` §open, map markers v1.
 pub const MAP_MARKS_MAX: usize = 128;
@@ -1293,13 +1296,14 @@ const _: () = assert!(
     "BAG_CAP outgrew the map's marker cap — a player's own bag would be dropped"
 );
 /// …and the whole OWN tier of [`resolve_marks`] — authored destinations,
-/// the own death bag, and every own bed (at most `BAG_CAP`) — fits ahead
+/// the own death bag, the own hearth, and every own bed (at most `BAG_CAP`) —
+/// fits ahead
 /// of the cap. This is what makes "the cap can never eat what is yours" a
 /// property rather than a probability, and it is compile-time for the
-/// assert above's reason: two of the three terms are other crates'
+/// assert above's reason: all but one of the terms are other crates'
 /// constants.
 const _: () = assert!(
-    3 + MINOR_SITES + sim_core::landmark::LANDMARKS + sim_core::limits::MAX_WORKS + 1 + BAG_CAP
+    3 + MINOR_SITES + sim_core::landmark::LANDMARKS + sim_core::limits::MAX_WORKS + 2 + BAG_CAP
         <= MAP_MARKS_MAX,
     "the own tier outgrew the marker cap — a player's own bed would be dropped"
 );
@@ -1336,15 +1340,17 @@ pub enum MarkKind {
     /// it — readiness is an own-fact and the island-wide deploy mirror
     /// does not carry it (`protocol`'s `SUB_BAGS`).
     BedSpent,
-    /// A hearth: the base's anchor, and what its upkeep is paid into.
+    /// Your hearth: the base's anchor, and what its upkeep is paid into.
     Hearth,
-    /// A standing death backpack: where your stuff is.
+    /// Your standing death backpack: where your stuff is.
     Backpack,
     /// A work's terminal (`ARC.md` F1): where the island is fed. Named by
     /// the work ([`Mark::label`]).
     Work,
     /// An inscribed stone (`ARC.md` F6): where glyphs are learned.
     Stone,
+    /// A player's or an agent's vending machine: somewhere to trade.
+    Shop,
 }
 
 impl MarkKind {
@@ -1379,6 +1385,8 @@ impl MarkKind {
             MarkKind::Work => [250.0, 176.0, 64.0],
             // Jade: the ancients' writing.
             MarkKind::Stone => [110.0, 220.0, 200.0],
+            // Money green.
+            MarkKind::Shop => [120.0, 200.0, 96.0],
         }
     }
 
@@ -1423,13 +1431,14 @@ impl MarkKind {
             MarkKind::Backpack => Some("backpack"),
             MarkKind::Work => Some("ui_star"),
             MarkKind::Stone => Some("map_site"),
+            MarkKind::Shop => Some("map_shop"),
         }
     }
 
     /// The word printed under a mark, or `None` for a mark that gets none.
     ///
-    /// **Only the authored tier is named, and that is the rule rather than a
-    /// budget.** The reference game labels its monuments and nothing else
+    /// **Only the authored tier and the shops are named, and that is the rule
+    /// rather than a budget.** The reference game labels its monuments and nothing else
     /// (Devblog 149, *"Monuments are labeled on the map"*), and the reason is
     /// the one that applies here: a name is worth its clutter when it is the
     /// same name on every player's map — something you can say out loud to
@@ -1446,6 +1455,8 @@ impl MarkKind {
             MarkKind::Monument => Some("BLACK ZIGGURAT"),
             MarkKind::Waystation => Some("WAYSTATION"),
             MarkKind::Depot => Some("DEPOT"),
+            // Not authored, but the same shop on every player's map.
+            MarkKind::Shop => Some("SHOP"),
             // A landmark's name is its own, on the mark (`Mark::name`), and
             // a work's is the work's (`Mark::label`). A stone is unnamed:
             // there are many, and what one says is the reason to walk there.
@@ -1505,21 +1516,19 @@ pub fn clear_labels(
     let mut keep = [false; MAP_MARKS_MAX];
     let mut placed: [(f32, f32, f32, f32); MAP_MARKS_MAX] = [(0.0, 0.0, 0.0, 0.0); MAP_MARKS_MAX];
     let mut n = 0;
-    // Two passes: every named place first, then the scenery landmarks — a
+    // Three passes: every named place first, then the scenery landmarks — a
     // work's name or THE GATE beats an Old Keep that happens to sit beside
-    // it, whatever their rank under the cap.
-    let order = marks
-        .iter()
-        .enumerate()
-        .take(MAP_MARKS_MAX)
-        .filter(|(_, m)| m.kind != MarkKind::Landmark)
-        .chain(
-            marks
-                .iter()
-                .enumerate()
-                .take(MAP_MARKS_MAX)
-                .filter(|(_, m)| m.kind == MarkKind::Landmark),
-        );
+    // it, whatever their rank under the cap — and the shops, whose picture
+    // says it already, last.
+    let pass = |k: MarkKind| match k {
+        MarkKind::Landmark => 1,
+        MarkKind::Shop => 2,
+        _ => 0,
+    };
+    let order = (0..3).flat_map(|p| {
+        let marks = marks.iter().enumerate().take(MAP_MARKS_MAX);
+        marks.filter(move |(_, m)| pass(m.kind) == p)
+    });
     for (i, m) in order {
         let Some(text) = m.label_text() else {
             continue;
@@ -1686,40 +1695,27 @@ pub fn resolve_sites(out: &mut Marks, haven: &Haven, arc: &ArcMarks) {
 ///
 /// Push ORDER is the drop policy: authored destinations first, so the cap
 /// (drop-newest) can never cost the haven; then what is YOURS — the own
-/// death bag, then your own beds; then the standing bags; then the anchors
-/// off the deploy mirror. Both maps draw in reverse resolve order, so cap
-/// rank and draw-on-top rank stay one rule.
+/// death bag, your own beds, your hearth — inside the compile-time budget
+/// above, so no flood behind them can cost one; then the stones; then the
+/// shops. Both maps draw in reverse resolve order, so cap rank and
+/// draw-on-top rank stay one rule.
 ///
-/// Bags outrank the anchor tier deliberately (`NOW.md` §0die): the deploy
-/// mirror is island-wide, so on a busy shard beds and hearths alone can fill
-/// the cap — and a bag is the one mark on a clock, dropped newest, which
-/// made your own bag the first thing the cap ate. `WireBag` carries no owner
-/// (the server's broadcast drops the victim id at `WireBag::of`), so the map
-/// cannot rank a STRANGER'S bag by whose it is — but the client can tag its
-/// OWN (`ClientCore::own_bag`, the death-position join), and `own_bag` here
-/// is that tag: the one bag pushed ahead of every other, directly behind the
-/// authored tier, so it survives any cap the authored marks leave room in —
-/// which is all of them, the compile-time assert above [`MarkKind`].
-/// Stranger bags still pay the cap against each other, newest first among
-/// the marks behind them. The cap itself does not move and drop-newest
-/// stays stated.
+/// Whose a thing is comes from own-facts, because neither mirror says:
+/// `own_bag` is `ClientCore::own_bag` (the death-position join), `own_beds`
+/// `ClientCore::own_bags()` (`SUB_BAGS`), and `own_hearth` the hearth whose
+/// stock the shard told you, which it tells only its crew. The mirror stays
+/// the truth: an address with no record of the right kind draws nothing (the
+/// thing was destroyed since), and a bed's readiness stays the death
+/// screen's fact — [`MarkKind::BedSpent`] is only [`resolve_wake_marks`]'s to
+/// make.
 ///
-/// `own_beds` is the same fix for the anchor tier (`NOW.md` §0die remainder
-/// 1: beds did not get the ranking backpacks did). `DeployRec::owner` is
-/// deliberately not on the wire, so the mirror cannot say whose a bed is —
-/// but `ClientCore::own_bags()` (the `SUB_BAGS` own-fact, the death map's
-/// data) can, and a mirror record matching an anchor by address
-/// `(cx, cz, level)` is tagged as yours and pushed directly behind the own
-/// bag, ahead of every stranger's bag and bed. The mirror stays the truth:
-/// an anchor with no mirror record draws nothing (the bed was destroyed
-/// since the list was sent), and readiness stays the death screen's fact —
-/// [`MarkKind::BedSpent`] is still only [`resolve_wake_marks`]'s to make.
+/// Every vending machine in the mirror is a shop: the shard sends one with
+/// something for sale from anywhere, and one with nothing only from near.
 ///
 /// `have` is `ClientCore::deploy_defs_have`, and the guard is load-bearing:
-/// an undripped row reads as `DeployDef::INERT`, whose arch is `ARCH_BAG` —
-/// so without it a not-yet-known deployable is drawn as somebody's bed.
+/// an undripped row reads as `DeployDef::INERT`, whose arch is `ARCH_BAG`.
 /// `interact::resolve` skips for the same reason.
-#[allow(clippy::too_many_arguments)] // two own-fact tags rode in on one fix each
+#[allow(clippy::too_many_arguments)] // one own-fact tag a parameter
 pub fn resolve_marks(
     out: &mut Marks,
     haven: &Haven,
@@ -1729,6 +1725,7 @@ pub fn resolve_marks(
     bags: &[WireBag],
     own_bag: u32,
     own_beds: &[BagAnchor],
+    own_hearth: Option<(u16, u16, u8)>,
     arc: &ArcMarks,
 ) {
     out.count = 0;
@@ -1737,18 +1734,14 @@ pub fn resolve_marks(
 
     let have = have.min(defs.def_count);
     let half = BUILD_CELL_M * 0.5;
-    // A mirror record that one of YOUR anchors names — same address, and
-    // only for the bag archetype, so a hearth sharing the cell is not
-    // swept into the tier.
-    let is_own_bed = |rec: &DeployRec| {
-        defs.defs[rec.row as usize].arch == ARCH_BAG
-            && own_beds
-                .iter()
-                .any(|b| b.cx == rec.cx && b.cz == rec.cz && b.level == rec.level)
+    let known = |arch: u8| {
+        deploys
+            .iter()
+            .filter(move |r| (r.row as u16) < have && defs.defs[r.row as usize].arch == arch)
     };
 
-    // The own bag first (zero = none, the store's own sentinel), so the cap
-    // can never eat it behind a shard's worth of strangers.
+    // Zero = none, the store's own sentinel. A bag carries a quantized world
+    // position, not a grid cell; y is the one term a map has no axis for.
     if own_bag != 0 {
         if let Some(bag) = bags.iter().find(|b| b.id == own_bag) {
             out.push(
@@ -1758,59 +1751,32 @@ pub fn resolve_marks(
             );
         }
     }
-    // Your own beds next — at most `BAG_CAP` of them, inside the compile-time
-    // budget above, so the cap can never eat one behind a busy shard's mirror.
-    for rec in deploys {
-        if (rec.row as u16) >= have || !is_own_bed(rec) {
-            continue;
-        }
+    let own_bed = |rec: &&DeployRec| {
+        own_beds
+            .iter()
+            .any(|b| (b.cx, b.cz, b.level) == (rec.cx, rec.cz, rec.level))
+    };
+    for rec in known(ARCH_BAG).filter(own_bed) {
+        // The cell CENTRE, `resolve_wake_marks`' metric: its list names a
+        // bed by cell.
         out.push(
             MarkKind::Bed,
             rec.cx as f32 * BUILD_CELL_M + half,
             rec.cz as f32 * BUILD_CELL_M + half,
         );
     }
-    // The stones, behind what is yours and ahead of strangers' things.
+    if let Some(rec) = known(ARCH_HEARTH).find(|r| own_hearth == Some((r.cx, r.cz, r.level))) {
+        let (x, z) = rec.xz();
+        out.push(MarkKind::Hearth, x, z);
+    }
     for spot in arc.stones.iter().take(arc.n_stones) {
         if let Some((x, _, z)) = sim_core::spot::world(haven, spot) {
             out.push(MarkKind::Stone, x, z);
         }
     }
-    for bag in bags {
-        if own_bag != 0 && bag.id == own_bag {
-            continue; // already pushed, ahead of the cap
-        }
-        // A bag carries a quantized world position, not a grid cell — it is
-        // dropped where its owner died. y is the one term a map has no axis
-        // for.
-        out.push(
-            MarkKind::Backpack,
-            bag.qx as f32 * POS_XZ_Q,
-            bag.qz as f32 * POS_XZ_Q,
-        );
-    }
-
-    for rec in deploys {
-        if (rec.row as u16) >= have {
-            continue;
-        }
-        let kind = match defs.defs[rec.row as usize].arch {
-            ARCH_BAG => MarkKind::Bed,
-            ARCH_HEARTH => MarkKind::Hearth,
-            // Everything else is deliberately unmarked — see the module note.
-            _ => continue,
-        };
-        if kind == MarkKind::Bed && is_own_bed(rec) {
-            continue; // already pushed, ahead of the cap
-        }
-        // The cell CENTRE — where `interact::resolve` measures reach to and
-        // where the mesh stands. A marker on the corner sits up to half a
-        // cell off the thing it names.
-        out.push(
-            kind,
-            rec.cx as f32 * BUILD_CELL_M + half,
-            rec.cz as f32 * BUILD_CELL_M + half,
-        );
+    for rec in known(ARCH_VENDING) {
+        let (x, z) = rec.xz();
+        out.push(MarkKind::Shop, x, z);
     }
 }
 
@@ -1818,9 +1784,8 @@ pub fn resolve_marks(
 /// screen's buttons on its map (bag choice v0).
 ///
 /// A different function from [`resolve_marks`] rather than a flag on it:
-/// that one draws every bed anyone placed, off the broadcast deploy mirror,
-/// which cannot say whose they are; this draws the **answers to the question
-/// on screen**, off the own-fact bag list, which is the only thing that can.
+/// that one draws only the beds its mirror still holds; this draws the
+/// **answers to the question on screen**, off the own-fact bag list.
 /// The death screen draws [`resolve_sites`] and its own skull where you
 /// fell under these (`render::death`); neither is a `Mark` here, so this
 /// list stays exactly the set of buttons.
@@ -2415,7 +2380,7 @@ mod tests {
         arc.add_work(nowhere, "THE LOST");
         arc.add_stone(at_town);
         let mut out = Marks::default();
-        resolve_marks(&mut out, &haven, &[], &defs, have, &[], 0, &[], &arc);
+        resolve_marks(&mut out, &haven, &[], &defs, have, &[], 0, &[], None, &arc);
 
         let works: Vec<&Mark> = out.a[..out.count]
             .iter()
@@ -2455,6 +2420,7 @@ mod tests {
             &[],
             0,
             &[],
+            None,
             &ArcMarks::default(),
         );
 
@@ -2496,22 +2462,64 @@ mod tests {
         }
     }
 
-    /// A bed marks the cell CENTRE — `interact::resolve`'s metric — and a bag
-    /// marks its dequantized drop position, both through `world_to_map`. The
-    /// bag lands FIRST after the authored tier — the rank the cap enforces.
+    /// What is yours, where it stands, behind the authored tier and in rank
+    /// order; the shops last. A stranger's bed, hearth and bag are in the same
+    /// mirrors and draw nothing, whoever's cell they share.
     #[test]
-    fn anchors_mark_where_the_thing_stands() {
+    fn the_map_marks_yours_and_the_shops_and_no_strangers_base() {
         let haven = terrain::haven(42);
-        let (defs, have) = defs_with(&[ARCH_BAG, ARCH_HEARTH]);
-        let deploys = [rec_at(100, 200, 0), rec_at(300, 400, 1)];
-        let bags = [WireBag {
-            id: 9,
-            qx: 40_000,
+        let (defs, have) = defs_with(&[ARCH_BAG, ARCH_HEARTH, ARCH_VENDING]);
+        // A stranger's bed, hearth and bag first in every list.
+        let deploys = [
+            rec_at(700, 700, 0),
+            rec_at(701, 700, 1),
+            rec_at(100, 200, 0),
+            rec_at(300, 400, 1),
+            // A stranger's hearth on your bed's cell, not swept in with it.
+            rec_at(100, 200, 1),
+            rec_at(500, 600, 2),
+        ];
+        let bag = |id, qx| WireBag {
+            id,
+            qx,
             qy: 123_456, // y has no map axis; a wild value must not matter
             qz: 20_000,
             kind: 0,
-        }];
+        };
+        let bags = [bag(3, 30_000), bag(9, 40_000)];
+        // The second bed was destroyed since the list was sent.
+        let own = [anchor(100, 200, true), anchor(900, 900, true)];
         let mut out = Marks::default();
+        resolve_marks(
+            &mut out,
+            &haven,
+            &deploys,
+            &defs,
+            have,
+            &bags,
+            9,
+            &own,
+            Some((300, 400, 0)),
+            &ArcMarks::default(),
+        );
+        let mid = |c: u16| c as f32 * BUILD_CELL_M + BUILD_CELL_M * 0.5;
+        let at = |cx, cz| world_to_map(mid(cx), mid(cz), 1);
+        let want = [
+            (
+                MarkKind::Backpack,
+                world_to_map(40_000.0 * POS_XZ_Q, 20_000.0 * POS_XZ_Q, 1),
+            ),
+            (MarkKind::Bed, at(100, 200)),
+            (MarkKind::Hearth, at(300, 400)),
+            (MarkKind::Shop, at(500, 600)),
+        ];
+        let got: Vec<_> = out.a[authored(&haven)..out.count]
+            .iter()
+            .map(|m| (m.kind, (m.px, m.py)))
+            .collect();
+        assert_eq!(got, want);
+
+        // Nothing told: a stranger's map of the same ground holds the shop.
         resolve_marks(
             &mut out,
             &haven,
@@ -2521,24 +2529,14 @@ mod tests {
             &bags,
             0,
             &[],
+            None,
             &ArcMarks::default(),
         );
-
-        assert_eq!(out.count, authored(&haven) + 3);
-        let half = BUILD_CELL_M * 0.5;
-        let bag = &out.a[authored(&haven)];
-        assert_eq!(bag.kind, MarkKind::Backpack);
-        assert_eq!(
-            (bag.px, bag.py),
-            world_to_map(40_000.0 * POS_XZ_Q, 20_000.0 * POS_XZ_Q, 1)
-        );
-        let bed = &out.a[authored(&haven) + 1];
-        assert_eq!(bed.kind, MarkKind::Bed);
-        assert_eq!(
-            (bed.px, bed.py),
-            world_to_map(100.0 * BUILD_CELL_M + half, 200.0 * BUILD_CELL_M + half, 1)
-        );
-        assert_eq!(out.a[authored(&haven) + 2].kind, MarkKind::Hearth);
+        let kinds: Vec<_> = out.a[authored(&haven)..out.count]
+            .iter()
+            .map(|m| m.kind)
+            .collect();
+        assert_eq!(kinds, [MarkKind::Shop]);
     }
 
     /// Boxes, doors and fires stay off the map — the marked set is the two
@@ -2558,6 +2556,7 @@ mod tests {
             &[],
             0,
             &[],
+            None,
             &ArcMarks::default(),
         );
         assert_eq!(out.count, authored(&haven), "only the authored tier");
@@ -2582,76 +2581,27 @@ mod tests {
             &[],
             0,
             &[],
+            None,
             &ArcMarks::default(),
         );
         assert_eq!(out.count, authored(&haven), "an unknown row must not mark");
     }
 
     /// The cap drops NEWEST, counts what it dropped, and can never cost the
-    /// authored tier, which pushes first.
+    /// authored tier or what is yours: a flood of vending machines ahead of
+    /// your bed in the mirror, and the bed is still drawn, once.
     #[test]
-    fn the_cap_drops_newest_and_says_so() {
+    fn the_cap_drops_newest_and_never_what_is_yours() {
         let haven = terrain::haven(42);
-        let (defs, have) = defs_with(&[]);
+        let (defs, have) = defs_with(&[ARCH_VENDING, ARCH_BAG, ARCH_HEARTH]);
         let over = 20;
-        let bags: Vec<WireBag> = (0..MAP_MARKS_MAX + over)
-            .map(|i| WireBag {
-                id: i as u32,
-                qx: 30_000 + i as i32,
-                qy: 0,
-                qz: 30_000,
-                kind: 0,
-            })
+        let mut deploys: Vec<DeployRec> = (0..MAP_MARKS_MAX + over)
+            .map(|i| rec_at(i as u16, 7, 0))
             .collect();
-        let mut out = Marks::default();
-        resolve_marks(
-            &mut out,
-            &haven,
-            &[],
-            &defs,
-            have,
-            &bags,
-            0,
-            &[],
-            &ArcMarks::default(),
-        );
-
-        assert_eq!(out.count, MAP_MARKS_MAX);
-        assert_eq!(out.dropped, authored(&haven) + over);
-        assert_eq!(out.a[0].kind, MarkKind::Haven, "authored is never dropped");
-        // A second resolve on the same `Marks` starts clean — the reuse bug
-        // the browser gated (an accumulating set draws yesterday's bags).
-        resolve_marks(
-            &mut out,
-            &haven,
-            &[],
-            &defs,
-            have,
-            &[],
-            0,
-            &[],
-            &ArcMarks::default(),
-        );
-        assert_eq!(out.count, authored(&haven));
-        assert_eq!(out.dropped, 0);
-    }
-
-    /// `NOW.md` §0die: on a busy shard the deploy mirror alone can fill the
-    /// cap, and bags used to push LAST — so your own bag, arriving newest,
-    /// was the first mark the cap ate. `WireBag` carries no owner (the
-    /// server's broadcast drops the victim id at `WireBag::of`), so the map
-    /// cannot rank YOUR bag above a stranger's; what it can do is rank every
-    /// bag above the anchor tier, and this holds it: the cap full of
-    /// strangers' beds, the owner's bag arriving last, and the bag survives.
-    #[test]
-    fn a_bag_outranks_a_wall_of_strangers_beds() {
-        let haven = terrain::haven(42);
-        let (defs, have) = defs_with(&[ARCH_BAG]);
-        // Enough beds to fill the cap on their own.
-        let deploys: Vec<DeployRec> = (0..MAP_MARKS_MAX).map(|i| rec_at(i as u16, 7, 0)).collect();
-        // The owner's bag: dropped newest, handed to the resolve last.
+        deploys.push(rec_at(500, 400, 1));
+        deploys.push(rec_at(501, 400, 2));
         let bags = [WireBag {
-            id: 1,
+            id: 7,
             qx: 40_000,
             qy: 0,
             qz: 20_000,
@@ -2665,249 +2615,34 @@ mod tests {
             &defs,
             have,
             &bags,
-            0,
-            &[],
-            &ArcMarks::default(),
-        );
-
-        assert_eq!(out.count, MAP_MARKS_MAX);
-        assert_eq!(
-            out.dropped,
-            authored(&haven) + 1 + deploys.len() - MAP_MARKS_MAX
-        );
-        let n = out.a[..out.count]
-            .iter()
-            .filter(|m| m.kind == MarkKind::Backpack)
-            .count();
-        assert_eq!(n, 1, "the bag must survive a cap full of beds");
-    }
-
-    /// The whole of §0die's ask, now that the client can tag its own bag:
-    /// a cap-full of STRANGER BAGS — the one flood the bags-above-anchors
-    /// rank cannot beat — and the owner's, dropped newest and handed to
-    /// the resolve last, still survives, because the tagged bag is pushed
-    /// directly behind the authored tier. Red under the untagged ordering
-    /// (own_bag = 0 drops it: the newest bag is the first one eaten).
-    #[test]
-    fn the_owners_own_bag_outranks_a_shard_of_strangers_bags() {
-        let haven = terrain::haven(42);
-        let (defs, _) = defs_with(&[]);
-        let mut bags: Vec<WireBag> = (0..MAP_MARKS_MAX)
-            .map(|i| WireBag {
-                id: 100 + i as u32,
-                qx: 30_000 + i as i32,
-                qy: 0,
-                qz: 30_000,
-                kind: 0,
-            })
-            .collect();
-        bags.push(WireBag {
-            id: 7,
-            qx: 40_000,
-            qy: 0,
-            qz: 20_000,
-            kind: 0,
-        });
-        let mut out = Marks::default();
-        resolve_marks(
-            &mut out,
-            &haven,
-            &[],
-            &defs,
-            0,
-            &bags,
             7,
-            &[],
-            &ArcMarks::default(),
-        );
-
-        assert_eq!(out.count, MAP_MARKS_MAX);
-        let (px, py) = world_to_map(40_000.0 * POS_XZ_Q, 20_000.0 * POS_XZ_Q, 1);
-        assert!(
-            out.a[..out.count].iter().any(|m| (m.px, m.py) == (px, py)),
-            "the owner's bag must survive a cap full of strangers' bags"
-        );
-    }
-
-    /// The rank is not an exemption: bags still pay the cap against each
-    /// other. A shard with more standing bags than slots drops the newest
-    /// bag — a stranger's, the owner's, the policy cannot tell and does not
-    /// bend (wall 4: the cap does not move, drop-newest stays stated).
-    #[test]
-    fn a_strangers_bag_is_still_cappable() {
-        let haven = terrain::haven(42);
-        let (defs, have) = defs_with(&[]);
-        let bags: Vec<WireBag> = (0..MAP_MARKS_MAX + 1)
-            .map(|i| WireBag {
-                id: i as u32,
-                qx: 30_000 + i as i32,
-                qy: 0,
-                qz: 30_000,
-                kind: 0,
-            })
-            .collect();
-        let mut out = Marks::default();
-        resolve_marks(
-            &mut out,
-            &haven,
-            &[],
-            &defs,
-            have,
-            &bags,
-            0,
-            &[],
-            &ArcMarks::default(),
-        );
-
-        assert_eq!(out.count, MAP_MARKS_MAX);
-        assert_eq!(out.dropped, authored(&haven) + 1, "the overflow is counted");
-        // Drop-newest with the authored tier pushed first: the last
-        // The authored tier + 1 bags are all refused; the very last is the cheapest
-        // to name, so the assert names it.
-        let last = bags.last().unwrap();
-        let (px, py) = world_to_map(last.qx as f32 * POS_XZ_Q, last.qz as f32 * POS_XZ_Q, 1);
-        assert!(
-            !out.a[..out.count].iter().any(|m| (m.px, m.py) == (px, py)),
-            "drop-newest means the LAST bag is the one refused"
-        );
-    }
-
-    /// `NOW.md` §0die remainder 1: beds did not get the ranking backpacks
-    /// did. The deploy mirror cannot say whose a bed is, but the `SUB_BAGS`
-    /// own-fact can — a mirror record matching an own anchor by address is
-    /// pushed ahead of the stranger tier. Here a cap-full of STRANGER beds
-    /// arrives first and the owner's bed is handed to the resolve last;
-    /// under the unranked ordering (own_beds = &[]) it is the first mark
-    /// the cap eats, and the second resolve below proves exactly that.
-    #[test]
-    fn your_own_bed_outranks_a_shard_of_strangers_beds() {
-        let haven = terrain::haven(42);
-        let (defs, have) = defs_with(&[ARCH_BAG]);
-        // Enough stranger beds to fill the cap on their own, then yours.
-        let mut deploys: Vec<DeployRec> =
-            (0..MAP_MARKS_MAX).map(|i| rec_at(i as u16, 7, 0)).collect();
-        deploys.push(rec_at(500, 400, 0));
-        let own = [anchor(500, 400, true)];
-        let half = BUILD_CELL_M * 0.5;
-        let (px, py) = world_to_map(500.0 * BUILD_CELL_M + half, 400.0 * BUILD_CELL_M + half, 1);
-
-        let mut out = Marks::default();
-        resolve_marks(
-            &mut out,
-            &haven,
-            &deploys,
-            &defs,
-            have,
-            &[],
-            0,
-            &own,
+            &[anchor(500, 400, true)],
+            Some((501, 400, 0)),
             &ArcMarks::default(),
         );
         assert_eq!(out.count, MAP_MARKS_MAX);
-        assert_eq!(
-            out.a[..out.count]
-                .iter()
-                .filter(|m| (m.px, m.py) == (px, py))
-                .count(),
-            1,
-            "the owner's bed must survive the cap, drawn exactly once"
-        );
-        // Directly behind the authored tier — the rank that makes the
-        // survival a property, and (reverse draw order) draws it on top.
-        assert_eq!(out.a[authored(&haven)].kind, MarkKind::Bed);
-        assert_eq!(
-            (out.a[authored(&haven)].px, out.a[authored(&haven)].py),
-            (px, py)
-        );
-
-        // The same shard with no tag: drop-newest eats exactly this bed —
-        // the defect this test exists to hold closed.
+        assert_eq!(out.dropped, authored(&haven) + 3 + over);
+        assert_eq!(out.a[0].kind, MarkKind::Haven, "authored is never dropped");
+        for kind in [MarkKind::Backpack, MarkKind::Bed, MarkKind::Hearth] {
+            let n = out.a[..out.count].iter().filter(|m| m.kind == kind).count();
+            assert_eq!(n, 1, "{kind:?} lost to a flood of shops");
+        }
+        // A second resolve on the same `Marks` starts clean — the reuse bug
+        // the browser gated (an accumulating set draws yesterday's marks).
         resolve_marks(
             &mut out,
             &haven,
-            &deploys,
+            &[],
             &defs,
             have,
             &[],
             0,
             &[],
+            None,
             &ArcMarks::default(),
         );
-        assert!(
-            !out.a[..out.count].iter().any(|m| (m.px, m.py) == (px, py)),
-            "untagged, the newest bed is the first mark the cap eats"
-        );
-    }
-
-    /// The tag re-ranks, never duplicates or invents: with room for
-    /// everyone the mark count is unchanged, an own anchor whose bed the
-    /// mirror no longer holds draws nothing (the mirror is the truth), and
-    /// a hearth is not swept into the tier by sharing an address.
-    #[test]
-    fn an_own_bed_is_reranked_not_redrawn() {
-        let haven = terrain::haven(42);
-        let (defs, have) = defs_with(&[ARCH_BAG, ARCH_HEARTH]);
-        // A STRANGER's bed first in the mirror, then yours, then a hearth
-        // on your bed's cell — so "yours is first" below can only pass if
-        // the tag re-ranked it past the stranger's.
-        let mut deploys = [rec_at(11, 20, 0), rec_at(10, 20, 0), rec_at(10, 20, 1)];
-        let own = [anchor(10, 20, true), anchor(900, 900, true)];
-        let mut out = Marks::default();
-        resolve_marks(
-            &mut out,
-            &haven,
-            &deploys,
-            &defs,
-            have,
-            &[],
-            0,
-            &own,
-            &ArcMarks::default(),
-        );
-
-        assert_eq!(out.count, authored(&haven) + 3, "re-ranked, not duplicated");
-        assert_eq!(
-            out.a[authored(&haven)].kind,
-            MarkKind::Bed,
-            "yours is first"
-        );
-        let half = BUILD_CELL_M * 0.5;
-        let (px, py) = world_to_map(10.0 * BUILD_CELL_M + half, 20.0 * BUILD_CELL_M + half, 1);
-        assert_eq!(
-            (out.a[authored(&haven)].px, out.a[authored(&haven)].py),
-            (px, py)
-        );
-        // The destroyed bed's anchor (900, 900) drew nothing: no mark
-        // stands at its cell.
-        let (gx, gy) = world_to_map(900.0 * BUILD_CELL_M + half, 900.0 * BUILD_CELL_M + half, 1);
-        assert!(
-            !out.a[..out.count].iter().any(|m| (m.px, m.py) == (gx, gy)),
-            "an anchor with no mirror record must draw nothing"
-        );
-        // The hearth on the shared cell stayed a hearth in the anchor tier.
-        assert_eq!(
-            out.a[..out.count]
-                .iter()
-                .filter(|m| m.kind == MarkKind::Hearth)
-                .count(),
-            1
-        );
-
-        // An undripped row cannot be tagged either — the INERT-reads-as-bag
-        // guard holds inside the own tier too.
-        deploys[0].row = 1; // hearth row, but pretend the drip is behind
-        resolve_marks(
-            &mut out,
-            &haven,
-            &deploys,
-            &defs,
-            0,
-            &[],
-            0,
-            &own,
-            &ArcMarks::default(),
-        );
-        assert_eq!(out.count, authored(&haven), "an unknown row must not mark");
+        assert_eq!(out.count, authored(&haven));
+        assert_eq!(out.dropped, 0);
     }
 
     /// No marker fill may sit near a ground colour — a marker that shares
@@ -2946,6 +2681,7 @@ mod tests {
             MarkKind::Backpack,
             MarkKind::Work,
             MarkKind::Stone,
+            MarkKind::Shop,
         ] {
             let f = kind.fill();
             for g in grounds {
@@ -3103,7 +2839,7 @@ mod tests {
 
     /// Every kind. The `match` is what keeps it honest: a kind added without
     /// a row here fails to compile rather than going unchecked.
-    fn all_kinds() -> [MarkKind; 13] {
+    fn all_kinds() -> [MarkKind; 14] {
         let all = [
             MarkKind::None,
             MarkKind::Haven,
@@ -3118,6 +2854,7 @@ mod tests {
             MarkKind::Backpack,
             MarkKind::Work,
             MarkKind::Stone,
+            MarkKind::Shop,
         ];
         for k in all {
             match k {
@@ -3133,7 +2870,8 @@ mod tests {
                 | MarkKind::Hearth
                 | MarkKind::Backpack
                 | MarkKind::Work
-                | MarkKind::Stone => {}
+                | MarkKind::Stone
+                | MarkKind::Shop => {}
             }
         }
         all
@@ -3161,11 +2899,11 @@ mod tests {
         assert_eq!(MarkKind::Haven.icon(), MarkKind::Depot.icon());
     }
 
-    /// Only an authored destination is named. A label on a bed or a bag
+    /// Only an authored destination and a shop are named. A label on a bed or a bag
     /// would print the same word a dozen times over the island and bury the
     /// two places that are landmarks.
     #[test]
-    fn only_the_authored_tier_is_named() {
+    fn only_what_is_the_same_on_every_map_is_named() {
         assert_eq!(MarkKind::Depot.site_label(), Some("DEPOT"));
         for k in all_kinds() {
             assert_eq!(
@@ -3177,6 +2915,7 @@ mod tests {
                         | MarkKind::Monument
                         | MarkKind::Waystation
                         | MarkKind::Depot
+                        | MarkKind::Shop
                 ),
                 "{k:?} is the wrong way round about carrying a name"
             );
@@ -3257,7 +2996,8 @@ mod tests {
             have,
             &[],
             0,
-            &[],
+            &[anchor(37, 91, true)],
+            None,
             &ArcMarks::default(),
         );
         let bed = island.a[..island.count]

@@ -1437,7 +1437,7 @@ pub fn exposure(
     let hot = core.heat_pct > core.cold_pct;
     let air = core.air_c;
     let stock = &core.stock[..(core.stock_count as usize).min(core.stock.len())];
-    let upkeep = crate::ui::hearth::vital(stock, core.stock_age());
+    let upkeep = crate::ui::hearth::vital(stock, core.stock_age()).filter(|_| core.claim.0);
     let hidden = || (false, String::new(), String::new(), WET_CHIP);
     let say = |chip: ExposureChip| -> ChipSaid {
         match chip {

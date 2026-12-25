@@ -4599,6 +4599,10 @@ impl ClientCore {
                 self.auths[(self.auth_head + self.auth_len) % REFUSAL_RING] =
                     (cx, cz, level, loc, grant);
                 self.auth_len += 1;
+                // Off that hearth's crew: its stock is not yours to know.
+                if grant == sim_core::lock::GRANT_NONE && self.stock_addr == (cx, cz, level) {
+                    self.stock_count = 0;
+                }
             }
             EventMsg::Chat {
                 from,

@@ -479,6 +479,7 @@ OURS_UI = {
     **{s: s for s in SHAPE_STEMS},
 
     "map_player": "map_player",
+    "map_shop": "map_shop",
 }
 OURS_SRC = ROOT / "ci/icons"
 

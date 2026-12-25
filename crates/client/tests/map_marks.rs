@@ -29,7 +29,7 @@ use client::ui::map::{Mark, MarkKind, PinStyle, PIN_COLOURS, PIN_ICONS};
 
 /// Every kind. A `match` over each one so a kind added without a row here
 /// fails to compile rather than going unspawned.
-const KINDS: [MarkKind; 12] = [
+const KINDS: [MarkKind; 13] = [
     MarkKind::None,
     MarkKind::Haven,
     MarkKind::Town,
@@ -42,6 +42,7 @@ const KINDS: [MarkKind; 12] = [
     MarkKind::Backpack,
     MarkKind::Work,
     MarkKind::Stone,
+    MarkKind::Shop,
 ];
 
 /// The mark under test, and where the spawn put it — both resources, so the

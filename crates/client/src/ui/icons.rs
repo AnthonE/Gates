@@ -90,7 +90,7 @@ pub fn looks(
 /// (`ci/finish_icons.py`: a render of the model, or the silhouette painted)
 /// and draw untinted; everything else is a white glyph the draw tints —
 /// see [`is_glyph`].
-pub const STEMS: [&str; 225] = [
+pub const STEMS: [&str; 226] = [
     // the shape wheel
     "metal_window_bars",
     "garage_door",
@@ -329,6 +329,7 @@ pub const STEMS: [&str; 225] = [
     // content will never carry a row for.
     "map_site",
     "map_player",
+    "map_shop",
     "backpack",
     // White versions of the bed and the hearth for the map, which tints its
     // markers. They were the item files until items became colour pictures
