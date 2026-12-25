@@ -163,6 +163,12 @@ impl Crown {
         self.me
     }
 
+    /// Whether it had already gone when this client first looked: one that
+    /// came back too late to have seen it, and does not know ([`Self::aboard`]).
+    pub fn late(&self) -> bool {
+        self.looked.is_some_and(|(_, at)| at > show::TAKEN_WITHIN_S)
+    }
+
     /// The card this player is owed now (`Show::card`), none over the death
     /// screen.
     pub fn card(&self, core: &ClientCore) -> Option<(f32, &'static str, &'static str)> {

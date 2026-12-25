@@ -2736,23 +2736,35 @@ impl ShardCore {
                 }
             }
             WORK_EV_LIT => {
-                let lines = self.crown_lines(k);
+                let ends = self.world.works_def.get(k).is_some_and(|d| d.ends);
+                let (mut crown, aboard) = self.crown_record(k);
+                let lines = Self::crown_lines(&crown, ends);
                 self.standings_say.extend(lines);
+                if ends {
+                    for id in aboard {
+                        if let Some(slot) = self.client_slot_of(id) {
+                            self.achievements.took(slot);
+                        }
+                    }
+                } else {
+                    (crown.count, crown.took) = (0, Vec::new());
+                }
+                self.standings.set_crown(crown);
             }
-            WORK_EV_EMBERS => self
-                .standings_say
-                .push("NOTHING WENT. The crown was not fed".into()),
+            WORK_EV_EMBERS => {
+                self.standings_say
+                    .push("NOTHING WENT. The crown was not fed".into());
+                self.standings.set_crown(Default::default());
+            }
             _ => {}
         }
     }
 
-    /// The crown went: whom it took, people before agents, and who fed it
-    /// most. On an island that goes on after it, nobody is taken.
-    fn crown_lines(&self, k: usize) -> Vec<String> {
+    /// The crown went: who is on it, people before agents, and who fed it
+    /// most, as chat says it and the hall keeps it; and the ids up there.
+    fn crown_record(&self, k: usize) -> (crate::standings::Crown, Vec<u32>) {
+        use crate::standings::MAX_CROWN;
         use sim_core::movement::{POS_XZ_Q, POS_Y_Q};
-        /// Names said of each; the rest are a number.
-        const NAMED: usize = 16;
-        const FED: usize = 5;
         let z = &self.world.haven.ziggurat;
         let mut aboard: Vec<(bool, u32)> = self
             .world
@@ -2771,35 +2783,56 @@ impl ShardCore {
         aboard.sort_unstable();
         let name = |id: u32| {
             let (key, name) = self.standing_who(id)?;
-            Some(match (name.is_empty(), self.standings.label_of(&key)) {
+            let label = match (name.is_empty(), self.standings.label_of(&key)) {
                 (false, _) => name,
                 (true, Some(l)) if !l.is_empty() => l.to_string(),
                 _ => crate::standings::short_label(&key),
-            })
-        };
-        let names: Vec<String> = aboard
-            .iter()
-            .filter_map(|&(_, id)| name(id))
-            .take(NAMED)
-            .collect();
-        let ends = self.world.works_def.get(k).is_some_and(|d| d.ends);
-        let mut lines = match (aboard.len(), ends) {
-            (0, _) => vec!["IT WENT EMPTY".to_string()],
-            (n, true) => crate::wipe::roll("IT WENT. It took", &names, n - names.len()),
-            (n, false) => crate::wipe::roll("IT WENT. Up there:", &names, n - names.len()),
+            };
+            Some((key, label))
         };
         let mut fed: Vec<sim_core::works::Credit> = self.world.works.w[k].credits.to_vec();
         fed.sort_by_key(|c| core::cmp::Reverse(c.points));
-        let fed: Vec<String> = fed
-            .iter()
-            .filter(|c| c.points > 0)
-            .filter_map(|c| name(c.id))
-            .take(FED)
-            .collect();
+        let crown = crate::standings::Crown {
+            went: true,
+            count: aboard.len() as u32,
+            took: aboard
+                .iter()
+                .filter_map(|&(_, id)| name(id))
+                .take(MAX_CROWN)
+                .collect(),
+            fed: fed
+                .iter()
+                .filter(|c| c.points > 0)
+                .filter_map(|c| name(c.id).map(|(k, l)| (k, u64::from(c.points), l)))
+                .take(MAX_CROWN)
+                .collect(),
+        };
+        (crown, aboard.into_iter().map(|(_, id)| id).collect())
+    }
+
+    /// The crown's hour in chat. On an island that goes on after it (`ends`
+    /// false), nobody is taken.
+    fn crown_lines(crown: &crate::standings::Crown, ends: bool) -> Vec<String> {
+        const FED: usize = 5;
+        let names: Vec<String> = crown.took.iter().map(|(_, l)| l.clone()).collect();
+        let more = crown.count as usize - names.len();
+        let mut lines = match (crown.count, ends) {
+            (0, _) => vec!["IT WENT EMPTY".to_string()],
+            (_, true) => crate::wipe::roll("IT WENT. It took", &names, more),
+            (_, false) => crate::wipe::roll("IT WENT. Up there:", &names, more),
+        };
+        let fed = crown.fed.iter().take(FED).map(|(_, _, l)| l.clone());
+        let fed: Vec<String> = fed.collect();
         if !fed.is_empty() {
             lines.extend(crate::wipe::roll("fed most by", &fed, 0));
         }
         lines
+    }
+
+    /// What the stone and THE TRADER say of the last crown, from the hall:
+    /// once at boot, and again when an admin blanks a name.
+    pub fn tell_last_crown(&mut self) {
+        (self.arc_text.last, self.arc_text.last_crown) = self.standings.hall.crown_words();
     }
 
     /// The exchange's work index: the work whose floor opens extraction.
@@ -5422,6 +5455,16 @@ impl ShardCore {
             }
             AdminCmd::SaveNow => {
                 *ops.save_now = true;
+            }
+            AdminCmd::HallBlank { name } => {
+                let name = String::from_utf8_lossy(name.as_bytes()).into_owned();
+                let done = self.standings.hall_blank(&name);
+                self.tell_last_crown();
+                logged = logged
+                    .with(done.as_ref().map_or(-1, |&n| n as i64), 0, 0)
+                    .note(name.as_bytes());
+                let line = admin::hall_blank_line(&name, &done);
+                self.answer(from_slot, line, stats, send);
             }
             AdminCmd::Brain => {
                 let line = self.brain_answer(who);
@@ -12186,6 +12229,65 @@ mod tests {
         core
     }
 
+    /// `/hall blank` through the chat lane: a stranger's changes nothing, and
+    /// an admin's takes the name off the stone at once.
+    #[test]
+    fn an_admin_blanks_a_name_on_the_stone() {
+        const ADMIN: &str = "0x00112233445566778899aabbccddeeff00112233";
+        const OTHER: &str = "0xffeeddccbbaa99887766554433221100ffeeddcc";
+        let dir = std::env::temp_dir().join(format!("gates-blank-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = dir.join("world.bin");
+        let hall = format!("crown\t1\t1\t2\ntook\t1\t{OTHER}\tRude Bob\ntook\t1\t{ADMIN}\tHAZEL\n");
+        std::fs::write(crate::standings::hall_path(&base), hall).unwrap();
+        let stats = std::sync::Arc::new(ShardStats::default());
+        let mut core = ShardCore::new(SEED);
+        core.standings = crate::standings::Standings::open(
+            Default::default(),
+            Default::default(),
+            Some(&base),
+            2,
+        );
+        core.tell_last_crown();
+        assert_eq!(core.arc_text.last_crown, "RUDEBOB HAZEL");
+        core.install_admins(crate::admin::Admins::parse(ADMIN).unwrap());
+        for (slot, key) in [ADMIN, OTHER].into_iter().enumerate() {
+            let id = protocol::player_id(1, slot);
+            let key = PlayerKey::new(key.as_bytes());
+            assert!(core.connect_as(slot, id, key, None).is_some());
+        }
+        core.tick_bare(&stats, |_, _, _| true);
+        let (tx, _rx) = rtrb::RingBuffer::new(64);
+        let mut log = crate::anomaly::Sink::new(tx, stats.clone());
+        for (slot, after) in [(1, "RUDEBOB HAZEL"), (0, "HAZEL AND 1 MORE")] {
+            core.push_chat(
+                slot,
+                ChatMsg {
+                    channel: protocol::Channel::Global,
+                    text: protocol::ChatText::sanitize(b"/hall blank rude bob").unwrap(),
+                },
+            );
+            let mut save_now = false;
+            let mut ops = Ops {
+                log: &mut log,
+                admin_tx: None,
+                admin_answers: None,
+                save_now: &mut save_now,
+            };
+            let mut said = String::new();
+            core.tick(&stats, &mut ops, |lane, _, bytes| {
+                if let (Lane::Event, Ok(EventMsg::Chat { text, .. })) = (lane, decode_event(bytes))
+                {
+                    said.push_str(&String::from_utf8_lossy(text.as_bytes()));
+                }
+                true
+            });
+            assert_eq!(core.arc_text.last_crown, after);
+            assert_eq!(said.contains("rude bob blanked in 1 place"), slot == 0);
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// `/suspects`: an admin hears the window's flags a line each, newest
     /// first, or that there are none, and the act is logged; a stranger hears
     /// nothing and the refusal is logged, as for `/kick`.
@@ -13107,12 +13209,23 @@ mod tests {
             let row = core.standings.row_of(&format!("0x{:040x}", 256)).unwrap();
             assert_eq!((row.given, row.deeds), (0, 0));
             assert_eq!(core.standings.deeds()[0].1, "fed THE BROKEN CROWN");
+            // What the hall will keep: the guest counted, not named.
+            let file = core.standings.text();
+            let hazel = format!("0x{:040x}", 256);
+            assert!(
+                file.contains(&format!(
+                    "crown\t1\t2\ntook\t{hazel}\tHAZEL\nfed\t{hazel}\t"
+                )),
+                "{file}"
+            );
+            assert_eq!(file.matches("took\t").count(), 1, "{file}");
             core.standings.rebuild();
             for b in 0..4 {
                 assert!(core.standings.board(b).top.is_empty(), "board {b}");
             }
         }
-        let (_, said, went, _) = run(None, 0, true);
+        let (core, said, went, _) = run(None, 0, true);
+        assert!(core.standings.text().contains("crown\t0\t0\n"));
         assert!((50..=86).contains(&went.expect("it went dark")));
         assert!(
             has(&said, "NOTHING WENT") && !has(&said, "IT WENT"),
@@ -13122,6 +13235,8 @@ mod tests {
         let (core, said, went, _) = run(Some(300), 0, false);
         assert_eq!(went, Some(0), "its own hour");
         assert!(has(&said, "IT WENT. Up there: HAZEL"), "{said:?}");
+        let file = core.standings.text();
+        assert!(file.contains("crown\t1\t0\n") && !file.contains("took\t"));
         assert!(!core.world.works_def.defs[0].ends);
     }
 

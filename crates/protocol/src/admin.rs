@@ -162,6 +162,9 @@ pub enum AdminCmd {
     /// to the asking admin only. Admin-only: a flag is evidence about a
     /// named player, never a public accusation.
     Suspects,
+    /// `/hall blank <name>`: take a name off everything earlier wipes left,
+    /// the stone in THE GATE's street included (`server::standings`).
+    HallBlank { name: ChatText },
     /// `/top` (or `/standings`, `/lb`): the wipe's standings and where the
     /// asker stands, said to the asker only. Anyone may ask.
     Top,
@@ -297,6 +300,12 @@ pub fn parse(text: &ChatText) -> Option<AdminCmd> {
         "who" => Some(AdminCmd::Who),
         "suspects" | "sus" => (parts.next().is_none()).then_some(AdminCmd::Suspects),
         "top" | "standings" | "lb" | "leaderboard" => Some(AdminCmd::Top),
+        "hall" => {
+            let name = rest.trim_start().strip_prefix("blank ")?;
+            Some(AdminCmd::HallBlank {
+                name: ChatText::sanitize(name.as_bytes())?,
+            })
+        }
         "arena" | "ranked" => (parts.next().is_none()).then_some(AdminCmd::Arena),
         "kill" | "suicide" | "respawn" => (parts.next().is_none()).then_some(AdminCmd::Kill),
         "leave" | "back" => (parts.next().is_none()).then_some(AdminCmd::Leave),
@@ -477,6 +486,15 @@ mod tests {
 
     #[test]
     fn wipe_parses() {
+        let blank = |name: &[u8]| {
+            let name = ChatText::sanitize(name).unwrap();
+            Some(AdminCmd::HallBlank { name })
+        };
+        assert_eq!(parse(&text("/hall blank HAZEL")), blank(b"HAZEL"));
+        assert_eq!(parse(&text("/hall blank  Big Al")), blank(b"Big Al"));
+        for bad in ["/hall", "/hall blank", "/hall HAZEL", "/hall blankHAZEL"] {
+            assert_eq!(parse(&text(bad)), None, "{bad}");
+        }
         assert_eq!(parse(&text("/wipe")), Some(AdminCmd::WipeWhen));
         assert_eq!(parse(&text("/top")), Some(AdminCmd::Top));
         assert_eq!(parse(&text("/lb")), Some(AdminCmd::Top));

@@ -107,6 +107,8 @@ pub enum Rule {
     Light(Option<&'static str>),
     /// Take coin out through the exchange (`EV_EXTRACTED`).
     Extract,
+    /// Be on the crown when it goes and ends the island.
+    Took,
     /// Solve this mechanism (`EV_MECH_SOLVED`).
     Solve(&'static str),
     /// Talk to every speaker (`EV_ARC_DID`).
@@ -776,6 +778,20 @@ pub const ACHIEVEMENTS: &[Def] = &[
         Rule::Light(Some("THE EXCHANGE")),
     ),
     arc(
+        "LIGHT_GATE",
+        "The Severed Gate",
+        "Light THE SEVERED GATE",
+        "ui_star",
+        Rule::Light(Some("THE SEVERED GATE")),
+    ),
+    spoiler(arc(
+        "CROWN_TOOK",
+        "Standing Room",
+        "Be on the crown at its hour, on the last day",
+        "ui_star",
+        Rule::Took,
+    )),
+    arc(
         "EXTRACT",
         "Way Out",
         "Take Junk out through THE EXCHANGE",
@@ -934,8 +950,9 @@ enum Flag {
     Read,
     LightAny,
     KillAny,
+    Took,
 }
-const FLAGS: usize = 14;
+const FLAGS: usize = 15;
 
 /// The list as tables the tick indexes by number.
 #[derive(Clone, Debug)]
@@ -1229,6 +1246,7 @@ impl Baked {
                 Rule::Give => b.set_flag(Flag::Give, bit),
                 Rule::Extract => b.set_flag(Flag::Extract, bit),
                 Rule::Read => b.set_flag(Flag::Read, bit),
+                Rule::Took => b.set_flag(Flag::Took, bit),
             };
             for m in &missing {
                 b.unresolved.push(format!("{}: {m}", d.id));
@@ -1728,6 +1746,11 @@ impl Achievements {
     pub fn lit(&mut self, slot: usize, work: usize) {
         let bits = self.baked.light.get(work).copied().unwrap_or(0);
         self.earn(slot, bits | self.flag(Flag::LightAny));
+    }
+
+    /// The crown took `slot`.
+    pub fn took(&mut self, slot: usize) {
+        self.earn(slot, self.flag(Flag::Took));
     }
 
     /// `slot` solved mechanism `mech`.

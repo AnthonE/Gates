@@ -295,6 +295,8 @@ alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 # holds is said. `when` is one of:
 #   sealed:<work> · open:<work> · lit:<work> · burning:<work> · embers:<work>
 #   counting:<work> · holds:<unlock> · lacks:<unlock>
+#   took:<work> · empty:<work> · dark:<work> (sealed, and what the last
+#   island's did: it took somebody, went with nobody, or was not fed)
 # (a finale that went dark is not `sealed` again: its topic's last line)
 # and a line with no `when` always holds. Nothing here names what the
 # island is for (`WORLD.md` §11.3).
@@ -395,7 +397,10 @@ lines = [
 [[speaker.topic]]
 title = "THE CROWN"
 lines = [
-    { when = "sealed:work.crown", text = "There is a crown on top of the black steps, and it is broken. It wakes on the last day." },
+    { when = "took:work.crown", text = "There is a crown on top of the black steps, and it is broken. It wakes on the last day. Something went up off it, the last time round. The stone in the street says who, if you can read it." },
+    { when = "empty:work.crown", text = "There is a crown on top of the black steps, and it is broken. It wakes on the last day. The last time round they fed it and it went, and nobody was standing there." },
+    { when = "dark:work.crown", text = "There is a crown on top of the black steps, and it is broken. It wakes on the last day. The last time round nobody filled it. It was dark up there, and then it was all dark." },
+    { when = "sealed:work.crown", text = "There is a crown on top of the black steps, and it is broken. It wakes on the last day. I never met anybody who saw it whole." },
     { when = "open:work.crown", text = "It eats powder, fuel, salvage, and the bright stuff out of the steel doors. Fill it before the hour and it goes. Be standing on it when it does, or don't." },
     { when = "counting:work.crown", text = "It is fed. Nothing you do brings the hour closer. Climb, if you are climbing." },
     { text = "It had its hour. They are only steps now." },
@@ -496,7 +501,8 @@ lines = [
 # ── Inscriptions (`ARC.md` F6) ────────────────────────────────────────────
 # Writing on the island, in glyphs. `teaches` is the glyphs reading it
 # teaches (a bilingual stone). `{mech.x}` in a text is replaced by that
-# mechanism's answer for this wipe, digit by digit. The server composes it,
+# mechanism's answer for this wipe, digit by digit, and `{last.crown}` by
+# whom the last island's crown took (its hall). The server composes it,
 # and only for a player standing at the stone.
 
 [[inscription]]
@@ -505,6 +511,12 @@ site = "town"
 at = [-3.5, 0.0, -27.0]
 teaches = "AEIORSTNHL"
 text = "WHAT IS FED WILL BURN AND WHAT BURNS WILL OPEN"
+
+[[inscription]]
+id = "inscription.crown_stone"
+site = "town"
+at = [-5.5, 0.0, -20.0]
+text = "IT TOOK {last.crown}"
 
 [[inscription]]
 id = "inscription.count_stone"

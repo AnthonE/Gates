@@ -305,6 +305,7 @@ fn a_wipe_and_a_restart_say_so_and_the_first_row_goes_back_in() {
         rank: 2,
         of: 59,
         score: 1_240,
+        crown: None,
     };
     for (code, end, title) in [
         (protocol::REFUSE_WIPE, ended, "THE ISLAND IS GONE"),

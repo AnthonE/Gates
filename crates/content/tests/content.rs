@@ -5302,14 +5302,15 @@ fn the_steel_doors_are_spoken_of_in_their_act() {
 }
 
 /// THE TRADER on the finale, phase by phase, by the sim's own sweep: the last
-/// line covers both ends, since a crown that went dark is sealed again. And
+/// line covers both ends, since a crown that went dark is sealed again. While
+/// it sleeps he says what the last island's did, if there was one. And
 /// nothing it is called or said of it names what it is (`WORLD.md` §11.3).
 #[test]
 fn the_crown_is_spoken_of_until_its_hour_and_never_named() {
     use sim_core::works::{sweep, Works, ACT_FINALE};
     let c = build(&sources()).expect("shipped content loads");
     let mut wc = c.bake_arc().expect("the arc bakes");
-    let text = c.bake_arc_text().expect("the words bake");
+    let mut text = c.bake_arc_text().expect("the words bake");
     wc.end_at(168 * 108_000);
     let (k, d) = wc.finale().map(|(k, d)| (k, *d)).expect("a finale");
     assert_eq!((c.works[k].id.as_str(), d.act), ("work.crown", ACT_FINALE));
@@ -5317,7 +5318,7 @@ fn the_crown_is_spoken_of_until_its_hour_and_never_named() {
     let s = s.expect("a trader");
     let topics = &c.speakers[s].topic;
     let t = topics.iter().position(|t| t.title == "THE CROWN").unwrap();
-    let said = |fed: bool, tick: u64| {
+    let said = |text: &content::bake::ArcText, fed: bool, tick: u64| {
         let mut w = Works::default();
         let mut ev = sim_core::world::EventQueue::default();
         let at = |t: u64| t - t % 300 + 7;
@@ -5329,14 +5330,24 @@ fn the_crown_is_spoken_of_until_its_hour_and_never_named() {
         }
         sweep(&wc, &mut w, at(tick), 1, &mut ev);
         let line = text.line(s, t, &w).expect("a line holds");
-        let at = topics[t].lines.iter().position(|l| l.text == line);
-        at.unwrap()
+        let at = topics[t].lines.iter().find(|l| l.text == line);
+        at.unwrap().when.clone().unwrap_or_default()
     };
     let hour = d.fallback_at;
-    assert_eq!(said(false, 1_000), 0, "asleep");
-    assert_eq!(said(false, hour - 600), 1, "it takes what you bring");
-    assert_eq!(said(true, hour - 600), 2, "fed");
-    assert_eq!((said(true, hour), said(false, hour)), (3, 3), "over");
+    use content::bake::LastCrown;
+    for (last, asleep) in [
+        (LastCrown::None, "sealed:work.crown"),
+        (LastCrown::Took, "took:work.crown"),
+        (LastCrown::Empty, "empty:work.crown"),
+        (LastCrown::Dark, "dark:work.crown"),
+    ] {
+        text.last = last;
+        assert_eq!(said(&text, false, 1_000), asleep);
+        assert_eq!(said(&text, false, hour - 600), "open:work.crown");
+        assert_eq!(said(&text, true, hour - 600), "counting:work.crown");
+        assert_eq!(said(&text, true, hour), "", "it went");
+        assert_eq!(said(&text, false, hour), "", "it went dark");
+    }
     for line in topics[t].lines.iter().map(|l| l.text.as_str()) {
         for text in [line, &c.works[k].name, &topics[t].title] {
             let low = text.to_lowercase();
@@ -5354,6 +5365,48 @@ fn the_crown_is_spoken_of_until_its_hour_and_never_named() {
             ] {
                 assert!(!low.contains(word), "`{word}` in `{text}`");
             }
+        }
+    }
+}
+
+/// The stone in THE GATE's street: the last crown's names in its text, the
+/// longest of them inside one event, and it stands clear of the town's boxes,
+/// of a word's reach of everything else there, and of where a body wakes.
+#[test]
+fn the_crown_stone_has_the_last_crowns_names() {
+    use sim_core::town;
+    let c = build(&sources()).expect("shipped content loads");
+    let mut text = c.bake_arc_text().expect("the words bake");
+    let mc = c.bake_mechs().expect("the mechanisms bake");
+    let k = c
+        .inscriptions
+        .iter()
+        .position(|i| i.id == "inscription.crown_stone")
+        .expect("the stone");
+    let read = |t: &content::bake::ArcText| t.inscription(k, &mc, 1, 2).unwrap();
+    assert_eq!(read(&text), "IT TOOK NOBODY YET");
+    text.last_crown = format!("{} AND 99 MORE", vec!["W".repeat(16); 10].join(" "));
+    assert!(read(&text).starts_with("IT TOOK WWW"));
+    assert!(read(&text).len() <= content::bake::ARC_TEXT_BYTES);
+
+    let [x, _, z] = c.inscriptions[k].at;
+    let off = |ox: f32, oz: f32| ((x - ox) * (x - ox) + (z - oz) * (z - oz)).sqrt();
+    for p in town::PARTS.iter().filter(|p| p.b[1] < 3.0 && p.b[4] > 0.1) {
+        let (dx, dz) = (x - x.clamp(p.b[0], p.b[3]), z - z.clamp(p.b[2], p.b[5]));
+        assert!(dx.hypot(dz) > 1.5, "it stands in {:?}", p.b);
+    }
+    let (sx, sz) = town::SPAWN_STREET;
+    for i in 0..7 {
+        assert!(off(sx - 3.0 + i as f32, sz) > 2.0, "a body wakes in it");
+    }
+    for &(kx, kz) in &town::KIOSKS {
+        assert!(off(kx, kz) > 2.0 * sim_core::lore::LORE_REACH_M);
+    }
+    let speakers = c.speakers.iter().map(|s| (&s.id, &s.site, s.at));
+    let stones = c.inscriptions.iter().map(|i| (&i.id, &i.site, i.at));
+    for (id, site, at) in speakers.chain(stones) {
+        if site == "town" && id != "inscription.crown_stone" {
+            assert!(off(at[0], at[2]) > sim_core::lore::LORE_REACH_M, "{id}");
         }
     }
 }

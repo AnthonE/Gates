@@ -2881,7 +2881,7 @@ impl Content {
         Ok(lc)
     }
 
-    /// `text` with each `{mech.x}` hole checked and removed.
+    /// `text` with each `{mech.x}` or `{last.crown}` hole checked and removed.
     fn strip_holes(&self, what: &str, text: &str) -> Result<String, String> {
         let mut out = String::new();
         let mut rest = text;
@@ -2891,7 +2891,7 @@ impl Content {
                 .find('}')
                 .ok_or_else(|| format!("arc: {what}: an unclosed `{{`"))?;
             let name = &rest[open + 1..open + close];
-            if !self.mechanisms.iter().any(|m| m.id == name) {
+            if name != LAST_CROWN && !self.mechanisms.iter().any(|m| m.id == name) {
                 return Err(format!("arc: {what}: `{{{name}}}` names no mechanism"));
             }
             rest = &rest[open + close + 1..];
@@ -2957,6 +2957,9 @@ impl Content {
             "burning" => When::Burning(work()?),
             "embers" => When::Embers(work()?),
             "counting" => When::Counting(work()?),
+            "took" => When::Last(work()?, LastCrown::Took),
+            "empty" => When::Last(work()?, LastCrown::Empty),
+            "dark" => When::Last(work()?, LastCrown::Dark),
             "holds" => When::Holds(unlock()?),
             "lacks" => When::Lacks(unlock()?),
             "gift" => When::Gift(match arg {
@@ -3059,6 +3062,8 @@ impl Content {
             inscriptions: self.inscriptions.iter().map(|i| i.text.clone()).collect(),
             mech_ids: self.mechanisms.iter().map(|m| m.id.clone()).collect(),
             mech_names: self.mechanisms.iter().map(|m| m.name.clone()).collect(),
+            last: LastCrown::None,
+            last_crown: "NOBODY YET".into(),
         })
     }
 
@@ -3529,6 +3534,22 @@ pub fn station_code(s: Station) -> u8 {
 /// The longest line a speaker says or a stone holds, bytes (one event).
 pub const ARC_TEXT_BYTES: usize = 280;
 
+/// The hole a stone spells the last crown's names in ([`ArcText::last_crown`]).
+pub const LAST_CROWN: &str = "last.crown";
+
+/// What the last island's crown did (`server/src/standings.rs`'s hall).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LastCrown {
+    /// No island behind this one had its hour.
+    #[default]
+    None,
+    /// It was not fed.
+    Dark,
+    /// It went, and took nobody.
+    Empty,
+    Took,
+}
+
 /// A speaker line's condition, against the works (`sim_core::works`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum When {
@@ -3540,6 +3561,9 @@ pub enum When {
     Embers(u8),
     /// Its quota is met and it is counting down (`works::WORK_COUNTDOWN`).
     Counting(u8),
+    /// It is sealed and has yet to wake, and this is what the last island's
+    /// did (`took:`, `empty:`, `dark:`).
+    Last(u8, LastCrown),
     Holds(u8),
     Lacks(u8),
     /// A gift topic's outcome, said by [`ArcText::gift_line`] and never by
@@ -3567,7 +3591,7 @@ pub enum Gift {
 }
 
 impl When {
-    pub fn holds(&self, works: &sim_core::works::Works) -> bool {
+    pub fn holds(&self, works: &sim_core::works::Works, last: LastCrown) -> bool {
         use sim_core::works::{WORK_COUNTDOWN, WORK_LIT, WORK_OPEN, WORK_SEALED};
         let w = |k: u8| works.w.get(k as usize).copied().unwrap_or_default();
         match *self {
@@ -3579,6 +3603,7 @@ impl When {
             When::Burning(k) => w(k).state == WORK_LIT && w(k).fuel > 0,
             When::Embers(k) => w(k).state == WORK_LIT && w(k).fuel == 0,
             When::Counting(k) => w(k).state == WORK_COUNTDOWN,
+            When::Last(k, did) => did == last && When::Sealed(k).holds(works, last),
             When::Holds(u) => sim_core::works::holds(works.unlocks, u),
             When::Lacks(u) => !sim_core::works::holds(works.unlocks, u),
             When::Gift(_) => false,
@@ -3611,6 +3636,10 @@ pub struct ArcText {
     pub speakers: Vec<SpeakerText>,
     /// Each inscription's text, `{mech.x}` holes and all.
     pub inscriptions: Vec<String>,
+    /// What the last crown did, and what a `{last.crown}` hole says of it in
+    /// the alphabet. The server's, from its hall.
+    pub last: LastCrown,
+    pub last_crown: String,
     pub mech_ids: Vec<String>,
     pub mech_names: Vec<String>,
 }
@@ -3622,7 +3651,7 @@ impl ArcText {
         topic
             .lines
             .iter()
-            .find(|(w, _)| w.holds(works))
+            .find(|(w, _)| w.holds(works, self.last))
             .map(|(_, s)| s.as_str())
     }
 
@@ -3647,7 +3676,8 @@ impl ArcText {
     }
 
     /// Inscription `k`'s text for this world: every `{mech.x}` replaced by
-    /// that mechanism's answer, digit by digit.
+    /// that mechanism's answer, digit by digit, and `{last.crown}` by whom
+    /// the last crown took.
     pub fn inscription(
         &self,
         k: usize,
@@ -3662,6 +3692,11 @@ impl ArcText {
             out.push_str(&rest[..open]);
             let close = rest[open..].find('}')?;
             let name = &rest[open + 1..open + close];
+            if name == LAST_CROWN {
+                out.push_str(&self.last_crown);
+                rest = &rest[open + close + 1..];
+                continue;
+            }
             let m = self.mech_ids.iter().position(|id| id == name)?;
             let def = mc.get(m)?;
             let answer = sim_core::mech::answers(salt, seed, m, def);

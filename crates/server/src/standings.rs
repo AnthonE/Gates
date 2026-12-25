@@ -88,6 +88,12 @@ pub const TOP: usize = 5;
 pub const MAX_ROWS: usize = crate::store::MAX_SAVED_PLAYERS;
 /// Deeds a wipe remembers by name, for the hall.
 pub const MAX_DEEDS: usize = 64;
+/// Names a wipe's crown keeps of each: whom it took, and who fed it.
+pub const MAX_CROWN: usize = 16;
+/// Names the stone in THE GATE's street spells.
+pub const STONE_NAMES: usize = 10;
+/// Names the join line says.
+const JOIN_NAMES: usize = 3;
 /// Longest label: the wire's name.
 pub const LABEL_MAX: usize = protocol::NAME_MAX_BYTES;
 /// Saves waiting for the writer. One is all that matters: the newest.
@@ -361,6 +367,11 @@ fn filable(key: &str) -> bool {
         && key.bytes().all(|b| b.is_ascii_graphic())
 }
 
+/// A file's free text, without control bytes.
+fn clean_line(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect()
+}
+
 /// A label the wire can carry: printable ASCII, cut to its length.
 fn clean_label(label: &str) -> String {
     label
@@ -385,6 +396,150 @@ pub struct HallLine {
     pub label: String,
 }
 
+impl HallLine {
+    /// The label, or the short address where an admin blanked it.
+    fn name(&self) -> String {
+        if self.label.is_empty() {
+            short_label(&self.key)
+        } else {
+            self.label.clone()
+        }
+    }
+}
+
+/// What the crown did at its hour (`ShardCore::crown_record`). `took` is
+/// people before agents and wallets only: a guest is one of `count`, and so
+/// is anybody past [`MAX_CROWN`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Crown {
+    pub went: bool,
+    /// How many it took, named or not.
+    pub count: u32,
+    /// `(key, label)`.
+    pub took: Vec<(String, String)>,
+    /// `(key, points, label)`, the most first.
+    pub fed: Vec<(String, u64, String)>,
+}
+
+impl Crown {
+    /// Its lines in a file, each opening with its word and then `at` (the
+    /// hall's wipe column; nothing in a wipe's own standings).
+    fn lines(&self, at: &str) -> String {
+        let mut t = format!("crown\t{at}{}\t{}\n", self.went as u8, self.count);
+        for (k, l) in &self.took {
+            t.push_str(&format!("took\t{at}{k}\t{l}\n"));
+        }
+        for (k, points, l) in &self.fed {
+            t.push_str(&format!("fed\t{at}{k}\t{points}\t{l}\n"));
+        }
+        t
+    }
+
+    /// One of [`Self::lines`]'s `took` or `fed` lines, its `at` gone.
+    fn read(&mut self, word: &str, rest: &str) {
+        let f: Vec<&str> = rest.splitn(3, '\t').collect();
+        match (word, f.as_slice()) {
+            ("took", [k, l @ ..]) if filable(k) && self.took.len() < MAX_CROWN => {
+                self.took.push((k.to_string(), clean_label(&l.join(" "))));
+            }
+            ("fed", [k, points, l @ ..]) if filable(k) && self.fed.len() < MAX_CROWN => {
+                let points = points.parse().unwrap_or(0);
+                self.fed
+                    .push((k.to_string(), points, clean_label(&l.join(" "))));
+            }
+            _ => {}
+        }
+    }
+
+    /// The `crown` line: `1|0` and how many.
+    fn head(rest: &str) -> Crown {
+        let (went, count) = rest.split_once('\t').unwrap_or((rest, "0"));
+        Crown {
+            went: went == "1",
+            count: count.parse().unwrap_or(0),
+            ..Crown::default()
+        }
+    }
+
+    /// Whom it took, by name, for chat: `HAZEL, ROOK and 3 more`.
+    fn said(&self, most: usize) -> String {
+        let names: Vec<&str> = self
+            .took
+            .iter()
+            .map(|(_, l)| l.as_str())
+            .filter(|l| !l.is_empty())
+            .take(most)
+            .collect();
+        let more = (self.count as usize).saturating_sub(names.len());
+        match (names.is_empty(), more) {
+            (_, 0) => names.join(", "),
+            (true, n) => format!("{n} with no name"),
+            (false, n) => format!("{} and {n} more", names.join(", ")),
+        }
+    }
+}
+
+/// `label` as a stone can spell it: the glyphs are A to Z and 0 to 9, and a
+/// name is one word.
+fn spelled(label: &str) -> String {
+    label
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(LABEL_MAX)
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+/// A deed the hall keeps: who, what, and which wipe.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HallDeed {
+    pub wipe: u32,
+    pub key: String,
+    pub label: String,
+    pub what: String,
+}
+
+/// `(the label's column, how many columns)` of each hall line that carries a
+/// name, by its word: what [`blanked`] edits.
+const NAMED: [(&str, usize, usize); 4] = [
+    ("podium", 6, 7),
+    ("took", 3, 4),
+    ("fed", 4, 5),
+    ("deed", 3, 5),
+];
+
+/// The hall's `text` with the label `name` emptied wherever it stands, and
+/// how many lines that was: `name` as it was typed in any case, or failing
+/// that as the stone spells it.
+fn blanked(text: &str, name: &str) -> (String, usize) {
+    let run = |is: &dyn Fn(&str) -> bool| {
+        let (mut out, mut n) = (String::with_capacity(text.len()), 0);
+        for line in text.lines() {
+            let word = line.split('\t').next().unwrap_or("");
+            let at = NAMED.iter().find(|(w, _, _)| *w == word);
+            let mut f: Vec<&str> = match at {
+                Some(&(_, _, cols)) => line.splitn(cols, '\t').collect(),
+                None => vec![line],
+            };
+            if let Some(l) = at.and_then(|&(_, col, _)| f.get_mut(col)) {
+                if !l.is_empty() && is(l) {
+                    *l = "";
+                    n += 1;
+                }
+            }
+            out.push_str(&f.join("\t"));
+            out.push('\n');
+        }
+        (out, n)
+    };
+    let typed = run(&|l| l.eq_ignore_ascii_case(name));
+    let glyphs = spelled(name);
+    if typed.1 > 0 || glyphs.is_empty() {
+        return typed;
+    }
+    run(&|l| spelled(l) == glyphs)
+}
+
 /// What earlier wipes left: every podium, and last wipe's island in full.
 #[derive(Clone, Debug, Default)]
 pub struct Hall {
@@ -403,6 +558,10 @@ pub struct Hall {
     /// `(wipe, key)` for every podium wallet that played that wipe as a
     /// declared agent. Wipes closed before the hall kept this read as human.
     pub agents: BTreeSet<(u32, String)>,
+    /// Every crown that had its hour, by wipe.
+    pub crowns: BTreeMap<u32, Crown>,
+    /// Every named deed, oldest first.
+    pub deeds: Vec<HallDeed>,
 }
 
 impl Hall {
@@ -412,6 +571,12 @@ impl Hall {
         let mut extracts: Vec<(u32, u64, String)> = Vec::new();
         if let Ok(text) = std::fs::read_to_string(hall_path(base)) {
             for line in text.lines() {
+                if let Some((word @ ("crown" | "took" | "fed" | "deed"), rest)) =
+                    line.split_once('\t')
+                {
+                    h.read_crown(word, rest);
+                    continue;
+                }
                 let fields: Vec<&str> = line.split('\t').collect();
                 if let ["agent", w, key] = fields.as_slice() {
                     if let Ok(w) = w.parse::<u32>() {
@@ -488,6 +653,72 @@ impl Hall {
         h
     }
 
+    /// A `crown`, `took`, `fed` or `deed` line, its word taken off.
+    fn read_crown(&mut self, word: &str, rest: &str) {
+        let Some((wipe, rest)) = rest.split_once('\t') else {
+            return;
+        };
+        let Ok(wipe) = wipe.parse::<u32>() else {
+            return;
+        };
+        match word {
+            "crown" => {
+                self.crowns.insert(wipe, Crown::head(rest));
+            }
+            "deed" => {
+                if let [key, label, what] = rest.splitn(3, '\t').collect::<Vec<_>>()[..] {
+                    self.deeds.push(HallDeed {
+                        wipe,
+                        key: key.to_string(),
+                        label: clean_label(label),
+                        what: clean_line(what),
+                    });
+                }
+            }
+            _ => {
+                if let Some(c) = self.crowns.get_mut(&wipe) {
+                    c.read(word, rest);
+                }
+            }
+        }
+    }
+
+    /// The newest crown that had its hour, and its wipe. A wipe an admin
+    /// called has none.
+    pub fn last_crown(&self) -> Option<(u32, &Crown)> {
+        self.crowns.last_key_value().map(|(&w, c)| (w, c))
+    }
+
+    /// `key`'s deeds across every wipe, oldest first.
+    pub fn deeds_of<'a>(&'a self, key: &'a str) -> impl DoubleEndedIterator<Item = &'a HallDeed> {
+        self.deeds.iter().filter(move |d| d.key == key)
+    }
+
+    /// What the stone says of the last crown, and which line the trader has
+    /// for it.
+    pub fn crown_words(&self) -> (content::bake::LastCrown, String) {
+        use content::bake::LastCrown;
+        let c = match self.last_crown() {
+            None => return (LastCrown::None, "NOBODY YET".into()),
+            Some((_, c)) if !c.went => return (LastCrown::Dark, "NOBODY".into()),
+            Some((_, c)) if c.count == 0 => return (LastCrown::Empty, "NOBODY".into()),
+            Some((_, c)) => c,
+        };
+        let mut names: Vec<String> = c
+            .took
+            .iter()
+            .map(|(_, l)| spelled(l))
+            .filter(|l| !l.is_empty())
+            .take(STONE_NAMES)
+            .collect();
+        match (c.count as usize).saturating_sub(names.len()) {
+            0 => {}
+            n if names.is_empty() => names.push(format!("{n} WITH NO NAME")),
+            n => names.push(format!("AND {n} MORE")),
+        }
+        (LastCrown::Took, names.join(" "))
+    }
+
     /// Last wipe's island podium, as a board.
     pub fn last_board(&self) -> Board {
         let mut b = Board {
@@ -501,7 +732,7 @@ impl Hall {
             .collect();
         podium.sort_by_key(|l| l.rank);
         for l in podium.into_iter().take(TOP) {
-            b.top.push((l.label.clone(), l.score));
+            b.top.push((l.name(), l.score));
             b.top_keys.push(l.key.clone());
         }
         b.ranks = self.last.clone();
@@ -646,6 +877,29 @@ pub fn saved_rows(base: &Path) -> BTreeMap<String, Saved> {
         .unwrap_or_default()
 }
 
+/// A saved standings file's deeds and its crown.
+fn read_deeds(text: &str) -> (Vec<(String, String)>, Option<Crown>) {
+    let mut deeds = Vec::new();
+    let mut crown: Option<Crown> = None;
+    for line in text.lines() {
+        match line.split_once('\t') {
+            Some(("deed", rest)) => {
+                if let Some((k, what)) = rest.split_once('\t').filter(|_| deeds.len() < MAX_DEEDS) {
+                    deeds.push((k.to_string(), clean_line(what)));
+                }
+            }
+            Some(("crown", rest)) => crown = Some(Crown::head(rest)),
+            Some((word @ ("took" | "fed"), rest)) => {
+                if let Some(c) = crown.as_mut() {
+                    c.read(word, rest);
+                }
+            }
+            _ => {}
+        }
+    }
+    (deeds, crown)
+}
+
 /// Whether wipe `wipe` is already closed into the hall beside `base`: its
 /// island placings are last wipe's, or a podium line names it. A second
 /// close would append its podiums and prizes again and sum them twice.
@@ -665,6 +919,8 @@ pub struct Closed {
     /// extracted: `(address, label, total, ticker)`.
     pub paid: Vec<(String, String, u64, String)>,
     pub ticker: String,
+    /// What the crown did, if it had its hour.
+    pub crown: Option<Crown>,
 }
 
 /// What one wallet is owed in one coin: the total, and what it is for.
@@ -804,6 +1060,26 @@ pub fn close_wipe(
             .and_then(|_| write_atomic(&payout_path(base, wipe, "json"), &json))
             .map_err(|e| format!("payout {}: {e}", base.display()))?;
     }
+    // The deeds, and the crown last: a build from before these lines skips
+    // them (`Hall::load`).
+    let (deeds, crown) = read_deeds(&text);
+    let named = deeds.iter().map(|(k, _)| k);
+    let of = crown.iter().flat_map(|c| {
+        let took = c.took.iter().map(|(k, _)| k);
+        took.chain(c.fed.iter().map(|(k, _, _)| k))
+    });
+    for key in named.chain(of) {
+        if rows.iter().any(|r| r.agent && r.key == *key) {
+            agents.insert(key.clone());
+        }
+    }
+    for (key, what) in &deeds {
+        hall.push_str(&format!("deed\t{wipe}\t{key}\t{}\t{what}\n", label_of(key)));
+    }
+    if let Some(c) = &crown {
+        hall.push_str(&c.lines(&format!("{wipe}\t")));
+    }
+    closed.crown = crown;
     for key in &agents {
         hall.push_str(&format!("agent\t{wipe}\t{key}\n"));
     }
@@ -837,6 +1113,14 @@ pub fn discord_text(wipe: u32, c: &Closed, next: Option<&str>) -> String {
                 podium.join("  ·  ")
             ));
         }
+    }
+    match &c.crown {
+        Some(c) if c.went && c.count > 0 => {
+            t.push_str(&format!("**It took**  {}\n", c.said(MAX_CROWN)));
+        }
+        Some(c) if c.went => t.push_str("It went empty.\n"),
+        Some(_) => t.push_str("Nothing went.\n"),
+        None => {}
     }
     if !c.paid.is_empty() {
         let paid: Vec<String> = c
@@ -948,6 +1232,8 @@ pub struct Standings {
     rows: BTreeMap<String, Row>,
     /// `(who, what)`: "lit THE CRUCIBLE".
     deeds: Vec<(String, String)>,
+    /// What the crown did, once it has had its hour.
+    crown: Option<Crown>,
     /// This wipe's number (wipes so far + 1).
     pub wipe: u32,
     pub hall: Hall,
@@ -987,6 +1273,7 @@ impl Standings {
             pending: None,
             rows: BTreeMap::new(),
             deeds: Vec::new(),
+            crown: None,
             wipe: 1,
             hall: Hall::default(),
             boards: Default::default(),
@@ -1088,12 +1375,10 @@ impl Standings {
                         }
                     }
                 }
-                Some(&"deed") if f.len() >= 3 && self.deeds.len() < MAX_DEEDS => {
-                    self.deeds.push((f[1].to_string(), f[2].to_string()));
-                }
                 _ => {}
             }
         }
+        (self.deeds, self.crown) = read_deeds(text);
     }
 
     /// The row for `key`, made if there is room. `label` refreshes it when
@@ -1180,6 +1465,43 @@ impl Standings {
         if let Some(what) = what.filter(|_| self.deeds.len() < MAX_DEEDS) {
             self.deeds.push((key.to_string(), what.replace('\t', " ")));
         }
+    }
+
+    /// The crown had its hour: kept for the hall, and scored on no board.
+    pub fn set_crown(&mut self, mut crown: Crown) {
+        crown.took.truncate(MAX_CROWN);
+        crown.fed.truncate(MAX_CROWN);
+        let took = crown.took.iter_mut().map(|(k, l)| (k, l));
+        for (k, l) in took.chain(crown.fed.iter_mut().map(|(k, _, l)| (k, l))) {
+            *l = clean_label(l);
+            if l.is_empty() {
+                *l = short_label(k);
+            }
+        }
+        self.crown = Some(crown);
+        self.dirty = true;
+    }
+
+    /// `/hall blank <name>`: that label emptied in everything the hall keeps,
+    /// on disk and in memory. How many lines it was on.
+    pub fn hall_blank(&mut self, name: &str) -> std::io::Result<usize> {
+        let Some(base) = self.base.as_deref() else {
+            return Ok(0);
+        };
+        let path = hall_path(base);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e),
+        };
+        let (text, n) = blanked(&text, name.trim());
+        if n > 0 {
+            write_atomic(&path, &text)?;
+            self.hall = Hall::load(base);
+            self.last_board = self.hall.last_board();
+            self.dirty = true;
+        }
+        Ok(n)
     }
 
     /// A player killed another at world tick `now`. Either side may be
@@ -1445,6 +1767,9 @@ impl Standings {
         for (k, what) in &self.deeds {
             t.push_str(&format!("deed\t{k}\t{what}\n"));
         }
+        if let Some(c) = &self.crown {
+            t.push_str(&c.lines(""));
+        }
         t
     }
 
@@ -1554,12 +1879,64 @@ impl Standings {
                 BOARD_NAMES[l.board as usize],
                 l.rank,
                 l.score,
-                esc(&l.label),
+                esc(&l.name()),
                 wallet(Some(&l.key)),
                 self.hall.was_agent(l.wipe, &l.key)
             ));
         }
-        j.push_str("]}");
+        // The crowns behind this island, newest first, and the deeds of the
+        // same wipes. A blanked name is one of `count` and not listed.
+        let who = |wipe: u32, key: &str, label: &str| {
+            format!(
+                "{{\"name\":\"{}\"{},\"agent\":{}",
+                esc(label),
+                wallet(Some(key)),
+                self.hall.was_agent(wipe, key)
+            )
+        };
+        let crowns: Vec<String> = self
+            .hall
+            .crowns
+            .iter()
+            .rev()
+            .take(Self::HALL_WIPES)
+            .map(|(&w, c)| {
+                let took = c.took.iter().filter(|(_, l)| !l.is_empty());
+                let took: Vec<String> = took.map(|(k, l)| who(w, k, l) + "}").collect();
+                let fed = c.fed.iter().filter(|(_, _, l)| !l.is_empty());
+                let fed: Vec<String> = fed
+                    .map(|(k, p, l)| format!("{},\"points\":{p}}}", who(w, k, l)))
+                    .collect();
+                format!(
+                    "{{\"wipe\":{w},\"went\":{},\"count\":{},\"took\":[{}],\"fed\":[{}]}}",
+                    c.went,
+                    c.count,
+                    took.join(","),
+                    fed.join(",")
+                )
+            })
+            .collect();
+        let from = self.wipe.saturating_sub(Self::HALL_WIPES as u32);
+        let deeds: Vec<String> = self
+            .hall
+            .deeds
+            .iter()
+            .rev()
+            .filter(|d| d.wipe >= from && !d.label.is_empty())
+            .map(|d| {
+                format!(
+                    "{},\"wipe\":{},\"did\":\"{}\"}}",
+                    who(d.wipe, &d.key, &d.label),
+                    d.wipe,
+                    esc(&d.what)
+                )
+            })
+            .collect();
+        j.push_str(&format!(
+            "],\"crowns\":[{}],\"hall_deeds\":[{}]}}",
+            crowns.join(","),
+            deeds.join(",")
+        ));
         j
     }
 
@@ -1621,7 +1998,7 @@ impl Standings {
     pub fn join_lines(&self, key: Option<&str>) -> Vec<String> {
         let mut out = Vec::new();
         if let Some(w) = self.hall.last_winner(BOARD_ISLAND) {
-            out.push(format!("wipe {} went to {}", w.wipe, w.label));
+            out.push(format!("wipe {} went to {}", w.wipe, w.name()));
             if let Some((rank, _)) = key.and_then(|k| self.hall.last.get(k)) {
                 out.push(format!("you finished #{rank} of {}", self.hall.last_of));
             }
@@ -1636,9 +2013,25 @@ impl Standings {
                 ));
             }
         }
+        // Last wipe's crown only: an older one's names are the stone's.
+        match self.hall.last_crown() {
+            None => out.push("the crown has taken nobody yet".into()),
+            Some((w, c)) if w == self.hall.last_wipe => out.push(match (c.went, c.count) {
+                (false, _) => "the crown stayed dark, and nothing went".into(),
+                (true, 0) => "the crown went, and took nobody".into(),
+                (true, _) if key.is_some_and(|k| c.took.iter().any(|(t, _)| t == k)) => {
+                    "the crown went, and it took you".into()
+                }
+                (true, _) => format!("the crown took {}", c.said(JOIN_NAMES)),
+            }),
+            Some(_) => {}
+        }
         let Some(key) = key else {
             return out;
         };
+        if let Some(d) = self.hall.deeds_of(key).next_back() {
+            out.push(format!("your hall: {}, wipe {}", d.what, d.wipe));
+        }
         let (podiums, best) = self.hall.career(key);
         if let Some((rank, _, _)) = best {
             out.push(format!(
@@ -1760,6 +2153,126 @@ mod tests {
         assert_eq!(s.board(BOARD_ISLAND).of("0xbbbb"), Some((1, 60)));
         assert_eq!(s.board(BOARD_HOARD).ranked, 0);
         assert!(!s.rebuild(), "nothing moved, nothing rebuilt");
+    }
+
+    /// The crown and the deeds go from the wipe's own file into the hall once,
+    /// a restart between; the join line, the stone and the wipe post read
+    /// them there, a build that knows none of it still reads its podiums, and
+    /// an admin takes a name off all of it.
+    #[test]
+    fn a_wipes_crown_and_deeds_outlive_it() {
+        use content::bake::LastCrown;
+        let dir = std::env::temp_dir().join(format!("gates-crown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = dir.join("world.bin");
+        let open = |wipe| Standings::open(rules(), Prizes::default(), Some(&base), wipe);
+        let first = open(1);
+        assert_eq!(
+            first.hall.crown_words(),
+            (LastCrown::None, "NOBODY YET".into())
+        );
+        assert!(first
+            .join_lines(None)
+            .contains(&"the crown has taken nobody yet".into()));
+
+        let mut s = open(1);
+        s.gave(ALICE, "Ali-ce", 0, 500);
+        s.deed(ALICE, "", 600, Some("lit THE CRUCIBLE"));
+        s.deed(ALICE, "", 600, Some("lit THE SEVERED GATE"));
+        s.minute(BOT, "BOT", true);
+        s.set_crown(Crown {
+            went: true,
+            count: 5,
+            took: vec![
+                (ALICE.into(), "Ali-ce".into()),
+                (CAROL.into(), "\tBig  Al\u{e9}".into()),
+                (BOT.into(), "BOT".into()),
+            ],
+            fed: vec![(BOT.into(), 40, "BOT".into())],
+        });
+        s.save_now().unwrap();
+        let s = open(1);
+        assert_eq!(s.crown.as_ref().map(|c| c.took.len()), Some(3));
+        s.save_now().unwrap();
+        let closed = close_wipe(&base, 1, &Prizes::default(), &Exits::default()).unwrap();
+        assert!(discord_text(1, &closed, None).contains("**It took**  Ali-ce, Big  Al, BOT and 2"));
+
+        let mut s = open(2);
+        assert!(
+            s.crown.is_none() && s.deeds().is_empty(),
+            "last wipe's file"
+        );
+        let hall = &s.hall;
+        assert_eq!(hall.last_crown(), Some((1, closed.crown.as_ref().unwrap())));
+        assert_eq!(hall.deeds_of(ALICE).count(), 2);
+        assert_eq!(hall.career(ALICE).0, 2, "its podiums");
+        assert!(hall.was_agent(1, BOT));
+        assert_eq!(
+            hall.crown_words(),
+            (LastCrown::Took, "ALICE BIGAL BOT AND 2 MORE".into())
+        );
+        let hears = |s: &Standings, key, line: &str| s.join_lines(key).iter().any(|l| l == line);
+        assert!(hears(&s, Some(ALICE), "the crown went, and it took you"));
+        assert!(hears(
+            &s,
+            Some(ALICE),
+            "your hall: lit THE SEVERED GATE, wipe 1"
+        ));
+        assert!(hears(
+            &s,
+            None,
+            "the crown took Ali-ce, Big  Al, BOT and 2 more"
+        ));
+        let v: serde_json::Value = serde_json::from_str(&s.json()).unwrap();
+        assert_eq!(v["crowns"][0]["took"][2]["agent"], true);
+        assert_eq!(v["crowns"][0]["fed"][0]["points"], 40);
+        assert_eq!(v["hall_deeds"][0]["did"], "lit THE SEVERED GATE");
+
+        // As the stone spells it, on podiums, deeds and the crown at once.
+        assert_eq!(s.hall_blank("nobody").unwrap(), 0);
+        assert!(s.hall_blank("ALICE").unwrap() >= 5);
+        for s in [&s, &open(2)] {
+            assert_eq!(s.hall.crown_words().1, "BIGAL BOT AND 3 MORE");
+            assert!(!s.json().contains("Ali-ce"));
+            assert!(!s.join_lines(None).iter().any(|l| l.contains("Ali-ce")));
+            assert_eq!(s.board(BOARD_LAST).top[0].0, short_label(ALICE));
+        }
+
+        // The next one stayed dark; then an admin's wipe, whose crown never
+        // had its hour: the stone keeps the last one, the join line does not.
+        s.minute(ALICE, "ALICE", false);
+        s.set_crown(Crown::default());
+        s.save_now().unwrap();
+        close_wipe(&base, 2, &Prizes::default(), &Exits::default()).unwrap();
+        let mut s = open(3);
+        assert_eq!(s.hall.crown_words(), (LastCrown::Dark, "NOBODY".into()));
+        let dark = "the crown stayed dark, and nothing went";
+        assert!(hears(&s, None, dark));
+        s.gave(ALICE, "ALICE", 0, 500);
+        s.save_now().unwrap();
+        close_wipe(&base, 3, &Prizes::default(), &Exits::default()).unwrap();
+        let s = open(4);
+        assert_eq!(s.hall.crown_words().0, LastCrown::Dark);
+        assert!(!hears(&s, None, dark));
+
+        // Ten of the longest names, and nobody with one.
+        let mut hall = Hall::default();
+        let took = (0..16).map(|i| (format!("0x{i:040x}"), "W".repeat(LABEL_MAX)));
+        let mut c = Crown {
+            went: true,
+            count: 100,
+            took: took.collect(),
+            fed: Vec::new(),
+        };
+        hall.crowns.insert(1, c.clone());
+        let words = hall.crown_words().1;
+        assert_eq!(words.matches("WWW ").count(), STONE_NAMES);
+        assert!(words.ends_with(" AND 90 MORE") && words.len() < 250);
+        c.took.clear();
+        hall.crowns.insert(1, c);
+        assert_eq!(hall.crown_words().1, "100 WITH NO NAME");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1884,8 +2397,9 @@ mod tests {
         assert_eq!(lines[1], "you finished #3 of 3");
         assert_eq!(lines[2], "98 JUNK extracted last wipe");
         assert_eq!(lines[3], "you won 350 ELO - check your wallet");
-        assert_eq!(lines[4], "your hall: 2 podiums, best #2");
-        assert_eq!(lines[5], "ELO to the top 2 of each board");
+        assert_eq!(lines[4], "the crown has taken nobody yet");
+        assert_eq!(lines[5], "your hall: 2 podiums, best #2");
+        assert_eq!(lines[6], "ELO to the top 2 of each board");
         for l in &lines {
             assert!(
                 l.len() + 9 <= protocol::CHAT_MAX_BYTES,
