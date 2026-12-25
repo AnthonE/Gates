@@ -10,10 +10,12 @@ use sim_core::input::{InputFrame, BTN_JUMP, BTN_SPRINT};
 use sim_core::lab::{self, FLOOR_Y, LABS, LAB_DOOR_BIT};
 use sim_core::landmark::{self, Landmark};
 use sim_core::limits::{MAX_LABS, TICK_HZ};
+use sim_core::mob::{self, MobContent};
 use sim_core::movement::{self, quant_xz, quant_y, Body, POS_XZ_Q, POS_Y_Q};
 use sim_core::nav::{Ground, Nav, NavPath};
 use sim_core::occupy::Scratch;
 use sim_core::terrain::{self, ScatterTable, CELL_SIZE};
+use sim_core::world::{Command, World};
 
 const SHIPPED: u64 = 20_260_731;
 const SEEDS: [u64; 6] = [SHIPPED, 1, 7, 11, 42, 1234];
@@ -409,9 +411,8 @@ fn a_body_thrown_about_a_lab_stays_in_it() {
                             ly < 1.4,
                             "seed {seed} lab {k}: up at ({lx:.2}, {ly:.2}, {lz:.2})"
                         );
-                        if !seal_open && lab.seal.is_some() {
+                        if let (false, Some(leaf)) = (seal_open, lab.seal) {
                             let v = lab.vault;
-                            let leaf = lab.seal.unwrap();
                             let inside = ly < v[4] && lz < (leaf[2] + leaf[5]) * 0.5;
                             assert_eq!(
                                 inside && ly < FLOOR_Y - 1.0,
@@ -451,5 +452,194 @@ fn the_ground_over_a_lab_is_walked_as_it_was() {
             let r = go(seed, &mut sc, &mut nav, 0, &m, &mut b, goal, 1.5);
             assert!(r.is_ok(), "seed {seed} lab {k}: {r:?}");
         }
+    }
+}
+
+/// The labs lie across the island, not round its middle, and never two
+/// under one host.
+#[test]
+fn the_shipped_labs_lie_far_apart() {
+    let have = labs(&terrain::haven(SHIPPED));
+    for (i, (_, a)) in have.iter().enumerate() {
+        for (_, b) in &have[..i] {
+            let d = ((a.x - b.x).powi(2) + (a.z - b.z).powi(2)).sqrt();
+            assert!(d > 850.0, "two labs {d:.0} m apart");
+        }
+    }
+}
+
+/// `mob::kind_of` answers a dweller's species from a const table beside the
+/// prefabs': the two agree, and every home has a slot.
+#[test]
+fn the_dwellers_slots_match_their_homes() {
+    let mut i = 0;
+    for (k, lab) in LABS.iter().enumerate() {
+        for (n, d) in lab.dwell.iter().enumerate() {
+            assert_eq!(lab::dweller(i), Some((k, n, d.3)));
+            assert_eq!(mob::kind_of(mob::LAB_SLOT0 + i), d.3);
+            i += 1;
+        }
+    }
+    assert_eq!(lab::dweller(i), None);
+}
+
+/// Light a work past act II: THE SEVERED GATE is open.
+fn open_gate(w: &mut World) {
+    use sim_core::works::{WorksContent, WORK_LIT};
+    let mut wc = WorksContent::EMPTY;
+    wc.count = 1;
+    wc.defs[0].act = 3;
+    wc.defs[0].floor = 1;
+    w.works_def = wc;
+    w.works.w[0].state = WORK_LIT;
+    w.works.refresh(&w.works_def);
+    assert!(w.works.gate_open(&w.works_def), "the Gate is not open");
+}
+
+fn dwellers(w: &World) -> impl Iterator<Item = (usize, &mob::Mob)> {
+    w.mobs
+        .m
+        .iter()
+        .enumerate()
+        .filter(|(s, _)| mob::is_lab_slot(*s))
+}
+
+/// **The dwellers wait for the Gate, then keep their lab.** Enrolled and
+/// shut in until THE SEVERED GATE opens; the tick it does, the labs' doors
+/// stand open and every dweller is up on its own floor; half a minute on,
+/// each is still in its lab. A lab this island has not got stands up none.
+#[test]
+fn the_dwellers_stand_up_in_their_labs_once_the_gate_opens_and_stay() {
+    for seed in [SHIPPED, 11] {
+        let mut w = World::new(seed);
+        w.mob = MobContent::probe_fixture();
+        let want: usize = labs(&w.haven)
+            .iter()
+            .map(|(k, _)| LABS[*k].dwell.len())
+            .sum();
+        for _ in 0..10 * TICK_HZ as u64 {
+            w.tick(&[]);
+        }
+        assert_eq!(w.card_door_bits & LAB_DOOR_BIT, 0, "the labs are open");
+        assert_eq!(dwellers(&w).filter(|(_, m)| m.homed).count(), want);
+        assert_eq!(dwellers(&w).filter(|(_, m)| m.alive).count(), 0);
+
+        open_gate(&mut w);
+        w.tick(&[]);
+        assert_ne!(w.card_door_bits & LAB_DOOR_BIT, 0);
+        assert_eq!(dwellers(&w).filter(|(_, m)| m.alive).count(), want);
+        for t in 0..30 * TICK_HZ as u64 {
+            for (s, d) in dwellers(&w).filter(|(_, m)| m.alive) {
+                let (k, n, _) = lab::dweller(s - mob::LAB_SLOT0).unwrap();
+                let m = lab::host(&w.haven.marks, k).unwrap();
+                let (x, y, z) = local(m, &d.body);
+                if t == 0 {
+                    let home = LABS[k].dwell[n];
+                    assert!((y - home.1).abs() < 0.2, "dweller {s} up on another floor");
+                }
+                assert!(
+                    LABS[k].over_pit(x, z, 0.0) && y < 0.2,
+                    "seed {seed}: dweller {s} left lab {k}: ({x:.2}, {y:.2}, {z:.2})"
+                );
+            }
+            w.tick(&[]);
+        }
+        assert_eq!(dwellers(&w).filter(|(_, m)| m.alive).count(), want);
+    }
+}
+
+/// **Nothing down there notices a player through the rock**, nor one on
+/// another level: a player on the court over the deep lab's hall, then in
+/// its lower hall, draws none of the hall's dwellers; one in the hall does.
+#[test]
+fn a_dweller_notices_nobody_through_rock() {
+    let noticed = |ly: f32| {
+        let mut w = World::new(SHIPPED);
+        w.mob = MobContent::probe_fixture();
+        open_gate(&mut w);
+        w.tick(&[Command::Join { id: 1 }]);
+        let m = *lab::host(&w.haven.marks, 2).unwrap();
+        // Two metres from the hall's dweller, over it or under it.
+        let home = mob::LAB_SLOT0 + LABS[0].dwell.len() + LABS[1].dwell.len();
+        for _ in 0..3 * TICK_HZ as u64 {
+            w.players[0].body = stand(&m, -1.5, ly, -4.0);
+            w.tick(&[]);
+            if w.mobs.m[home].target == 0 {
+                return true;
+            }
+        }
+        false
+    };
+    assert!(!noticed(0.06), "noticed on the court");
+    assert!(!noticed(lab::DEEP_Y), "noticed a level down");
+    assert!(noticed(FLOOR_Y), "not noticed in its own hall");
+}
+
+/// A lab's boxes collide only where the door is shut: the leaf stops a body
+/// with the bit clear and not with it set, and nothing else knows the mask.
+#[test]
+fn only_the_door_follows_the_mask() {
+    let h = terrain::haven(SHIPPED);
+    for (k, m) in labs(&h) {
+        let (dx, dz) = LABS[k].door;
+        let stops = |doors: u32, lx: f32, lz: f32| {
+            let (x, z) = landmark::to_world(&m, lx, lz);
+            lab::blocks(&h.marks, doors, x, z, m.y + 0.1, 0.3, 1.7)
+        };
+        assert!(stops(0, dx, dz + 0.3));
+        assert!(!stops(LAB_DOOR_BIT, dx, dz + 0.3));
+        assert!(stops(0, dx - 2.7, dz + 5.0));
+        assert!(stops(LAB_DOOR_BIT, dx - 2.7, dz + 5.0));
+    }
+}
+
+/// **No bite through a partition.** A dweller held at the hall's wall is a
+/// metre from the hall across it, inside a stray's reach; the line between
+/// them is walled. Across a room, through a doorway and down the stair (at
+/// the higher body's feet) it is not.
+#[test]
+fn a_bite_never_crosses_a_lab_wall() {
+    let h = terrain::haven(SHIPPED);
+    let m = *lab::host(&h.marks, 0).unwrap();
+    let line = |a: (f32, f32), b: (f32, f32), ly: f32| {
+        let (x0, z0) = landmark::to_world(&m, a.0, a.1);
+        let (x1, z1) = landmark::to_world(&m, b.0, b.1);
+        lab::walled(&h.marks, LAB_DOOR_BIT, x0, z0, x1, z1, m.y + ly)
+    };
+    // The hall's wall, and the wall between the rooms.
+    assert!(line((-1.5, -0.4), (-1.5, -1.6), FLOOR_Y));
+    assert!(line((-0.6, 3.5), (0.6, 3.5), FLOOR_Y));
+    // Inside one room, and through the hall's west doorway.
+    assert!(!line((-3.5, 3.5), (-3.5, 1.5), FLOOR_Y));
+    assert!(!line((-3.8, -0.4), (-3.8, -1.6), FLOOR_Y));
+    // Down the stair: two treads apart, walked at the upper one's feet.
+    assert!(!line((5.7, -14.75), (5.7, -13.75), 0.1 - 0.5 * 6.0));
+}
+
+/// A drum on a keep's court over a lab stands on the court, where the
+/// client draws it and an arrow is aimed, not on the pit's floor.
+#[test]
+fn a_drum_over_a_lab_stands_on_the_lid() {
+    use sim_core::mech::{Drums, MechContent};
+    use sim_core::spot::{Spot, SITE_LANDMARK0};
+    let h = terrain::haven(SHIPPED);
+    let m = lab::host(&h.marks, 0).unwrap();
+    let mut mc = MechContent::probe_fixture();
+    mc.count = 1;
+    let mut spot = Spot {
+        site: SITE_LANDMARK0 + m.kind as u8,
+        nth: 0,
+        x_cm: 0,
+        y_cm: 0,
+        z_cm: 0,
+    };
+    while sim_core::spot::world(&h, &spot).is_some_and(|p| (p.0 - m.x).abs() > 1.0) {
+        spot.nth += 1;
+    }
+    mc.defs[0].spot = spot;
+    let drums = Drums::stand(&mc, SHIPPED, &h);
+    assert!(drums.n > 0);
+    for d in &drums.d[..drums.n] {
+        assert_eq!(d.y, m.y);
     }
 }

@@ -430,7 +430,8 @@ pub fn spawn(
         let turn = Quat::from_rotation_y(site_yaw(&world.haven, &w.def.spot) + look.turn);
         let ground = |at: Vec3| {
             let p = turn * at;
-            sim_core::terrain::ground(world.seed, &world.haven, x + p.x, z + p.z)
+            // The court, not the lab cut under it.
+            sim_core::terrain::ground_lid(world.seed, &world.haven, x + p.x, z + p.z)
         };
         let (mut lo, mut hi) = (f32::MAX, f32::MIN);
         for (sx, sz) in [

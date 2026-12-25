@@ -277,7 +277,7 @@ pub fn drive(
         travel.advance(fall, drift, time.delta_secs());
     }
     if let Some(handle) = handle {
-        let want = params_for(&weather, &travel);
+        let want = params_for(&weather.underground(), &travel);
         let stale = rain.get(&handle.0).is_some_and(|m| m.params != want);
         if stale {
             if let Some(m) = rain.get_mut(&handle.0) {

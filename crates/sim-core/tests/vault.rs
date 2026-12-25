@@ -36,7 +36,7 @@ fn slot_at(seed: u64, table: &ScatterTable, h: &terrain::Haven, x: f32, z: f32) 
 }
 
 /// Every vault this seed authors, as scatter seats it, with what it stands
-/// at: the landmarks' (one each), the town's and the ziggurat's.
+/// at: the landmarks' (one each), the town's, the ziggurat's and the labs'.
 fn authored(seed: u64, h: &terrain::Haven) -> Vec<(Option<LandmarkKind>, String, Slot)> {
     let table = ScatterTable::alpha_default();
     let mut out = Vec::new();
@@ -60,6 +60,15 @@ fn authored(seed: u64, h: &terrain::Haven) -> Vec<(Option<LandmarkKind>, String,
         let (x, _, z, _, occ) = sim_core::monument::crate_world(&h.ziggurat, k).unwrap();
         if occ == Occupant::Vault && h.ziggurat.live {
             out.push((None, "ziggurat".into(), slot_at(seed, &table, h, x, z)));
+        }
+    }
+    for m in h.marks.iter().filter(|m| m.live && m.lab != 0) {
+        let mut c = 0;
+        while let Some((x, _, z, _, occ)) = sim_core::lab::crate_world(m, c) {
+            c += 1;
+            if occ == Occupant::Vault {
+                out.push((None, "lab".into(), slot_at(seed, &table, h, x, z)));
+            }
         }
     }
     out

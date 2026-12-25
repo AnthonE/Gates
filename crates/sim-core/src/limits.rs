@@ -1570,15 +1570,16 @@ const _: () = assert!(MAX_MOBS <= 256);
 /// no spawn path can ask for a thirteenth. Proposed default.
 pub const MAX_STRAYS: usize = 12;
 
-/// The strays kept in the lab under the island (`lab.rs`, `ARC.md` act IV):
-/// a block of their own at the top of the strays' (`mob::LAB_SLOT0`), each
-/// homed in a room and leashed to the lab, standing up only once THE
-/// SEVERED GATE opens its door. On top of [`MAX_STRAYS`], so the roaming
-/// count is unmoved. Proposed default.
+/// What is kept in the labs under the island (`lab.rs`, `ARC.md` act IV):
+/// a block of slots at the top of the strays' (`mob::LAB_SLOT0`), each homed
+/// in a room and leashed to its lab, standing up only once THE SEVERED GATE
+/// opens the doors. On top of [`MAX_STRAYS`], so the roaming count is
+/// unmoved. The prefabs use 14 (`lab::dweller`; a const block there holds
+/// them to this). Proposed default.
 pub const MAX_LAB_DWELLERS: usize = 16;
 
-/// The lab's own containers (`lab::CRATES`), seated on its floor. The const
-/// block in `lab.rs` holds the table to it.
+/// One lab's own containers (`lab::Lab::crates`), seated on its floor. The
+/// const block in `lab.rs` holds every table to it.
 pub const MAX_LAB_CRATES: usize = 3;
 /// Lab prefabs, one of each on an island that has its host.
 pub const MAX_LABS: usize = 3;

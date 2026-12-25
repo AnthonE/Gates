@@ -1450,13 +1450,15 @@ pub use voice::{
 /// `BAG_KIND_BODY` to 6, and `SUB_WORK` admits `WORK_EV_CONVOY` (7), its
 /// `by` a `works::CONVOY_*` code rather than a player.
 ///
-/// Still v158: `SUB_CARD_DOORS` carries `lab::DOOR_BITS` (4) bits, the lab's
+/// Still v158: `SUB_CARD_DOORS` carries 4 bits, the lab's
 /// door (`lab::LAB_DOOR_BIT`) after the three card doors, and the strays'
 /// block grows by the lab's dwellers (`mob::LAB_SLOT0`), moving the
 /// carriers' slots down by as many.
 ///
 /// v159 — the batch for the 31 December wipe. Every wire change in it rides
-/// this one number.
+/// this one number. `SUB_CARD_DOORS` is 7 bits (`lab::DOOR_BITS`): a seal a
+/// lab after the labs' one door bit; and three labs' dwellers move the
+/// strays' and the carriers' slots down by 12.
 pub const PROTO_VER: u16 = 159;
 
 /// Low bits of a player id that name its connection slot (v155). The rest,

@@ -1159,7 +1159,8 @@ pub struct BlightCache {
 
 impl BlightCache {
     /// The cache for `seed`, at the carved ground the sim reads the spread
-    /// at (`terrain::ground`), not the raw surface the base map shades.
+    /// at, not the raw surface the base map shades, and over a lab the lid
+    /// (`terrain::ground_lid`): a map draws the island's surface.
     pub fn new(seed: u64, haven: &Haven, size: usize) -> Self {
         let step = ISLAND_SIZE / size as f32;
         let half = step * 0.5;
@@ -1171,7 +1172,7 @@ impl BlightCache {
             for i in 0..size {
                 let x = half + i as f32 * step;
                 let k = j * size + i;
-                h[k] = terrain::ground_memo(&mut lat, seed, haven, x, z);
+                h[k] = terrain::ground_lid_memo(&mut lat, seed, haven, x, z);
                 if h[k] > SEA_LEVEL {
                     n[k] = terrain::fel_wander_memo(&mut lat, seed, x, z);
                 }

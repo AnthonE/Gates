@@ -222,7 +222,7 @@ impl Drums {
                         mech: k as u8,
                         dial: d as u8,
                         x,
-                        y: crate::terrain::ground(seed, haven, x, z),
+                        y: crate::terrain::ground_lid(seed, haven, x, z),
                         z,
                     };
                     out.n += 1;

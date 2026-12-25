@@ -606,8 +606,8 @@ const _: () = {
         k += 1;
     }
     assert!(LANDMARK_CELLS * LANDMARK_CELLS == LANDMARKS);
-    // The island's vaults fit their cap — one a landmark, the town's and the
-    // ziggurat's (`limits::MAX_VAULTS`) — and leave the world-container
+    // The island's vaults fit their cap — one a landmark, the town's, the
+    // ziggurat's and the labs' (`limits::MAX_VAULTS`) — and leave the world-container
     // store most of its room.
     let mut zig = 0;
     let mut i = 0;
@@ -617,7 +617,20 @@ const _: () = {
         }
         i += 1;
     }
-    assert!(LANDMARKS + 1 + zig <= crate::limits::MAX_VAULTS);
+    let mut labs = 0;
+    let mut k = 0;
+    while k < crate::limits::MAX_LABS {
+        let crates = crate::lab::LABS[k].crates;
+        let mut i = 0;
+        while i < crates.len() {
+            if matches!(crates[i].4, Occupant::Vault) {
+                labs += 1;
+            }
+            i += 1;
+        }
+        k += 1;
+    }
+    assert!(LANDMARKS + 1 + zig + labs <= crate::limits::MAX_VAULTS);
     assert!(crate::limits::MAX_VAULTS * 3 <= crate::limits::MAX_WORLD_CONTS);
 };
 

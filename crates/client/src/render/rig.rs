@@ -674,6 +674,10 @@ pub const NIGHT_DIP: f32 = 0.35;
 /// [`NEW_MOON_SHARE`] ([`night_light`]).
 pub const NIGHT_AMBIENT_LUX: f32 = 60.0;
 
+/// The ambient left in a lab's rooms, lux: enough to tell a wall from a
+/// doorway between the lamps, whatever the hour or the moon. **(knob)**
+pub const BELOW_AMBIENT_LUX: f32 = NIGHT_AMBIENT_LUX * 0.25;
+
 /// How much of [`NIGHT_AMBIENT_LUX`] a moonless night keeps: starlight and
 /// the air's own glow. Low enough that a new moon is the night a torch is
 /// for; not zero, so it is the darkest the tuned night goes rather than a
@@ -1095,12 +1099,19 @@ pub fn day_night(
 ) {
     let day_tick = pin.day_tick(feed.server_tick_est, &feed.env);
     let frac = sim_core::world::day_frac(day_tick);
-    let light = daylight(frac);
-    let lux_share = sun_lux(frac);
     let elev = sun_elevation(frac);
-    let w = weather.as_deref().copied().unwrap_or_default();
+    let w = weather
+        .as_deref()
+        .copied()
+        .unwrap_or_default()
+        .underground();
+    // Down a lab there is no day: the sun, the sky's fill and the weather go
+    // with the stair, and the eye is the night's, a lamp's and a torch's.
+    let below = w.below;
+    let light = daylight(frac) * (1.0 - below);
+    let lux_share = sun_lux(frac) * (1.0 - below);
     let occ = w.occlusion();
-    let g = flame_gain(frac, occ);
+    let g = flame_gain(frac, occ).lerp(FLAME_NIGHT_GAIN, below);
     if gain.0 != g {
         gain.0 = g;
     }
@@ -1141,7 +1152,7 @@ pub fn day_night(
         _ => want,
     };
     shade.open = Some(open);
-    let ev100 = exposure_ev100(frac) - open;
+    let ev100 = (exposure_ev100(frac) - open).lerp(DAY_EV100, below);
     // What puts the sun's shadows out: `occ`, less two terms where something
     // else draws them. Where shafts are drawn, fog dims the sun and only
     // cloud puts its shadows out: the shafts ARE its shadows, in the air.
@@ -1192,8 +1203,10 @@ pub fn day_night(
         // clean merge that is not a correct one: whichever ran second would
         // win, and a player who turned shadows off would have them back at
         // the next sunrise.
-        d.shadows_enabled =
-            elev > SHADOW_MIN_ELEV && shadow_veil < SHADOW_MAX_VEIL && effective.shadows;
+        d.shadows_enabled = elev > SHADOW_MIN_ELEV
+            && shadow_veil < SHADOW_MAX_VEIL
+            && below < 1.0
+            && effective.shadows;
         sun_now = (d.illuminance, d.shadows_enabled);
         // The atmosphere draws the disk OVER the skybox, so a cloud in front
         // of the sun has to put the disk out itself.
@@ -1258,9 +1271,8 @@ pub fn day_night(
         // off the weather, which a fixture may not have.
         let flash = w.flash * if w.sheltered { SHELTERED_FLASH } else { 1.0 };
         let moon = super::moon::shine(frac, sim_core::world::moon_phase(day_tick));
-        amb.brightness =
-            NIGHT_AMBIENT_LUX * night_light(moon) * (1.0 - light) * (1.0 - 0.3 * w.dark)
-                + FLASH_LUX * flash;
+        let night = NIGHT_AMBIENT_LUX * night_light(moon) * (1.0 - light) * (1.0 - 0.3 * w.dark);
+        amb.brightness = night.lerp(BELOW_AMBIENT_LUX, below) + FLASH_LUX * flash;
         let tint = Vec3::from_array(NIGHT_AMBIENT_SRGB).lerp(Vec3::from_array(FEL_AMBIENT), w.fel);
         let want = Color::srgb(tint.x, tint.y, tint.z);
         if amb.color != want {

@@ -1,9 +1,8 @@
 //! The labs under the island (`ARC.md` §2 act IV, "raid the labs under the
 //! island"; §5 M3): prefab rooms cut under the landmarks, each entered down
 //! a stair from a blockhouse. Every blockhouse's steel door is shut until
-//! THE SEVERED GATE opens (`works::gate_open_of`); behind them are crates,
-//! what lives down there (`mob::LAB_SLOT0`), and under one a second steel
-//! door, the seal, that only a blast opens (`World::hurt_seal`).
+//! THE SEVERED GATE opens (`works::gate_open_of`); behind them are crates and
+//! what lives down there (`mob::LAB_SLOT0`).
 //!
 //! **No new mechanism.** The island is a heightfield and a body never
 //! stands under it, so a room below the ground is ground carved out of it
@@ -16,8 +15,9 @@
 //!   ground there as it lay before the cut (`terrain::ground_lid`, [`cut`]);
 //! - **the rooms** are `kit.rs` boxes in the host's frame ([`Lab::parts`]),
 //!   the collision and the drawing at once. The outer doors share bit
-//!   [`LAB_DOOR_BIT`] of the card-door mask; each lab's seal has its own
-//!   ([`seal_bit`]);
+//!   [`LAB_DOOR_BIT`] of the card-door mask; a lab may have an inner door of
+//!   its own, its seal, on a bit of its own ([`seal_bit`]). None has one yet:
+//!   the deep's inner doorway ([`SEAL_LEAF`]) stands open;
 //! - **the crates** are scatter slots seated on a lab's floor
 //!   (`terrain::scatter`), so looting, refills and the wire are every
 //!   crate's.
@@ -31,7 +31,7 @@
 
 use crate::kit::{self, KitMat as M, KitPart, DECOR, NO_DOOR};
 use crate::landmark::{self, Landmark, LandmarkKind};
-use crate::limits::MAX_LABS;
+use crate::limits::{MAX_LABS, MAX_LAB_CRATES, MAX_LAB_DWELLERS};
 use crate::terrain::{self, Occupant};
 
 /// How far past the host's disc the carve reaches, metres.
@@ -85,10 +85,8 @@ pub type Dweller = (f32, f32, f32, u8);
 
 /// One prefab.
 pub struct Lab {
-    /// The kind it is cut under, and which of them: `nth` nearest the
-    /// island's middle among those deep enough for it.
+    /// The kind it is cut under ([`choose`]).
     pub host: LandmarkKind,
-    pub nth: u8,
     pub parts: &'static [KitPart],
     /// The stair's pit first, then the rooms'.
     pub pits: &'static [Pit],
@@ -103,7 +101,7 @@ pub struct Lab {
     pub lights: &'static [(f32, f32, f32, u8)],
     /// The seal's leaf, if it has one.
     pub seal: Option<[f32; 6]>,
-    /// What the seal keeps shut: local `[x0, y0, z0, x1, y1, z1]`.
+    /// What the seal keeps shut, or would: local `[x0, y0, z0, x1, y1, z1]`.
     pub vault: [f32; 6],
 }
 
@@ -357,7 +355,7 @@ const LONG_WALKS: [Walk; 4] = walks(
     [floor([-10.9, -12.5, 10.9, 1.0], FLOOR_Y)],
 );
 
-// ── The deep: under another keep, two levels and the seal ──────────────────
+// ── The deep: under another keep, two levels and an inner room ─────────────
 
 /// The deep's lower floor, its ceiling, and its pit.
 pub const DEEP_Y: f32 = -13.0;
@@ -380,8 +378,9 @@ const fn down(i: u32) -> KitPart {
     )
 }
 
-const SEAL_LEAF: [f32; 6] = [0.3, DEEP_Y, -2.25, 2.7, -10.0, -1.95];
-const DEEP_BODY: [KitPart; 39] = [
+/// The deep's inner doorway, open: where a seal's leaf would hang.
+pub const SEAL_LEAF: [f32; 6] = [0.3, DEEP_Y, -2.25, 2.7, -10.0, -1.95];
+const DEEP_BODY: [KitPart; 38] = [
     // The lower floor, and the upper one with the stairwell's hole in it.
     b(-7.0, PIT2, -7.0, 7.0, DEEP_Y, 7.0, M::Concrete),
     b(-4.4, DEEP_CEIL, -7.0, 7.0, FLOOR_Y, 7.0, M::Concrete),
@@ -399,12 +398,12 @@ const DEEP_BODY: [KitPart; 39] = [
     b(-4.4, FLOOR_Y, -1.2, 2.6, CEIL_Y, -0.8, M::Concrete),
     b(5.0, FLOOR_Y, -1.2, 7.0, CEIL_Y, -0.8, M::Concrete),
     b(-4.4, FLOOR_Y, -0.8, -4.0, CEIL_Y, 7.0, M::Concrete),
-    // Lower: the wall beside the flight, open at its foot, and the seal's.
+    // Lower: the wall beside the flight, open at its foot, and the inner
+    // room's, whose doorway stands open ([`SEAL_LEAF`]).
     b(-4.4, PIT2, -1.9, -4.0, DEEP_CEIL, 4.4, M::Concrete),
     b(-7.0, PIT2, -2.3, 0.3, DEEP_CEIL, -1.9, M::Concrete),
     b(2.7, PIT2, -2.3, 7.0, DEEP_CEIL, -1.9, M::Concrete),
     b(0.3, -10.0, -2.3, 2.7, DEEP_CEIL, -1.9, M::Concrete),
-    leaf(SEAL_LEAF, SEAL_DOOR),
     // What stands about: a tank in the hall, two in the lower hall.
     b(-1.6, FLOOR_Y, -6.6, 0.4, -5.6, -4.6, M::Steel),
     b(5.0, DEEP_Y, 5.0, 7.0, -10.4, 7.0, M::Steel),
@@ -430,7 +429,7 @@ const DEEP_BODY: [KitPart; 39] = [
     down(8),
     down(9),
 ];
-const DEEP_PARTS: [KitPart; SHAFT + 39] = join(shaft(ROOMS_DOOR.0, ROOMS_DOOR.1, PIT1), DEEP_BODY);
+const DEEP_PARTS: [KitPart; SHAFT + 38] = join(shaft(ROOMS_DOOR.0, ROOMS_DOOR.1, PIT1), DEEP_BODY);
 const DEEP_WALKS: [Walk; 7] = walks(
     shaft_walks(ROOMS_DOOR.0, ROOMS_DOOR.1),
     [
@@ -450,7 +449,6 @@ use crate::mob::MOB_STRAY;
 pub static LABS: [Lab; MAX_LABS] = [
     Lab {
         host: LandmarkKind::Ruin,
-        nth: 0,
         parts: &ROOMS_PARTS,
         pits: &[
             shaft_pit(ROOMS_DOOR.0, ROOMS_DOOR.1, PIT1),
@@ -482,7 +480,6 @@ pub static LABS: [Lab; MAX_LABS] = [
     },
     Lab {
         host: LandmarkKind::Quarry,
-        nth: 0,
         parts: &LONG_PARTS,
         pits: &[
             shaft_pit(LONG_DOOR.0, LONG_DOOR.1, PIT1),
@@ -510,7 +507,6 @@ pub static LABS: [Lab; MAX_LABS] = [
     },
     Lab {
         host: LandmarkKind::Ruin,
-        nth: 1,
         parts: &DEEP_PARTS,
         pits: &[
             shaft_pit(ROOMS_DOOR.0, ROOMS_DOOR.1, PIT1),
@@ -540,7 +536,7 @@ pub static LABS: [Lab; MAX_LABS] = [
             (1.5, -9.1, -1.2, 100),
             (0.0, -9.1, -4.6, 40),
         ],
-        seal: Some(SEAL_LEAF),
+        seal: None,
         vault: [-7.0, DEEP_Y, -7.0, 7.0, DEEP_CEIL, -2.3],
     },
 ];
@@ -615,6 +611,29 @@ const SWEEP_PAD_M: f32 = 2.5;
 const _: () = {
     // The wire's door mask fits its byte (`protocol::encode_event_card_doors`).
     assert!(DOOR_BITS <= 8);
+    let (mut k, mut n) = (0, 0);
+    while k < MAX_LABS {
+        n += LAB_DWELLERS[k];
+        k += 1;
+    }
+    assert!(n <= MAX_LAB_DWELLERS);
+    // No crate shares another's scatter cell at any bearing.
+    let mut k = 0;
+    while k < MAX_LABS {
+        let c = LABS[k].crates;
+        assert!(c.len() <= MAX_LAB_CRATES);
+        let mut i = 0;
+        while i < c.len() {
+            let mut j = 0;
+            while j < i {
+                let (dx, dz) = (c[i].0 - c[j].0, c[i].2 - c[j].2);
+                assert!(dx * dx + dz * dz > 2.0 * terrain::CELL_SIZE * terrain::CELL_SIZE + 1.0);
+                j += 1;
+            }
+            i += 1;
+        }
+        k += 1;
+    }
     let r = landmark::LANDMARK_R_M;
     let reach = r + REACH_M;
     // The carve is looked up inside the landmark's own cell.
@@ -628,51 +647,42 @@ pub fn of(m: &Landmark) -> Option<(usize, &'static Lab)> {
     Some((k, LABS.get(k)?))
 }
 
-/// Mark each prefab's host among `marks`: the `nth` live landmark of its
-/// kind, nearest the island's middle, that stands high enough for it. A
-/// prefab with none is not on this island. Called once, from
-/// `terrain::haven`, after the landmarks.
+/// Mark each prefab's host among `marks`, one of its kind that stands high
+/// enough for it: the first takes the one nearest the island's middle, and
+/// each after it the one farthest from every host already taken, so they lie
+/// across the island. A prefab with none is not on this island. Called once,
+/// from `terrain::haven`, after the landmarks.
 pub fn choose(marks: &mut [Landmark]) {
     let mid = terrain::ISLAND_SIZE * 0.5;
+    let d2 = |m: &Landmark, x: f32, z: f32| (m.x - x) * (m.x - x) + (m.z - z) * (m.z - z);
     for (k, lab) in LABS.iter().enumerate() {
-        let mut taken = 0u8;
-        let mut last: Option<(f32, usize)> = None;
-        let mut pick = None;
-        while taken <= lab.nth {
-            let mut best: Option<(f32, usize)> = None;
-            for (i, m) in marks.iter().enumerate() {
-                if !m.live || m.kind != lab.host || m.y < lab.min_base_y() {
-                    continue;
-                }
-                let (dx, dz) = (m.x - mid, m.z - mid);
-                let key = (dx * dx + dz * dz, i);
-                let after = last.is_none_or(|l| key.0 > l.0 || (key.0 == l.0 && key.1 > l.1));
-                if after && best.is_none_or(|b| key.0 < b.0) {
-                    best = Some(key);
-                }
+        let mut pick: Option<(f32, usize)> = None;
+        for (i, m) in marks.iter().enumerate() {
+            if !m.live || m.lab != 0 || m.kind != lab.host || m.y < lab.min_base_y() {
+                continue;
             }
-            last = best;
-            pick = best.map(|b| b.1);
-            if best.is_none() {
-                break;
-            }
-            taken += 1;
-        }
-        if let Some(i) = pick {
-            if marks[i].lab == 0 {
-                marks[i].lab = k as u8 + 1;
-                // A quarter turn, the town's and the ziggurat's reason: its
-                // corridors run with the route grid and a body slides along
-                // its walls. The host was sited on a disc, so it stands as
-                // well at any bearing.
-                marks[i].yaw = marks[i].yaw.wrapping_add(32) & 0xC0;
-                // And whole metres, so every island's walls fall the same way
-                // on the route grid's 1 m cells: four cases a prefab to prove,
-                // not one a seed.
-                marks[i].x = crate::fmath::floor_i32(marks[i].x) as f32;
-                marks[i].z = crate::fmath::floor_i32(marks[i].z) as f32;
+            let near = marks
+                .iter()
+                .filter(|o| o.live && o.lab != 0)
+                .map(|o| d2(m, o.x, o.z))
+                .reduce(f32::min);
+            let score = near.unwrap_or(-d2(m, mid, mid));
+            if pick.is_none_or(|p| score > p.0) {
+                pick = Some((score, i));
             }
         }
+        let Some((_, i)) = pick else { continue };
+        let m = &mut marks[i];
+        m.lab = k as u8 + 1;
+        // A quarter turn, the town's and the ziggurat's reason: its corridors
+        // run with the route grid and a body slides along its walls. The host
+        // was sited on a disc, so it stands as well at any bearing.
+        m.yaw = m.yaw.wrapping_add(32) & 0xC0;
+        // And whole metres, so every island's walls fall the same way on the
+        // route grid's 1 m cells: four cases a prefab to prove, not one a
+        // seed.
+        m.x = crate::fmath::floor_i32(m.x) as f32;
+        m.z = crate::fmath::floor_i32(m.z) as f32;
     }
 }
 
@@ -865,6 +875,16 @@ pub fn layer(marks: &[Landmark], x: f32, y: f32, z: f32) -> u8 {
     OPEN
 }
 
+/// How far down a lab a point is, 0 on the open island to 1 in the rooms:
+/// all of it three metres under the host's floor, so it closes over whoever
+/// walks down the stair. What the sky's light and sound are shut out by.
+pub fn depth(marks: &[Landmark], x: f32, y: f32, z: f32) -> f32 {
+    match at(marks, x, z, 0.0) {
+        Some((m, _, lab, lx, lz)) if lab.over_pit(lx, lz, 0.0) => ((m.y - y) / 3.0).clamp(0.0, 1.0),
+        _ => 0.0,
+    }
+}
+
 /// Whether two layers have rock between them: one in a lab's rooms, the
 /// other on the island over it (or in another lab's).
 pub const fn apart(a: u8, b: u8) -> bool {
@@ -980,7 +1000,8 @@ pub const fn dweller(i: usize) -> Option<(usize, usize, u8)> {
     None
 }
 
-/// Dwellers a lab, and their species, as consts: `mob::kind_of` is one.
+/// Dwellers a lab, and their species, as consts, since `mob::kind_of` is
+/// one: `Lab::dwell` again, which `tests/lab.rs` holds them to.
 const LAB_DWELLERS: [usize; MAX_LABS] = [4, 5, 5];
 const DWELLER_KINDS: [[u8; 5]; MAX_LABS] = [
     [MOB_STRAY, MOB_STRAY, MOB_STRAY, MOB_STRAY, MOB_STRAY],

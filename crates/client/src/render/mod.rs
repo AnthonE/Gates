@@ -2038,7 +2038,7 @@ impl Plugin for GatesRenderPlugin {
                         // Its shopkeepers: Rust's, greeting and serving.
                         (keepers::spawn, keepers::act.after(feed::drain)).chain(),
                         ziggurat::dress,
-                        (ziggurat::doors, lab::doors),
+                        (ziggurat::doors, lab::doors, lab::lamps),
                         // The works' terminals (`ARC.md` F1): stood up as
                         // their rows arrive, lit by their state.
                         (works::spawn, works::light, works::animate).chain(),
