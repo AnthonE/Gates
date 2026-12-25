@@ -751,6 +751,9 @@ pub struct Kit {
     led_mat: [Handle<StandardMaterial>; 2],
     shutters_open: Handle<Mesh>,
     bag_mesh: Handle<Mesh>,
+    /// An opened supply crate (`beacons::CRATE_GLB`).
+    supply_mesh: Handle<Mesh>,
+    supply_mat: Handle<StandardMaterial>,
     bag_mat: Handle<StandardMaterial>,
     /// A killed animal's death bag, drawn as its carcass (v84): one model
     /// per species, indexed by `WireBag::species` (`mobs::CARCASS_GLB`).
@@ -2798,6 +2801,8 @@ pub fn build_kit(
                 ..default()
             })
         }),
+        supply_mesh: super::mobs::model(assets, super::beacons::CRATE_GLB).0,
+        supply_mat: super::mobs::model(assets, super::beacons::CRATE_GLB).1,
         bag_mesh: assets.load(
             GltfAssetLabel::Primitive {
                 mesh: 0,
@@ -3326,6 +3331,16 @@ pub fn stream(
             })
         });
         let entity = match carcass {
+            // An opened supply crate: the one `beacons.rs` drew until now.
+            _ if bag.is_crate() => commands
+                .spawn((
+                    super::WorldEntity,
+                    Mesh3d(kit.supply_mesh.clone()),
+                    MeshMaterial3d(kit.supply_mat.clone()),
+                    Transform::from_translation(feet + Vec3::Y * super::beacons::CRATE_HALF_H)
+                        .with_rotation(super::beacons::crate_facing(bag.qx, bag.qz)),
+                ))
+                .id(),
             Some((mesh, mat)) => {
                 let turn = (bag.id.wrapping_mul(2_654_435_761) >> 8) as f32 / (1u32 << 24) as f32;
                 commands

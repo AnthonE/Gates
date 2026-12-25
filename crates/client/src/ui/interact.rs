@@ -322,6 +322,8 @@ pub struct Pick {
     /// A bag that is a killed animal's carcass names the species
     /// (`WireBag::species`, v84), so the prompt says what is lying there.
     pub species: Option<u8>,
+    /// A bag that is an opened supply crate (`WireBag::is_crate`, v159).
+    pub supply: bool,
     /// The archetype of the record this pick resolved, exactly as the
     /// deploy sync named it (`ARCH_BAG` for a bag, which arrives on its
     /// own lane and has no deploy record). Carried so the access verb can
@@ -729,6 +731,7 @@ impl Pick {
                     "SWING A BLADE TO BUTCHER"
                 }
             ),
+            Verb::Bag if self.supply => format!("[E] OPEN {}", crate::ui::beacon::CRATE_NAME),
             Verb::Crate if self.occupant == Occupant::Vault as u8 && !self.lit => {
                 VAULT_SEALED_LINE.to_string()
             }
@@ -794,6 +797,11 @@ fn carcass_cm(species: u8) -> Option<(u16, u16)> {
 /// lying against a box took the box in with it (#533).
 pub fn bag_pick_m(bag: &WireBag) -> (f32, f32) {
     const PACK_M: (f32, f32) = (0.35, 0.45);
+    // The elite crate's model, which it is drawn as.
+    const CRATE_M: (f32, f32) = (0.55, 0.76);
+    if bag.is_crate() {
+        return CRATE_M;
+    }
     const LYING_TOP_M: f32 = 0.4;
     const LYING_HALF_M: f32 = 0.45;
     match bag.species().and_then(carcass_cm) {
@@ -1468,8 +1476,9 @@ impl Best {
         out.d2 = d2;
         out.perp2 = perp2;
         out.aimed = aimed;
-        // Only a bag's branch names a species; any other winner clears it.
+        // Only a bag's branch names what it is; any other winner clears it.
         out.species = None;
+        out.supply = false;
         true
     }
 }
@@ -1672,6 +1681,7 @@ pub fn resolve(
         out.arch = ARCH_BAG;
         out.handle = bag.id;
         out.species = bag.species();
+        out.supply = bag.is_crate();
         out.cx = 0;
         out.cz = 0;
         out.level = 0;
@@ -2008,6 +2018,10 @@ mod tests {
                 .prompt(&ItemCatalog::EMPTY)
         };
         assert_eq!(prompt(0), "[E] OPEN BACKPACK");
+        assert_eq!(
+            prompt(protocol::event::BAG_KIND_CRATE),
+            "[E] OPEN SUPPLY CRATE"
+        );
         assert_eq!(
             prompt(1 + sim_core::mob::MOB_PIG),
             "[E] LOOT PIG  ·  SWING A BLADE TO BUTCHER"

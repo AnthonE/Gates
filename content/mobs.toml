@@ -391,6 +391,28 @@ rate_ms = 100
 burst_gap_ms = 1800
 spread_cm_per_10m = 18
 
+# ── The supply drop ────────────────────────────────────────────────────────
+# An unmarked plane crosses and lets a crate go under a canopy
+# (`sim-core/src/beacon.rs`). The island is told where the moment it is on
+# its way: about a minute to arrive, about a minute to fall, `lock_seconds`
+# shut on the ground, so anyone within a kilometre or so can be there when it
+# opens. The clock is the wipe's, and each plane is up to `jitter_minutes`
+# late, so nobody can set a watch by it.
+#
+# Until `until_unlock` it pays `early_rolls` of `early_container` instead,
+# which holds no gun: the world gates guns, not a lucky landing.
+[airdrop]
+first_minutes = 30
+every_minutes = 75
+jitter_minutes = 20
+lock_seconds = 120
+mark_minutes = 20
+min_awake = 1
+container = "supply"
+early_container = "green"
+early_rolls = 2
+until_unlock = "unlock.gunpowder"
+
 # ---------------------------------------------------------------------------
 
 [[mob]]

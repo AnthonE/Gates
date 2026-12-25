@@ -691,7 +691,14 @@ const SUB_TEAM_PINS: u32 = 114;
 /// bag itself arrives on their own-bag list (`SUB_BAGS`). See
 /// `EventMsg::BagGiven`.
 const SUB_BAG_GIVEN: u32 = 115;
-const SUB_MAX: u32 = SUB_BAG_GIVEN;
+/// One slot of the island's announced things (wire v159,
+/// `sim_core::beacon`): a supply plane, called or not, and what it drops.
+/// Broadcast as a slot changes, and to a joiner for each in use. See
+/// `EventMsg::Beacon`.
+const SUB_BEACON: u32 = 116;
+const SUB_MAX: u32 = SUB_BEACON;
+const BEACON_INDEX_BITS: u32 = 2;
+const _: () = assert!(sim_core::limits::MAX_BEACONS <= 1 << BEACON_INDEX_BITS);
 /// Widths of a wire's ports (`sim_core::power::ports`).
 const WIRE_PORT_OUT_BITS: u32 = 2;
 const WIRE_PORT_IN_BITS: u32 = 1;
@@ -1966,6 +1973,12 @@ impl Default for SkinCatalog {
 /// so equality is well-defined (the goldens compare decoded values).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EventMsg {
+    /// Announced slot `index` as it stands, or `None` when it is over
+    /// (`SUB_BEACON`).
+    Beacon {
+        index: u8,
+        beacon: Option<WireBeacon>,
+    },
     /// The world's stored sky and clock (`SUB_ENV`). `fade_end` crosses as
     /// the low 32 bits of the tick, the snapshot header's own width.
     Env(sim_core::weather::Env),
@@ -5218,12 +5231,14 @@ pub const BAG_KIND_PACK: u8 = 0;
 /// body, butchered like a carcass. Its "species" is `MOB_KINDS`, one past
 /// the animals.
 pub const BAG_KIND_BODY: u8 = 1 + sim_core::mob::MOB_KINDS as u8;
-/// The width of [`WireBag::kind`]. A pack, one kind per species and the
-/// body; the patterns past that are forgeable and refused. Three bits
-/// since v110.
+/// An opened crate the island was told about (`backpack::SUPPLY_OWNER`,
+/// v159): anyone's, take-only, and no animal.
+pub const BAG_KIND_CRATE: u8 = BAG_KIND_BODY + 1;
+/// The width of [`WireBag::kind`]. A pack, one kind per species, the body
+/// and the crate, which spends the last pattern of the three bits.
 const BAG_KIND_BITS: u32 = 3;
 const _: () = assert!(
-    (BAG_KIND_BODY as u32) < (1 << BAG_KIND_BITS),
+    (BAG_KIND_CRATE as u32) < (1 << BAG_KIND_BITS),
     "a new species no longer fits BAG_KIND_BITS — widen it, bump PROTO_VER \
      and regenerate the goldens in this same commit (CLAUDE.md wall 6)"
 );
@@ -5238,6 +5253,8 @@ impl WireBag {
             qz: b.qz,
             kind: if b.owner == sim_core::backpack::CORPSE_OWNER {
                 BAG_KIND_BODY
+            } else if b.owner == sim_core::backpack::SUPPLY_OWNER {
+                BAG_KIND_CRATE
             } else {
                 sim_core::mob::slot_of_id(b.owner)
                     .map_or(BAG_KIND_PACK, |slot| 1 + sim_core::mob::kind_of(slot))
@@ -5246,14 +5263,63 @@ impl WireBag {
     }
 
     /// The species of the animal this bag is the carcass of, if any —
-    /// `MOB_KINDS` for a player's corpse ([`Self::is_body`]).
+    /// `MOB_KINDS` for a player's corpse ([`Self::is_body`]). A pack and a
+    /// crate are nobody's body.
     pub fn species(&self) -> Option<u8> {
-        self.kind.checked_sub(1)
+        self.kind.checked_sub(1).filter(|_| !self.is_crate())
+    }
+
+    /// A supply crate ([`BAG_KIND_CRATE`]).
+    pub fn is_crate(&self) -> bool {
+        self.kind == BAG_KIND_CRATE
     }
 
     /// A player's corpse ([`BAG_KIND_BODY`]).
     pub fn is_body(&self) -> bool {
         self.kind == BAG_KIND_BODY
+    }
+}
+
+/// One of the island's announced things (`sim_core::beacon::Beacon`), its
+/// ticks the low 32 bits the snapshot header carries and its bag only
+/// whether there is one. Everything a client draws of it is a closed form of
+/// this and the tick ([`WireBeacon::beacon`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WireBeacon {
+    pub at: u32,
+    pub opens_at: u32,
+    pub qx: i32,
+    pub qy: i32,
+    pub qz: i32,
+    pub yaw: u8,
+    pub open: bool,
+}
+
+impl WireBeacon {
+    /// The sim's record narrowed, or `None` for an empty slot.
+    pub fn of(b: &sim_core::beacon::Beacon) -> Option<Self> {
+        b.live().then_some(Self {
+            at: b.at as u32,
+            opens_at: b.opens_at as u32,
+            qx: b.qx,
+            qy: b.qy,
+            qz: b.qz,
+            yaw: b.yaw,
+            open: b.bag != 0,
+        })
+    }
+
+    /// The record the flight's closed forms take.
+    pub fn beacon(&self) -> sim_core::beacon::Beacon {
+        sim_core::beacon::Beacon {
+            at: self.at as u64,
+            opens_at: self.opens_at as u64,
+            qx: self.qx,
+            qy: self.qy,
+            qz: self.qz,
+            yaw: self.yaw,
+            bag: self.open as u32,
+        }
     }
 }
 
@@ -5704,7 +5770,7 @@ fn write_bag(w: &mut BitWriter, b: &WireBag) -> Result<(), WireError> {
     w.write(b.qx as u32, POS_XZ_BITS)?;
     w.write((b.qy + POS_Y_BIAS) as u32, POS_Y_BITS)?;
     w.write(b.qz as u32, POS_XZ_BITS)?;
-    if b.kind > BAG_KIND_BODY {
+    if b.kind > BAG_KIND_CRATE {
         return Err(WireError::Range);
     }
     w.write(b.kind as u32, BAG_KIND_BITS)?;
@@ -5719,9 +5785,6 @@ fn read_bag(r: &mut BitReader) -> Result<WireBag, WireError> {
         qz: r.read(POS_XZ_BITS)? as i32,
         kind: r.read(BAG_KIND_BITS)? as u8,
     };
-    if b.kind > BAG_KIND_BODY {
-        return Err(WireError::Malformed);
-    }
     Ok(b)
 }
 
@@ -6240,6 +6303,32 @@ pub fn encode_event_env(env: &sim_core::weather::Env, buf: &mut [u8]) -> Result<
     }
     w.write(f.wind_dir as u32, 8)?;
     w.write(env.day_offset, 32)?;
+    Ok(w.finish())
+}
+
+/// Announced slot `index` — see `EventMsg::Beacon`. Refuses a record the
+/// decoder would refuse.
+pub fn encode_event_beacon(
+    index: u8,
+    beacon: Option<&WireBeacon>,
+    buf: &mut [u8],
+) -> Result<usize, WireError> {
+    if index as usize >= sim_core::limits::MAX_BEACONS || beacon.is_some_and(|b| !b.beacon().sane())
+    {
+        return Err(WireError::Range);
+    }
+    let mut w = begin(buf, SUB_BEACON)?;
+    w.write(index as u32, BEACON_INDEX_BITS)?;
+    w.write_bit(beacon.is_some())?;
+    if let Some(b) = beacon {
+        w.write(b.at, 32)?;
+        w.write(b.opens_at, 32)?;
+        w.write(b.qx as u32, POS_XZ_BITS)?;
+        w.write((b.qy + POS_Y_BIAS) as u32, POS_Y_BITS)?;
+        w.write(b.qz as u32, POS_XZ_BITS)?;
+        w.write(b.yaw as u32, 8)?;
+        w.write_bit(b.open)?;
+    }
     Ok(w.finish())
 }
 
@@ -8898,6 +8987,30 @@ pub fn decode_event(buf: &[u8]) -> Result<EventMsg, WireError> {
             }
             EventMsg::Env(env)
         }
+        SUB_BEACON => {
+            let index = r.read(BEACON_INDEX_BITS)? as u8;
+            let beacon = if r.read_bit()? {
+                let b = WireBeacon {
+                    at: r.read(32)?,
+                    opens_at: r.read(32)?,
+                    qx: r.read(POS_XZ_BITS)? as i32,
+                    qy: r.read(POS_Y_BITS)? as i32 - POS_Y_BIAS,
+                    qz: r.read(POS_XZ_BITS)? as i32,
+                    yaw: r.read(8)? as u8,
+                    open: r.read_bit()?,
+                };
+                if b.at == 0 || !b.beacon().sane() {
+                    return Err(WireError::Malformed);
+                }
+                Some(b)
+            } else {
+                None
+            };
+            if index as usize >= sim_core::limits::MAX_BEACONS {
+                return Err(WireError::Malformed);
+            }
+            EventMsg::Beacon { index, beacon }
+        }
         SUB_ASSIST => {
             let helper = r.read(32)?;
             let target = r.read(32)?;
@@ -9051,6 +9164,9 @@ mod tests {
             b.owner = mob_id(slot);
             assert_eq!(WireBag::of(&b).species(), Some(kind_of(slot)));
         }
+        b.owner = sim_core::backpack::SUPPLY_OWNER;
+        assert!(WireBag::of(&b).is_crate());
+        assert_eq!(WireBag::of(&b).species(), None);
     }
     use sim_core::combat::{WEAR_BODY, WEAR_HEAD};
     use sim_core::inventory::{CONT_BAG, CONT_BOX};
@@ -11540,6 +11656,10 @@ mod wire_domains {
             src: include_str!("../../sim-core/src/claim.rs"),
         },
         Module {
+            file: "beacon.rs",
+            src: include_str!("../../sim-core/src/beacon.rs"),
+        },
+        Module {
             file: "climate.rs",
             src: include_str!("../../sim-core/src/climate.rs"),
         },
@@ -12601,9 +12721,12 @@ mod wire_domains {
             // past it.
             "SENTRY_BITS",
             // A bag's look (v84): `1 + species` over the count `MOB_KINDS`,
-            // then the body (v110), which a const-assert beside the width
-            // guards, and both ends refuse past it.
+            // then the body (v110) and the crate (v159), which a const-assert
+            // beside the width guards; it fills the field.
             "BAG_KIND_BITS",
+            // An announced slot (v159), bounded by `limits::MAX_BEACONS`,
+            // const-asserted beside the width.
+            "BEACON_INDEX_BITS",
             // A per-mille chance (wounded v0): a unit, not an enumeration.
             // `wound::recover_chance_pm` tops out at 450 by arithmetic and
             // the field holds 1000, so a re-tuned bonus cannot outgrow it

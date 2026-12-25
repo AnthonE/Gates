@@ -83,7 +83,7 @@ fn key(cx: u16, cz: u16) -> u32 {
 /// ground. It also means the walk never has to care which level a piece
 /// is on, which is the difference between one `ColMasks` lookup and eight.
 #[inline]
-fn built(pieces: &Pieces, cx: u16, cz: u16) -> bool {
+pub(crate) fn built(pieces: &Pieces, cx: u16, cz: u16) -> bool {
     let m = pieces.cols().get(cx, cz);
     m.planes
         | m.floor_frames

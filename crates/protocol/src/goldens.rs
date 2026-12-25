@@ -44,7 +44,7 @@ use sim_core::rng::Pcg32;
 
 /// Fixture file names. Not versioned: a wire change regenerates only the
 /// fixtures whose bytes moved, so a diff shows what changed and nothing else.
-pub const FIXTURES: [&str; 205] = [
+pub const FIXTURES: [&str; 207] = [
     "input_acks_only.bin",
     "input_full.bin",
     "snapshot_keyframe.bin",
@@ -371,6 +371,8 @@ pub const FIXTURES: [&str; 205] = [
     "event_team_pins.bin",
     // A sleeping bag given (v157): the giver, told to the receiver.
     "event_bag_given.bin",
+    "event_beacon.bin",
+    "event_beacon_gone.bin",
 ];
 
 /// Work 1 of 2 (wire v95): at the second anvil rock, a negative offset in
@@ -557,6 +559,25 @@ pub fn exposure() -> sim_core::exposure::Readout {
         brew_min: [18, 0, 0],
     }
 }
+
+/// A supply crate mid-announcement, every field distinct.
+pub fn event_beacon() -> (u8, crate::WireBeacon) {
+    (
+        2,
+        crate::WireBeacon {
+            at: 0x0012_3456,
+            opens_at: 0x0012_6789,
+            qx: 61_234,
+            qy: 4_321,
+            qz: 101_010,
+            yaw: 0xA5,
+            open: true,
+        },
+    )
+}
+
+/// The slot told empty.
+pub const EVENT_BEACON_GONE: u8 = 3;
 
 /// The sky/clock event: a storm forced mid-fade, the clock pushed to dusk.
 pub fn event_env() -> sim_core::weather::Env {

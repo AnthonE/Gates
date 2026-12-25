@@ -413,6 +413,13 @@ pub const APPLIED2_GITEMS: u32 = 1 << 6;
 /// reason: an empty reset is the message that the last one came out.
 pub const APPLIED2_LODGED: u32 = 1 << 11;
 
+/// What `pop_beacon_event` says of an announced slot (`sim_core::beacon`):
+/// its plane is on the way, its crate is down, the crate is open, it is over.
+pub const BEACON_COMING: u8 = 0;
+pub const BEACON_LANDED: u8 = 1;
+pub const BEACON_OPEN: u8 = 2;
+pub const BEACON_GONE: u8 = 3;
+
 /// The world's sky/clock record changed (`EventMsg::Env`, weather v0) —
 /// re-read `env`. A level, not a ring: only the latest record means
 /// anything.
@@ -2051,6 +2058,14 @@ pub struct ClientCore {
     /// The giver per sleeping bag a teammate gave this player
     /// (`EventMsg::BagGiven`, v157) — read once in `render/feed.rs`.
     bags_given: crate::arc::Ring<u32, TOAST_RING>,
+    /// The island's announced things (`EventMsg::Beacon`, v159), a slot per
+    /// kind; `beacon_down` is whether each one's crate has touched down on
+    /// this client's clock.
+    pub beacons: [Option<protocol::WireBeacon>; sim_core::limits::MAX_BEACONS],
+    beacon_down: [bool; sim_core::limits::MAX_BEACONS],
+    /// `(slot, BEACON_*)` as each comes, lands, opens and goes — drop-oldest,
+    /// read once in `render/feed.rs`.
+    beacon_events: crate::arc::Ring<(u8, u8), TOAST_RING>,
     swipe_refusals: [(u8, u8); REFUSAL_RING],
     swipe_refusal_head: usize,
     swipe_refusal_len: usize,
@@ -2852,6 +2867,9 @@ impl ClientCore {
             healed_by: Default::default(),
             heals_given: Default::default(),
             bags_given: Default::default(),
+            beacons: [None; sim_core::limits::MAX_BEACONS],
+            beacon_down: [false; sim_core::limits::MAX_BEACONS],
+            beacon_events: Default::default(),
             swipe_refusals: [(0, 0); REFUSAL_RING],
             swipe_refusal_head: 0,
             swipe_refusal_len: 0,
@@ -4408,6 +4426,7 @@ impl ClientCore {
             } => {
                 self.assist = (helper, target, ticks);
             }
+            EventMsg::Beacon { index, beacon } => self.set_beacon(index as usize, beacon),
             EventMsg::Env(env) => {
                 self.env = env;
                 self.applied2 |= APPLIED2_ENV;
@@ -5344,6 +5363,51 @@ impl ClientCore {
         self.bags_given.pop()
     }
 
+    /// Oldest change among the announced things: `(slot, BEACON_*)`.
+    pub fn pop_beacon_event(&mut self) -> Option<(u8, u8)> {
+        self.beacon_events.pop()
+    }
+
+    /// Slot `i` as the shard now has it. A joiner told of a crate already
+    /// open hears nothing of it: the mark says where it is.
+    fn set_beacon(&mut self, i: usize, new: Option<protocol::WireBeacon>) {
+        let Some(slot) = self.beacons.get_mut(i) else {
+            return;
+        };
+        let old = std::mem::replace(slot, new);
+        let Some(b) = new else {
+            if old.is_some() {
+                self.beacon_events.push((i as u8, BEACON_GONE));
+            }
+            return;
+        };
+        if old.is_none_or(|o| o.at != b.at) {
+            self.beacon_down[i] = false;
+            // Told late, of one already on the ground: `land_beacons` says so.
+            let coming = (self.server_tick_u32() as u64) < sim_core::beacon::lands_at(&b.beacon());
+            if !b.open && coming {
+                self.beacon_events.push((i as u8, BEACON_COMING));
+            }
+        } else if b.open && !old.is_some_and(|o| o.open) {
+            self.beacon_events.push((i as u8, BEACON_OPEN));
+        }
+        self.beacon_down[i] |= b.open;
+    }
+
+    /// The crates that touch down by now, on the shard's clock.
+    fn land_beacons(&mut self) {
+        let now = self.server_tick_u32() as u64;
+        for i in 0..self.beacons.len() {
+            let Some(b) = self.beacons[i] else {
+                continue;
+            };
+            if !self.beacon_down[i] && now >= sim_core::beacon::lands_at(&b.beacon()) {
+                self.beacon_down[i] = true;
+                self.beacon_events.push((i as u8, BEACON_LANDED));
+            }
+        }
+    }
+
     /// Oldest swipe refusal: `(code, door)`.
     pub fn pop_swipe_refused(&mut self) -> Option<(u8, u8)> {
         if self.swipe_refusal_len == 0 {
@@ -5811,6 +5875,7 @@ impl ClientCore {
         let max_step = PLAYOUT_SLEW_PER_S * dt_ms / 1000.0;
         self.playout_ticks += (target - self.playout_ticks).clamp(-max_step, max_step);
         let steps = self.clock.advance(dt_ms);
+        self.land_beacons();
         self.predict.decay_error(dt_ms);
         if self.spectating {
             // The clock still runs — `render_tick` interpolates off it — and a

@@ -66,8 +66,8 @@ pub use chat::{decode_chat, encode_chat, Channel, ChatMsg, ChatText, CHAT_MAX_BY
 pub use event::{
     bullet_drop, bullet_reach_mm, decode_event, encode_event_agent, encode_event_assist,
     encode_event_auth, encode_event_bag_dropped, encode_event_bag_given, encode_event_bag_removed,
-    encode_event_bag_sync, encode_event_bags, encode_event_build_refused, encode_event_card_doors,
-    encode_event_catalog, encode_event_charge_placed, encode_event_chat,
+    encode_event_bag_sync, encode_event_bags, encode_event_beacon, encode_event_build_refused,
+    encode_event_card_doors, encode_event_catalog, encode_event_charge_placed, encode_event_chat,
     encode_event_consume_refused, encode_event_consumed, encode_event_cont_sync,
     encode_event_craft_done, encode_event_craft_q, encode_event_craft_refused, encode_event_crew,
     encode_event_dead, encode_event_death, encode_event_death_mark, encode_event_deploy_defs,
@@ -89,12 +89,12 @@ pub use event::{
     encode_event_vend, encode_event_vend_offers, encode_event_vend_refused, encode_event_vessel,
     encode_event_vitals, encode_event_weak_mark, encode_event_worn, encode_event_wounded,
     shot_is_bullet, shot_is_gun, shot_is_instant, shot_is_quiet, EventMsg, GunRow, InvSlot,
-    ItemCatalog, ItemRow, ModRow, SkinCatalog, SkinRow, WireBag, WireGItem, WireToss,
-    BAG_KIND_BODY, BAG_KIND_PACK, BAG_SYNC_BATCH, CATALOG_BATCH, COIN_ELO, COIN_JUNK, COIN_NONE,
-    COIN_ORBS, CONT_SYNC_BATCH, DEPLOY_DEFS_BATCH, DEPLOY_SYNC_BATCH, GITEM_SYNC_BATCH,
-    GROW_SYNC_BATCH, MAX_EVENT_MSG_BYTES, MAX_ITEM_NAME_BYTES, NODE_STAGE_BATCH, PIECE_DEFS_BATCH,
-    PIECE_SYNC_BATCH, RECIPE_BATCH, RESEARCH_BATCH, SKIN_BATCH, SLOT_SYNC_BATCH, VENDOR_NAME_BYTES,
-    VEND_BATCH,
+    ItemCatalog, ItemRow, ModRow, SkinCatalog, SkinRow, WireBag, WireBeacon, WireGItem, WireToss,
+    BAG_KIND_BODY, BAG_KIND_CRATE, BAG_KIND_PACK, BAG_SYNC_BATCH, CATALOG_BATCH, COIN_ELO,
+    COIN_JUNK, COIN_NONE, COIN_ORBS, CONT_SYNC_BATCH, DEPLOY_DEFS_BATCH, DEPLOY_SYNC_BATCH,
+    GITEM_SYNC_BATCH, GROW_SYNC_BATCH, MAX_EVENT_MSG_BYTES, MAX_ITEM_NAME_BYTES, NODE_STAGE_BATCH,
+    PIECE_DEFS_BATCH, PIECE_SYNC_BATCH, RECIPE_BATCH, RESEARCH_BATCH, SKIN_BATCH, SLOT_SYNC_BATCH,
+    VENDOR_NAME_BYTES, VEND_BATCH,
 };
 pub use event::{caption_key, encode_event_caption, Caption};
 pub use event::{encode_event_achievement, Achieved};
@@ -1460,6 +1460,10 @@ pub use voice::{
 ///
 /// `SUB_WORK_DEF` carries one bit after `countdown`: the island ends
 /// `works::LAST_LEAD_TICKS` after this work's hour (`WorkDef::ends`).
+///
+/// `SUB_BEACON` (116) carries one of the island's announced things
+/// (`WireBeacon`, `sim_core::beacon`), and a bag's look admits
+/// `BAG_KIND_CRATE` (7), which fills its three bits.
 pub const PROTO_VER: u16 = 159;
 
 /// Low bits of a player id that name its connection slot (v155). The rest,

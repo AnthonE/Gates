@@ -152,6 +152,15 @@ pub struct MateName(pub usize);
 /// The attack helicopter, placed by [`heli`] while it is over the island.
 #[derive(Component)]
 pub struct HeliMark;
+/// An announced thing's mark, for slot `i` (`sim_core::beacon`): where its
+/// crate comes down, with what it is doing under it. Placed by [`beacons`].
+#[derive(Component)]
+pub struct BeaconMark(pub usize);
+#[derive(Component)]
+pub struct BeaconText(pub usize);
+/// And its plane, while that is in the air.
+#[derive(Component)]
+pub struct PlaneMark(pub usize);
 
 /// The line above the island: which square you are in, and which way you are
 /// facing. Its own component because [`track`] rewrites it every frame — see
@@ -796,6 +805,59 @@ pub fn setup(
                         mark.insert(BackgroundColor(HELI_INK));
                     }
                 }
+                // The announced things: each slot's crate and its plane,
+                // [`beacons`]' to place and show.
+                for i in 0..sim_core::limits::MAX_BEACONS {
+                    let mut mark = frame.spawn((
+                        BeaconMark(i),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            width: Val::Px(DROP_PX),
+                            height: Val::Px(DROP_PX),
+                            margin: UiRect::all(Val::Px(-DROP_PX * 0.5)),
+                            ..default()
+                        },
+                        Visibility::Hidden,
+                    ));
+                    if let Some(h) = icons.and_then(|i| i.glyph("map_drop")) {
+                        mark.insert(ImageNode::new(h).with_color(HELI_INK));
+                    } else {
+                        mark.insert(BackgroundColor(HELI_INK));
+                    }
+                    mark.with_children(|mark| {
+                        mark.spawn((
+                            BeaconText(i),
+                            TextLayout::new_with_no_wrap(),
+                            Node {
+                                position_type: PositionType::Absolute,
+                                top: Val::Px(DROP_PX),
+                                left: Val::Px(-22.0),
+                                ..default()
+                            },
+                            Text::new(""),
+                            ui::font(11.0),
+                            TextColor(HELI_INK),
+                            ui::TEXT_SHADOW,
+                        ));
+                    });
+                    let mut plane = frame.spawn((
+                        PlaneMark(i),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            width: Val::Px(DROP_PX),
+                            height: Val::Px(DROP_PX),
+                            margin: UiRect::all(Val::Px(-DROP_PX * 0.5)),
+                            ..default()
+                        },
+                        UiTransform::default(),
+                        Visibility::Hidden,
+                    ));
+                    if let Some(h) = icons.and_then(|i| i.glyph("map_plane")) {
+                        plane.insert(ImageNode::new(h).with_color(PLANE_INK));
+                    } else {
+                        plane.insert(BackgroundColor(PLANE_INK));
+                    }
+                }
                 let arrow = icons.and_then(|i| i.glyph("map_player"));
                 // With no icon baked, or before the asset server settles: the
                 // small square this screen shipped for a year, so the panel
@@ -1292,6 +1354,59 @@ pub fn heli(net: NonSend<Net>, mut marks: Query<(&mut Node, &mut Visibility), Wi
             None => {
                 vis.set_if_neq(Visibility::Hidden);
             }
+        }
+    }
+}
+
+/// An announced crate's mark and its plane's, pixels, and the plane's ink:
+/// the crate wears the heli's amber.
+const DROP_PX: f32 = 22.0;
+const PLANE_INK: Color = Color::srgb(0.88, 0.88, 0.86);
+
+/// The announced things on the map (`sim_core::beacon`): the crate's mark from
+/// the moment the plane is on its way, what it is doing under it, and the
+/// plane on its line.
+#[allow(clippy::type_complexity)]
+pub fn beacons(
+    net: NonSend<Net>,
+    mut marks: Query<(&BeaconMark, &mut Node, &mut Visibility), Without<PlaneMark>>,
+    mut texts: Query<(&BeaconText, &mut Text)>,
+    mut planes: Query<(&PlaneMark, &mut Node, &mut Visibility, &mut UiTransform)>,
+) {
+    let core = &net.session.core;
+    let tick = core.server_tick_est();
+    let show = |node: &mut Mut<Node>, vis: &mut Mut<Visibility>, at: Option<(f32, f32)>| {
+        let Some((x, z)) = at else {
+            vis.set_if_neq(Visibility::Hidden);
+            return;
+        };
+        let (px, py) = map::world_to_map(x, z, 1);
+        ui::place(node, Val::Percent(px * 100.0), Val::Percent(py * 100.0));
+        vis.set_if_neq(Visibility::Inherited);
+    };
+    for (m, mut node, mut vis) in &mut marks {
+        let at = core.beacons[m.0].as_ref().map(|b| {
+            let (x, _, z) = b.beacon().pos();
+            (x, z)
+        });
+        show(&mut node, &mut vis, at);
+    }
+    for (t, mut text) in &mut texts {
+        let want = core.beacons[t.0]
+            .as_ref()
+            .map_or(String::new(), |b| crate::ui::beacon::status(b, tick));
+        if text.0 != want {
+            text.0 = want;
+        }
+    }
+    for (p, mut node, mut vis, mut turn) in &mut planes {
+        let b = core.beacons[p.0].as_ref();
+        let at = b.and_then(|b| sim_core::beacon::plane_at(&b.beacon(), tick));
+        show(&mut node, &mut vis, at.map(|(x, _, z)| (x, z)));
+        if let (Some(b), Some(_)) = (b, at) {
+            let (dx, dz) = sim_core::yaw_dir((b.yaw as u16) << 8);
+            let want = UiTransform::from_rotation(Rot2::degrees(crate::look::bearing_of(dx, dz)));
+            turn.set_if_neq(want);
         }
     }
 }

@@ -750,6 +750,23 @@ fn test_alloc_zero() {
         world.works_def.convoy_every = 60;
         world.works.w[c].state = sim_core::works::WORK_OPEN;
         assert!(sim_core::convoy::road_of(SEED, &world.haven, 1).is_some());
+        // A supply plane sent inside the window, its landing drawn, and a
+        // second crate whose lock runs out in it (`beacon.rs`).
+        world.beacon_def = sim_core::beacon::BeaconDef {
+            first: world.tick + 5,
+            every: 100_000,
+            container: sim_core::loot::LOOT_BARREL as u8,
+            ..sim_core::beacon::BeaconDef::INERT
+        };
+        let body = world.players[0].body;
+        world.beacons.b[1] = sim_core::beacon::Beacon {
+            at: 1,
+            opens_at: world.tick + 10,
+            qx: body.qx,
+            qy: body.qy,
+            qz: body.qz,
+            ..Default::default()
+        };
     }
     let a0 = ALLOCS.load(Ordering::SeqCst);
     let f0 = FREES.load(Ordering::SeqCst);
@@ -1191,6 +1208,14 @@ fn test_alloc_zero() {
     // never be what a future reader blames a nonzero delta on. These are
     // what keep the build arms above honest: a gate that only ever drove
     // refusals would count nothing the write paths do.
+    assert!(
+        world.beacons.b[0].live(),
+        "no supply plane was sent inside the counted window"
+    );
+    assert!(
+        world.beacons.b[1].bag != 0 || !world.beacons.b[1].live(),
+        "no crate opened inside the counted window"
+    );
     assert_eq!(strays_before, 0, "a stray stood up before the Gate opened");
     assert!(
         world

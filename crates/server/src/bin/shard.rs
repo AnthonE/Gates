@@ -201,6 +201,12 @@ async fn main() {
         println!("⚠ dev_heli = false: no patrol heli — a DEV shard, never a public one");
         tables.heli = sim_core::heli::HeliDef::INERT;
     }
+    if let Some(s) = cfg.dev_airdrop_s {
+        println!(
+            "⚠ dev_airdrop_s = {s}: the first supply plane leaves {s} s after boot — a DEV \
+             shard, never a public one"
+        );
+    }
     if cfg.dev_works_lit {
         println!(
             "⚠ dev_works_lit: every work opens and lights on the first sweep — the arc's \

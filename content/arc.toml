@@ -390,6 +390,12 @@ lines = [
     { text = "It had its hour. They are only steps now." },
 ]
 
+[[speaker.topic]]
+title = "THE PLANE"
+lines = [
+    { text = "No markings. Never lands, never answers. I stopped asking who pays for it. What falls out is first come, and everybody comes." },
+]
+
 # The alpha's gift. A topic with `gift = "<season>"` gives every skin of that
 # season (`content/skins.toml`) to the wallet that asks, once, and says one of
 # its `gift:` lines: `guest` (no wallet to give to), `early` (a wallet that

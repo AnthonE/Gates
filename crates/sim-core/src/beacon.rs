@@ -1,0 +1,449 @@
+//! Beacons: the island's announced one-off things, told to everybody. The
+//! supply drop is the first: an unmarked plane crosses every hour or so and
+//! lets a crate go under a canopy. It lies locked for a couple of minutes
+//! where the whole island can see it, then opens for whoever is there.
+//!
+//! **Nothing flies or falls as an entity.** The plane and the falling crate
+//! are closed forms of a [`Beacon`] and the tick ([`plane_at`], [`crate_y`]),
+//! as a thrown stack is (`grounditem::toss_at`), so the wire carries one
+//! small record once and both sides draw the same flight from it.
+//!
+//! **Its timetable is the tick** ([`departs`]), as a convoy's is, but keyed
+//! on the world's secret (`rng::salted`), so neither the minute nor the
+//! place can be worked out from the public seed.
+//!
+//! One slot per kind, [`limits::MAX_BEACONS`]. A slot still in use refuses
+//! the next of its kind; nothing is evicted. The crate is no bag until it
+//! opens, so a locked one needs no refusal anywhere, and once open it is an
+//! ordinary bag anyone may empty ([`SUPPLY_OWNER`]).
+
+use crate::backpack::{BackpackContent, Backpacks, SUPPLY_OWNER};
+use crate::build::{Pieces, BUILD_CELL_M};
+use crate::collide::ColIndex;
+use crate::deploy::Deploys;
+use crate::gather::{cell_key, GatherContent, ItemStack};
+use crate::grounditem;
+use crate::limits::{INV_SLOTS, MAX_BEACONS, TICK_HZ};
+use crate::loot::LootContent;
+use crate::movement::{POS_XZ_Q, POS_Y_Q};
+use crate::occupy::Occupants;
+use crate::rng::{cell_hash, salted};
+use crate::terrain::{self, Haven, BEACH_MAX_H, ISLAND_SIZE};
+use crate::works;
+use crate::world::{EventQueue, Player};
+use crate::yaw_lut::yaw_dir;
+
+/// The scheduled supply drop's slot.
+pub const BEACON_PLANE: usize = 0;
+
+/// The plane's speed and height. The height is over every summit measured
+/// (178 m on 60 seeds), so it never flies through one.
+pub const PLANE_MPS: f32 = 55.0;
+pub const PLANE_ALT_M: f32 = 240.0;
+/// How fast the crate comes down under its canopy.
+pub const FALL_MPS: f32 = 3.0;
+/// The two above in `POS_Y_Q` quanta, for [`lands_at`].
+const PLANE_ALT_Q: i32 = 24_000;
+const FALL_Q: u64 = 300;
+/// How far out to sea the plane appears, and is gone again.
+pub const PLANE_OUT_M: f32 = 400.0;
+
+/// Where a crate may land: this far in from the square's border, on ground
+/// between the beach and this height, no steeper than this.
+const EDGE_IN_M: f32 = 400.0;
+const LAND_MAX_H: f32 = 120.0;
+const LAND_MAX_SLOPE: f32 = 0.35;
+/// How far it keeps off the town, the ziggurat, a landmark or a depot.
+const SITE_KEEP_M: f32 = 20.0;
+/// How many build cells round the point hold nothing anybody built.
+const BUILT_KEEP: i32 = 4;
+/// Draws before a drop finds nowhere and is skipped. About half of them
+/// pass on any seed measured.
+const TRIES: i32 = 12;
+/// How often a spent slot is looked for, ticks.
+const SWEEP_TICKS: u64 = TICK_HZ as u64;
+/// How far from its named point a dev drop may land ([`BeaconDef::near`]).
+const NEAR_M: f32 = 6.0;
+
+const CH_DROP: u32 = 2200;
+const CH_DROP_X: u32 = 2201;
+const CH_DROP_Z: u32 = 2202;
+const CH_DROP_YAW: u32 = 2203;
+/// The timetable's channel of the world's salt (`rng::salted`).
+const CH_DROP_KEY: u64 = 0x6169_7264_726f_705f;
+
+/// The baked `[airdrop]` table (`content::bake_airdrop`), in ticks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BeaconDef {
+    /// The first plane, from tick 0, plus its own jitter.
+    pub first: u64,
+    /// One plane to the next. 0 disarms the module.
+    pub every: u64,
+    /// Each is up to this much late, drawn. Under `every`.
+    pub jitter: u64,
+    /// From touching down to opening.
+    pub lock: u64,
+    /// How long after opening the mark stays if nobody empties it.
+    pub keep: u64,
+    /// Fewer awake than this and the plane does not come.
+    pub min_awake: u16,
+    /// What it pays (`loot::LOOT_*`), and what it pays, `early_rolls` tables
+    /// deep, until `until_unlock` is held (`works::holds`).
+    pub container: u8,
+    pub early_container: u8,
+    pub early_rolls: u8,
+    pub until_unlock: u8,
+    /// Dev only (`shard.toml` `dev_airdrop_s`): land beside this point.
+    pub near: Option<(f32, f32)>,
+}
+
+impl BeaconDef {
+    pub const INERT: Self = Self {
+        first: 0,
+        every: 0,
+        jitter: 0,
+        lock: 0,
+        keep: 0,
+        min_awake: 0,
+        container: 0,
+        early_container: 0,
+        early_rolls: 0,
+        until_unlock: works::NO_UNLOCK,
+        near: None,
+    };
+}
+
+/// One announced thing: when it is let go, when it opens, where it lies
+/// (body quanta) and the plane's heading. `at == 0` is an empty slot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Beacon {
+    pub at: u64,
+    pub opens_at: u64,
+    pub qx: i32,
+    pub qy: i32,
+    pub qz: i32,
+    pub yaw: u8,
+    /// The bag it opened into, 0 while it is shut.
+    pub bag: u32,
+}
+
+/// A beacon in a world save.
+pub const BEACON_BYTES: usize = 8 + 8 + 4 * 3 + 1 + 4;
+
+impl Beacon {
+    pub fn live(&self) -> bool {
+        self.at != 0
+    }
+
+    /// Where it lies, metres.
+    pub fn pos(&self) -> (f32, f32, f32) {
+        (
+            self.qx as f32 * POS_XZ_Q,
+            self.qy as f32 * POS_Y_Q,
+            self.qz as f32 * POS_XZ_Q,
+        )
+    }
+
+    pub fn to_bytes(&self) -> [u8; BEACON_BYTES] {
+        let mut b = [0u8; BEACON_BYTES];
+        b[0..8].copy_from_slice(&self.at.to_le_bytes());
+        b[8..16].copy_from_slice(&self.opens_at.to_le_bytes());
+        b[16..20].copy_from_slice(&self.qx.to_le_bytes());
+        b[20..24].copy_from_slice(&self.qy.to_le_bytes());
+        b[24..28].copy_from_slice(&self.qz.to_le_bytes());
+        b[28] = self.yaw;
+        b[29..33].copy_from_slice(&self.bag.to_le_bytes());
+        b
+    }
+
+    pub fn from_bytes(b: &[u8; BEACON_BYTES]) -> Self {
+        let u64_at = |i: usize| {
+            let mut w = [0u8; 8];
+            w.copy_from_slice(&b[i..i + 8]);
+            u64::from_le_bytes(w)
+        };
+        let u32_at = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        Self {
+            at: u64_at(0),
+            opens_at: u64_at(8),
+            qx: u32_at(16) as i32,
+            qy: u32_at(20) as i32,
+            qz: u32_at(24) as i32,
+            yaw: b[28],
+            bag: u32_at(29),
+        }
+    }
+
+    /// Whether a saved record is one this module could have written: on the
+    /// island, in the wire's window, and opening no sooner than it began. The
+    /// wire refuses anything else, so a corrupt save would mute the slot.
+    pub fn sane(&self) -> bool {
+        let edge = (ISLAND_SIZE / POS_XZ_Q) as i32;
+        *self == Self::default()
+            || (self.live()
+                && (0..edge).contains(&self.qx)
+                && (0..edge).contains(&self.qz)
+                && (0..crate::heli::Y_CEIL_Q).contains(&self.qy)
+                && self.opens_at >= self.at)
+    }
+}
+
+/// The slots, one per kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Beacons {
+    pub b: [Beacon; MAX_BEACONS],
+}
+
+/// The tick the crate touches down.
+pub fn lands_at(b: &Beacon) -> u64 {
+    let drop_q = (PLANE_ALT_Q - b.qy).max(0) as u64;
+    b.at + (drop_q * TICK_HZ as u64).div_ceil(FALL_Q)
+}
+
+/// How far back and ahead of (`x`, `z`) the heading `yaw` leaves the island
+/// square, metres, [`PLANE_OUT_M`] of sea past it included.
+fn span(x: f32, z: f32, yaw: u8) -> (f32, f32) {
+    let (dx, dz) = yaw_dir((yaw as u16) << 8);
+    let (mut back, mut ahead) = (f32::MAX, f32::MAX);
+    for (p, d) in [(x, dx), (z, dz)] {
+        // Along an axis it never leaves by.
+        if d * d < 1e-6 {
+            continue;
+        }
+        let (a, b) = (p / d, (p - ISLAND_SIZE) / d);
+        back = back.min(a.max(b));
+        ahead = ahead.min(-a.min(b));
+    }
+    (back + PLANE_OUT_M, ahead + PLANE_OUT_M)
+}
+
+/// Where the plane is at `tick` (fractions welcome, for a client's clock):
+/// (x, y, z). It is over the landing point at `at`. `None` while it is not
+/// in the air.
+pub fn plane_at(b: &Beacon, tick: f64) -> Option<(f32, f32, f32)> {
+    if !b.live() {
+        return None;
+    }
+    let (x, _, z) = b.pos();
+    let s = (tick - b.at as f64) as f32 * (PLANE_MPS / TICK_HZ as f32);
+    let (back, ahead) = span(x, z, b.yaw);
+    if s < -back || s > ahead {
+        return None;
+    }
+    let (dx, dz) = yaw_dir((b.yaw as u16) << 8);
+    Some((x + dx * s, PLANE_ALT_M, z + dz * s))
+}
+
+/// The crate's height at `tick`: falling, then lying. `None` until the plane
+/// lets it go.
+pub fn crate_y(b: &Beacon, tick: f64) -> Option<f32> {
+    let t = tick - b.at as f64;
+    if !b.live() || t < 0.0 {
+        return None;
+    }
+    let y = PLANE_ALT_M - t as f32 * (FALL_MPS / TICK_HZ as f32);
+    Some(y.max(b.qy as f32 * POS_Y_Q))
+}
+
+/// The key every draw of the timetable takes.
+fn key(seed: u64, salt: u64) -> u64 {
+    salted(seed, salt, CH_DROP_KEY)
+}
+
+/// The plane number `tick` sends, if it is a departure tick.
+pub fn departs(def: &BeaconDef, seed: u64, salt: u64, tick: u64) -> Option<u64> {
+    if def.every == 0 {
+        return None;
+    }
+    let since = tick.checked_sub(def.first)?;
+    let n = since / def.every;
+    let late = if def.jitter == 0 {
+        0
+    } else {
+        cell_hash(key(seed, salt), n as i32, 0, CH_DROP) % def.jitter
+    };
+    (since % def.every == late).then_some(n)
+}
+
+/// Whether the island itself lets a crate land here: dry, level, no higher
+/// than the wire carries, and off every authored site.
+pub fn ground_takes(seed: u64, haven: &Haven, x: f32, z: f32) -> bool {
+    let g = terrain::ground(seed, haven, x, z);
+    g > BEACH_MAX_H
+        && g <= LAND_MAX_H
+        && terrain::ground_slope(seed, haven, x, z) <= LAND_MAX_SLOPE
+        && !terrain::in_haven(haven, x, z)
+        && !terrain::build_reserved(haven, x, z, SITE_KEEP_M)
+}
+
+/// Whether anybody has built, or claimed ground, too near to (`x`, `z`).
+fn settled(pieces: &Pieces, deploys: &Deploys, x: f32, z: f32) -> bool {
+    let (cx, cz) = ((x / BUILD_CELL_M) as i32, (z / BUILD_CELL_M) as i32);
+    let near = (cx - BUILT_KEEP..=cx + BUILT_KEEP).any(|i| {
+        (cz - BUILT_KEEP..=cz + BUILT_KEEP)
+            .any(|j| i >= 0 && j >= 0 && crate::claim::built(pieces, i as u16, j as u16))
+    });
+    near || crate::claim::any_claim(pieces, deploys, x, z)
+}
+
+/// Where plane `n` lets its crate go, body quanta, or `None` when no draw
+/// found ground that takes it.
+#[allow(clippy::too_many_arguments)]
+fn landing(
+    seed: u64,
+    haven: &Haven,
+    def: &BeaconDef,
+    key: u64,
+    n: u64,
+    pieces: &Pieces,
+    deploys: &Deploys,
+    occ: &mut Occupants,
+) -> Option<(i32, i32, i32)> {
+    for t in 0..TRIES {
+        let unit = |ch: u32| (cell_hash(key, n as i32, t, ch) >> 40) as f32 / (1u32 << 24) as f32;
+        let (u, v) = (unit(CH_DROP_X), unit(CH_DROP_Z));
+        let (x, z) = match def.near {
+            Some((nx, nz)) => (nx + (u * 2.0 - 1.0) * NEAR_M, nz + (v * 2.0 - 1.0) * NEAR_M),
+            None => {
+                let wide = ISLAND_SIZE - 2.0 * EDGE_IN_M;
+                (EDGE_IN_M + u * wide, EDGE_IN_M + v * wide)
+            }
+        };
+        if !ground_takes(seed, haven, x, z) || settled(pieces, deploys, x, z) {
+            continue;
+        }
+        let g = terrain::ground(seed, haven, x, z);
+        if occ.blocks(seed, x, z, g) {
+            continue;
+        }
+        if let Some(at) = grounditem::rest_at(seed, haven, pieces.cols(), occ, x, g, z) {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// One tick of the slots: send a plane on its minute, open what is due, and
+/// clear what is spent. `secret` is `World::secret_seed`, which the loot is
+/// rolled on.
+#[allow(clippy::too_many_arguments)]
+pub fn step(
+    seed: u64,
+    salt: u64,
+    secret: u64,
+    haven: &Haven,
+    tick: u64,
+    def: &BeaconDef,
+    loot: &LootContent,
+    gather: &GatherContent,
+    bc: &BackpackContent,
+    unlocks: u32,
+    players: &[Player],
+    pieces: &Pieces,
+    deploys: &Deploys,
+    occ: &mut Occupants,
+    beacons: &mut Beacons,
+    bags: &mut Backpacks,
+    events: &mut EventQueue,
+) {
+    if let Some(n) = departs(def, seed, salt, tick) {
+        let awake = |p: &&Player| p.active && !p.sleeping && !p.dead;
+        let slot = &mut beacons.b[BEACON_PLANE];
+        if !slot.live() && players.iter().filter(awake).count() >= def.min_awake as usize {
+            let key = key(seed, salt);
+            if let Some((qx, qy, qz)) = landing(seed, haven, def, key, n, pieces, deploys, occ) {
+                let yaw = cell_hash(key, n as i32, 0, CH_DROP_YAW) as u8;
+                let (back, _) = span(qx as f32 * POS_XZ_Q, qz as f32 * POS_XZ_Q, yaw);
+                let mut b = Beacon {
+                    at: tick + (back / PLANE_MPS * TICK_HZ as f32) as u64 + 1,
+                    qx,
+                    qy,
+                    qz,
+                    yaw,
+                    ..Beacon::default()
+                };
+                b.opens_at = lands_at(&b) + def.lock;
+                *slot = b;
+            }
+        }
+    }
+    for b in beacons.b.iter_mut().filter(|b| b.live()) {
+        if b.bag == 0 && tick >= b.opens_at {
+            open(
+                seed, secret, haven, tick, def, loot, gather, bc, unlocks, pieces, occ, b, bags,
+                events,
+            );
+        }
+        let spent = tick.is_multiple_of(SWEEP_TICKS)
+            && b.bag != 0
+            && (tick >= b.opens_at + def.keep || bags.find(b.bag).is_none());
+        if spent {
+            *b = Beacon::default();
+        }
+    }
+}
+
+/// Stand the crate's loot up as a bag anyone may take from, or empty the
+/// slot if the tables pay nothing.
+#[allow(clippy::too_many_arguments)]
+fn open(
+    seed: u64,
+    secret: u64,
+    haven: &Haven,
+    tick: u64,
+    def: &BeaconDef,
+    loot: &LootContent,
+    gather: &GatherContent,
+    bc: &BackpackContent,
+    unlocks: u32,
+    pieces: &Pieces,
+    occ: &mut Occupants,
+    b: &mut Beacon,
+    bags: &mut Backpacks,
+    events: &mut EventQueue,
+) {
+    let (table, rolls) = if works::holds(unlocks, def.until_unlock) {
+        (def.container, 1)
+    } else {
+        (def.early_container, def.early_rolls)
+    };
+    let (x, y, z) = b.pos();
+    let cell = cell_key(
+        (x / terrain::CELL_SIZE) as u16,
+        (z / terrain::CELL_SIZE) as u16,
+    );
+    let mut items = [ItemStack::default(); INV_SLOTS];
+    for r in 0..rolls as u64 {
+        loot.roll_into(table as usize, gather, secret, cell, tick + r, &mut items);
+    }
+    // Whatever has been built round it meanwhile, it stands on something.
+    let cols: &ColIndex = pieces.cols();
+    let (qx, qy, qz) =
+        grounditem::rest_at(seed, haven, cols, occ, x, y + 3.0, z).unwrap_or((b.qx, b.qy, b.qz));
+    match bags.stand_up(bc, qx, qy, qz, SUPPLY_OWNER, &items, tick, events) {
+        Some(id) => b.bag = id,
+        None => *b = Beacon::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_crate_keeps_off_what_people_built() {
+        let bc = crate::build::BuildContent::probe_fixture();
+        let mut pieces = Pieces::new();
+        pieces.insert_for_test(100, 100, 0, crate::build::LOC_PLANE, 0, &bc);
+        let mut deploys = Deploys::new();
+        let at = |cx: i32| (cx as f32 + 0.5) * BUILD_CELL_M;
+        let z = at(100);
+        for (off, near) in [(0, true), (4, true), (-4, true), (5, false), (-5, false)] {
+            let got = settled(&pieces, &deploys, at(100 + off), z);
+            assert_eq!(got, near, "{off} cells off");
+        }
+        // A hearth claims further out than its walls stand.
+        deploys.push_hearth_for_test(100, 100, 0, 1);
+        assert!(settled(&pieces, &deploys, at(100), z));
+    }
+}

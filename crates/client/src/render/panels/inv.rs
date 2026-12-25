@@ -82,8 +82,9 @@ use crate::ui::research::{self as research_ui, TableLine, UseAs};
 use crate::ui::slots::{
     container_bar, container_cols, container_name, container_title, count_badge, ghost_origin,
     looting, move_args, pip_fraction, quick_move_stack, refusal_text, refusal_text_in, slots_in,
-    take_only_bag, take_only_refused, takes_deposits, wear_slot_label, wearable_here,
-    world_container_title, worn_pct, worn_ward, worn_warmth, Drag, Grab, Quick, Sweep,
+    spoken_kind, supply_crate, take_only_bag, take_only_refused, takes_deposits, wear_slot_label,
+    wearable_here, world_container_title, worn_pct, worn_ward, worn_warmth, Drag, Grab, Quick,
+    Sweep,
 };
 use sim_core::oven::OvenLayout;
 
@@ -738,6 +739,8 @@ fn container_grid(
     let title = if kind == CONT_WORLD {
         crate::render::audio::scatter_occupant(world, core.cont_handle)
             .map_or(container_title(kind), world_container_title)
+    } else if supply_crate(kind, core.cont_handle, core.bags.entries()) {
+        crate::ui::beacon::CRATE_NAME
     } else {
         container_title(kind)
     };
@@ -2437,7 +2440,8 @@ pub fn drag_pointer(
         cell_stack(core, drag.kind, drag.slot),
         cell_stack(core, target.kind, target.slot),
     ) {
-        ui.say(refusal_text_in(REFUSE_M_NO_INPUT as u8, CONT_BAG));
+        let spoken = spoken_kind(core.cont_kind, core.cont_handle, core.bags.entries());
+        ui.say(refusal_text_in(REFUSE_M_NO_INPUT as u8, spoken));
         return;
     }
 
@@ -2656,8 +2660,9 @@ fn quick(
         )
     {
         // A right-click from the pack (or the body) aims at the open bag,
-        // and a carcass or a body takes nothing.
-        Quick::Refused(refusal_text_in(REFUSE_M_NO_INPUT as u8, CONT_BAG))
+        // and a carcass, a body or a crate takes nothing.
+        let spoken = spoken_kind(core.cont_kind, core.cont_handle, core.bags.entries());
+        Quick::Refused(refusal_text_in(REFUSE_M_NO_INPUT as u8, spoken))
     } else {
         let (mut inv, mut cont, mut worn) = (core.inv, core.cont, core.worn);
         quick_move_stack(

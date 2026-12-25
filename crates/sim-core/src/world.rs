@@ -2693,6 +2693,12 @@ pub struct World {
     /// The attack helicopter's brain — sim state, hashed whenever it is
     /// not `Default`. Its body is the roster's `heli::HELI_SLOT`.
     pub heli: crate::heli::Heli,
+    /// The supply drop's timetable (`beacon.rs`): inert by default, armed by
+    /// the shard's boot like the heli.
+    pub beacon_def: crate::beacon::BeaconDef,
+    /// What the island has been told of — sim state, saved, and hashed
+    /// whenever a slot is in use.
+    pub beacons: crate::beacon::Beacons,
     /// THE GATE's sentries' baked numbers (`sentry.rs`): inert by default,
     /// armed by the shard's boot like the heli.
     pub sentry_def: crate::sentry::SentryDef,
@@ -2911,6 +2917,8 @@ impl World {
             nets: Box::default(),
             heli_def: crate::heli::HeliDef::INERT,
             heli: crate::heli::Heli::default(),
+            beacon_def: crate::beacon::BeaconDef::INERT,
+            beacons: crate::beacon::Beacons::default(),
             sentry_def: crate::sentry::SentryDef::INERT,
             sentries: [crate::sentry::Sentry::default(); crate::sentry::SENTRIES],
             turret_def: crate::turret::TurretDef::INERT,
@@ -3303,9 +3311,11 @@ impl World {
     }
 
     fn log_trust(&mut self, seat: TrustSeat, actor: u32, counterparty: u32, verb: u8) {
+        // The tag covers every body and crate that is nobody's: an animal, a
+        // corpse, the supply drop.
         if counterparty == 0
             || counterparty == actor
-            || crate::mob::slot_of_id(counterparty).is_some()
+            || counterparty & crate::limits::MOB_ID_TAG != 0
         {
             return;
         }
@@ -9659,6 +9669,33 @@ impl World {
             },
             &mut self.events,
         );
+        // The announced things (`beacon.rs`): a plane sent, a crate opened.
+        let secret = self.secret_seed();
+        crate::beacon::step(
+            seed,
+            self.arc.salt,
+            secret,
+            &self.haven,
+            tick,
+            &self.beacon_def,
+            &self.loot,
+            &self.gather,
+            &self.backpack,
+            self.works.unlocks,
+            &self.players[..],
+            &self.pieces,
+            &self.deploys,
+            &mut crate::occupy::Occupants {
+                doors: self.card_door_bits,
+                table: &self.scatter,
+                haven: &self.haven,
+                harvested: &self.slot_lives,
+                cache: &mut self.slot_cache,
+            },
+            &mut self.beacons,
+            &mut self.backpacks,
+            &mut self.events,
+        );
         for &slot in howls.entries() {
             self.events.push(EV_HOWL, mob::mob_id(slot as usize), 0, 0);
         }
@@ -10781,6 +10818,12 @@ impl World {
         // `Heli` is `Default` and folds nothing, so no golden moves.
         if self.heli != crate::heli::Heli::default() {
             h.update(&self.heli.hash_bytes());
+        }
+        // The announced things, the same rule: an empty table folds nothing.
+        if self.beacons != crate::beacon::Beacons::default() {
+            for b in self.beacons.b.iter() {
+                h.update(&b.to_bytes());
+            }
         }
         // The sentries' brains, the heli's rule: one only once it has a
         // target, so an unarmed world folds nothing.

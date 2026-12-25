@@ -424,7 +424,7 @@ pub fn hash(c: &Content) -> u64 {
 
     // **The heli is not hashed either**, for the skins' reason below: no
     // saved stack or record indexes through it, so tuning it must not
-    // refuse a save the way a moved item row has to.
+    // refuse a save the way a moved item row has to. Nor is the supply drop.
 
     // **Skins are not hashed.** This digest is what a save file is refused
     // on (`server::store`, `server::worldfile`), because item and recipe

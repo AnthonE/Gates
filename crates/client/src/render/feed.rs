@@ -267,6 +267,9 @@ pub struct Feed {
     /// (`EventMsg::BagGiven`, wire v157).
     bags_given: [u32; FEED_CAP],
     n_bags_given: usize,
+    /// `(slot, BEACON_*)` per announced thing that changed (wire v159).
+    beacon_events: [(u8, u8); FEED_CAP],
+    n_beacon_events: usize,
     /// Eats that landed this frame: (item index, the slot it was spent
     /// from). Own-fact; the refused half rides `refusals` as
     /// `Refused::Consume`. A ring since 2026-08-15 — it was a latched field
@@ -575,6 +578,11 @@ impl Feed {
         &self.heals_given[..self.n_heals_given]
     }
 
+    /// `(slot, BEACON_*)` per announced thing that changed this frame.
+    pub fn beacon_events(&self) -> &[(u8, u8)] {
+        &self.beacon_events[..self.n_beacon_events]
+    }
+
     /// The giver per sleeping bag a teammate gave us this frame.
     pub fn bags_given(&self) -> &[u32] {
         &self.bags_given[..self.n_bags_given]
@@ -603,6 +611,7 @@ impl Feed {
         self.n_healed_by = 0;
         self.n_heals_given = 0;
         self.n_bags_given = 0;
+        self.n_beacon_events = 0;
         self.n_consumed = 0;
         self.reloaded = 0;
         self.n_knocks = 0;
@@ -778,6 +787,15 @@ pub fn drain(mut net: NonSendMut<Net>, mut feed: ResMut<Feed>) {
             let n = feed.n_bags_given;
             feed.bags_given[n] = by;
             feed.n_bags_given += 1;
+        }
+    }
+    while let Some(ev) = core.pop_beacon_event() {
+        if feed.n_beacon_events >= FEED_CAP {
+            feed.dropped = feed.dropped.saturating_add(1);
+        } else {
+            let n = feed.n_beacon_events;
+            feed.beacon_events[n] = ev;
+            feed.n_beacon_events += 1;
         }
     }
     while let Some(code) = core.pop_research_refusal() {

@@ -131,6 +131,12 @@ pub const ROTOR_ROLLOFF: f32 = 0.6;
 /// time it hands over to the far layer.
 pub const ROTOR_DARK_M: f32 = 300.0;
 
+/// The supply plane on the rotor's beds: turned down to four slow engines,
+/// and heard as if this share of its distance off, so it carries most of two
+/// kilometres. **(knob)**
+pub const PLANE_RATE: f32 = 0.56;
+pub const PLANE_CARRY: f32 = 0.4;
+
 /// How far to one side the rotor may pan, as a fraction of a one-shot's
 /// hard pan: a gunship 30 m off is still loud in the far ear.
 pub const ROTOR_PAN: f32 = 0.7;
@@ -2767,8 +2773,19 @@ pub fn bed(
     // The heli's rotor, by distance to the drawn hull — none drawn, none
     // heard. Its side and its distance's muffling are its place, sent
     // below ([`rotor_place`]).
-    let (near, far) = helis.single().map_or((0.0, 0.0), |gt| {
-        rotor_levels(gt.translation().distance(eye.pos))
+    // The supply plane's engines are the same two beds, lower and further
+    // carried ([`PLANE_RATE`], [`PLANE_CARRY`]), whichever of the two sounds
+    // nearer.
+    let heli = helis.single().ok().map(|gt| gt.translation());
+    let plane = super::beacons::plane_near(&net.session.core, eye.pos);
+    let heard = |p: Vec3, carry: f32| p.distance(eye.pos) * carry;
+    let rotor = match (heli, plane) {
+        (Some(h), Some(p)) if heard(p, PLANE_CARRY) < heard(h, 1.0) => Some((p, true)),
+        (Some(h), _) => Some((h, false)),
+        (None, p) => p.map(|p| (p, true)),
+    };
+    let (near, far) = rotor.map_or((0.0, 0.0), |(at, plane)| {
+        rotor_levels(heard(at, if plane { PLANE_CARRY } else { 1.0 }))
     });
     sound.bed_target[ROTOR_SLOT as usize] = near;
     sound.bed_target[ROTOR_FAR_SLOT as usize] = far;
@@ -2885,8 +2902,8 @@ pub fn bed(
 
     // The rotor from where the hull is. With no hull drawn its level is
     // fading to nothing and its last place holds.
-    if let Ok(gt) = helis.single() {
-        let d = gt.translation() - eye.pos;
+    if let Some((at, plane)) = rotor {
+        let d = at - eye.pos;
         let dist = d.length();
         let dt = time.delta_secs();
         if let (Some(last), true) = (sound.rotor_dist, dt > 0.0) {
@@ -2902,7 +2919,10 @@ pub fn bed(
             engine.out_rate,
             under,
         );
-        for (sent, place) in sound.rotor_sent.iter_mut().zip(places) {
+        for (sent, mut place) in sound.rotor_sent.iter_mut().zip(places) {
+            if let (true, Cmd::Place { rate, .. }) = (plane, &mut place) {
+                *rate *= PLANE_RATE;
+            }
             if *sent != Some(place) {
                 *sent = Some(place);
                 engine.push(place);

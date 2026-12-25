@@ -139,6 +139,12 @@ pub struct ShardConfig {
     /// seconds out, whatever the schedule says: the one way to look at how a
     /// wipe ends without waiting a week. Default `None`.
     pub dev_finale: Option<(bool, u32)>,
+    /// Dev-only: `dev_airdrop_s = 60` sends the first supply plane
+    /// (`content/mobs.toml` `[airdrop]`) this many seconds after boot, and
+    /// with `dev_spawn` set drops it [`DEV_AIRDROP_AHEAD_M`] north of there,
+    /// in front of the capture probe's first view. The flight itself takes up
+    /// to a minute to arrive and another to fall. Default `None`.
+    pub dev_airdrop_s: Option<u32>,
     /// Where `content/*.toml` lives (CLAUDE.md wall 7). Default `content`
     /// resolves against the CWD, which the repo commands make the repo
     /// root. The shard binary refuses to boot on invalid content.
@@ -489,6 +495,7 @@ impl ShardConfig {
             dev_arc_hour: None,
             dev_panic: None,
             dev_finale: None,
+            dev_airdrop_s: None,
             content_dir: "content".into(),
             save_file: None,
             world_file: None,
@@ -697,6 +704,9 @@ fn parse_dev_finale(value: &str) -> Option<(bool, u32)> {
     let secs = secs.trim().parse().ok()?;
     DEV_FINALE_S.contains(&secs).then_some((fed, secs))
 }
+/// How far north (+z, the way a fresh view looks) of `dev_spawn` a dev supply
+/// drop comes down.
+pub const DEV_AIRDROP_AHEAD_M: f32 = 26.0;
 
 /// `dev_env`'s value: comma parts, each a `/weather` or a `/time` word, read
 /// by the admin lane's own parser so the two cannot spell a sky twice.
@@ -753,6 +763,7 @@ pub fn parse_shard_toml(text: &str) -> Result<ShardConfig, String> {
     let mut dev_arc_hour: Option<u32> = None;
     let mut dev_panic: Option<String> = None;
     let mut dev_finale: Option<(bool, u32)> = None;
+    let mut dev_airdrop_s: Option<u32> = None;
     let mut cert_pem: Option<String> = None;
     let mut key_pem: Option<String> = None;
     let mut save_file: Option<String> = None;
@@ -1038,6 +1049,15 @@ pub fn parse_shard_toml(text: &str) -> Result<ShardConfig, String> {
                     ))
                 }
             },
+            "dev_airdrop_s" => {
+                dev_airdrop_s =
+                    Some(value.parse::<u32>().ok().filter(|s| *s <= 86_400).ok_or_else(|| {
+                        format!(
+                            "shard.toml line {}: dev_airdrop_s must be whole seconds, a day at most",
+                            n + 1
+                        )
+                    })?);
+            }
             "require_auth" => match value {
                 "true" => require_auth = Some(true),
                 "false" => require_auth = Some(false),
@@ -1850,6 +1870,7 @@ pub fn parse_shard_toml(text: &str) -> Result<ShardConfig, String> {
         dev_arc_hour,
         dev_panic,
         dev_finale,
+        dev_airdrop_s,
         content_dir: content_dir.unwrap_or_else(|| "content".into()),
         save_file,
         world_file,
@@ -2470,6 +2491,18 @@ mod auth_cfg_tests {
 
     /// The spectator door is shut unless the operator opens it, and opening
     /// it takes every default at once (`NETCODE.md` §2.3).
+    #[test]
+    fn dev_airdrop_is_off_by_default_and_refuses_a_bad_wait() {
+        let base = "bind = \"127.0.0.1:0\"\nseed = 1\n";
+        assert_eq!(parse_shard_toml(base).unwrap().dev_airdrop_s, None);
+        let soon = parse_shard_toml(&format!("{base}dev_airdrop_s = 60\n")).unwrap();
+        assert_eq!(soon.dev_airdrop_s, Some(60));
+        for bad in ["-1", "86401", "soon"] {
+            let err = parse_shard_toml(&format!("{base}dev_airdrop_s = {bad}\n")).unwrap_err();
+            assert!(err.contains("dev_airdrop_s"), "{err}");
+        }
+    }
+
     #[test]
     fn dev_arc_hour_is_off_by_default_and_refuses_a_bad_hour() {
         let base = "bind = \"127.0.0.1:1\"\nseed = 7\n";
