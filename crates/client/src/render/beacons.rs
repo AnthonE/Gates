@@ -154,6 +154,24 @@ pub struct Drawn {
     slots: [Option<Live>; MAX_BEACONS],
 }
 
+/// An opened crate's bag as `structures` draws it.
+#[derive(Component)]
+pub struct Opened(pub protocol::WireBag);
+
+/// Hide the crate of a bag that lies in the coffer or in a fallen star: they
+/// stand there already (`coffer.rs`, `star.rs`). Asked each frame, because a
+/// joiner can hear of the bag before the mark over it.
+pub fn within(net: NonSend<Net>, mut crates: Query<(&Opened, &mut Visibility)>) {
+    for (o, mut vis) in &mut crates {
+        let own = by_air(words::slot_of(&net.session.core.beacons, &o.0));
+        vis.set_if_neq(if own {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
 /// The words over slot `0`'s crate.
 #[derive(Component)]
 pub struct CrateWords(usize);

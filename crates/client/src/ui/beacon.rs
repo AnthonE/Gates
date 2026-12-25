@@ -35,7 +35,7 @@ pub fn slot_of(beacons: &[Option<WireBeacon>; MAX_BEACONS], bag: &WireBag) -> us
     let near = |b: &WireBeacon| {
         let (dx, dz) = (b.qx - bag.qx, b.qz - bag.qz);
         let m = 1.0 / POS_XZ_Q;
-        b.open && (dx as f32).hypot(dz as f32) < m
+        (dx as f32).hypot(dz as f32) < m
     };
     beacons
         .iter()

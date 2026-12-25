@@ -4,7 +4,7 @@
 //!
 //! The streak is a closed form of the wire's record and the server tick, so
 //! everybody on the island sees one line. The bag in the rock is not drawn
-//! (`structures::stream`): the rock is the crate.
+//! (`beacons::within`): the rock is the crate.
 
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;

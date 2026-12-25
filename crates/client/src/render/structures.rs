@@ -3335,17 +3335,11 @@ pub fn stream(
             })
         });
         let entity = match carcass {
-            // The coffer or the star stands there already (`coffer.rs`,
-            // `star.rs`).
-            _ if bag.is_crate()
-                && !sim_core::beacon::by_air(crate::ui::beacon::slot_of(&core.beacons, bag)) =>
-            {
-                commands.spawn(super::WorldEntity).id()
-            }
             // An opened supply crate: the one `beacons.rs` drew until now.
             _ if bag.is_crate() => commands
                 .spawn((
                     super::WorldEntity,
+                    super::beacons::Opened(*bag),
                     Mesh3d(kit.supply_mesh.clone()),
                     MeshMaterial3d(kit.supply_mat.clone()),
                     Transform::from_translation(feet + Vec3::Y * super::beacons::CRATE_HALF_H)

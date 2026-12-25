@@ -2016,6 +2016,7 @@ impl Plugin for GatesRenderPlugin {
                         coffer::stream,
                         star::stream,
                         beacons::crate_words.after(beacons::stream),
+                        beacons::within,
                         sentry::stream.after(feed::drain),
                     ),
                     // The legs read the gait `mobs::stream` just advanced.

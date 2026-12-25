@@ -3,7 +3,7 @@
 //! it counts, the lid up while what it opened into lies in it.
 //!
 //! It has no body in the sim (nothing collides with it), and the bag it opens
-//! into is not drawn (`structures::stream`): the coffer is the crate.
+//! into is not drawn (`beacons::within`): the coffer is the crate.
 
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
