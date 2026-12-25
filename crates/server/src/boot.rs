@@ -25,6 +25,9 @@
 //! complaint was "no counter, event or log line", and two of those three were
 //! missing even on a seed that fills.
 //!
+//! The second refusal is a live one: most seeds raise a mountain the wire's
+//! height field cannot describe ([`check_island`]).
+//!
 //! Pure and socket-free on purpose. `spawn_shard` calls it before it loads an
 //! identity or binds an endpoint, so an island refusal costs no port and no
 //! certificate, and a test can reach it on a box without IPv6 — which this
@@ -45,6 +48,72 @@ use sim_core::terrain::{
 /// `Haven::minor`, which is the thing `sites_live` actually walks.
 pub const AUTHORED_SITES: u32 = MINOR_SITES as u32 + 1;
 
+/// How far over the highest ground a body can legally stand, metres: a base
+/// built to the cap on the highest plate the slope rule allows, and the jump
+/// off its roof.
+const HEADROOM_M: f32 = (sim_core::limits::MAX_BUILD_LEVELS as f32) * sim_core::build::LEVEL_H_M
+    + (sim_core::build::PLATE_RISE_MAX_BANDS as f32) * sim_core::build::BUILD_BASE_Q_M
+    + 2.0;
+
+/// The highest y a snapshot can carry, metres (`protocol::POS_Y_BITS`).
+const WIRE_TOP_M: f32 =
+    ((1 << protocol::POS_Y_BITS) - 1 - protocol::POS_Y_BIAS) as f32 * sim_core::movement::POS_Y_Q;
+
+/// Refuse an island that is short of its authored sites ([`check_sites`]) or
+/// too tall for the wire: a body past [`WIRE_TOP_M`] gets no snapshots at
+/// all, so the game freezes for whoever climbs there. About two seeds in
+/// three are, so an operator choosing one for a wipe meets this at boot and
+/// not on the summit.
+///
+/// The shard binary asks it. A shard raised in process (`spawn_shard`, the
+/// wire suites) checks the sites alone: nobody climbs those.
+pub fn check_island(seed: u64, haven: &Haven) -> Result<u32, String> {
+    let live = check_sites(seed, haven)?;
+    let (y, x, z) = highest_ground(seed);
+    if y + HEADROOM_M > WIRE_TOP_M {
+        return Err(format!(
+            "island refused: seed {seed} peaks at {y:.1} m, at ({x:.0}, {z:.0}). A base              built on it reaches {:.1} m, and the wire carries a player no higher than              {WIRE_TOP_M:.1} m: up there they would get no snapshots. Pick a seed whose              highest ground is under {:.1} m.",
+            y + HEADROOM_M,
+            WIRE_TOP_M - HEADROOM_M,
+        ));
+    }
+    Ok(live)
+}
+
+/// The island's highest ground, `(y, x, z)` in metres: a 32 m grid, then a
+/// climb from its best sixteen points. Against an 8 m grid over 48 seeds it
+/// was never lower. 17,000 height samples: about 12 ms in a release build.
+fn highest_ground(seed: u64) -> (f32, f32, f32) {
+    const STEP_M: f32 = 32.0;
+    let at = |x: f32, z: f32| (terrain::height(seed, x, z), x, z);
+    let n = (terrain::ISLAND_SIZE / STEP_M) as i32;
+    let mut top: Vec<_> = (0..=n)
+        .flat_map(|i| (0..=n).map(move |j| (i as f32 * STEP_M, j as f32 * STEP_M)))
+        .map(|(x, z)| at(x, z))
+        .collect();
+    top.sort_by(|a, b| b.0.total_cmp(&a.0));
+    top.truncate(16);
+    for p in &mut top {
+        let mut step = STEP_M / 2.0;
+        while step >= 1.0 {
+            let (_, x, z) = *p;
+            let best = (-1..=1)
+                .flat_map(|i| (-1..=1).map(move |j| (i as f32, j as f32)))
+                .map(|(i, j)| at(x + i * step, z + j * step))
+                .max_by(|a, b| a.0.total_cmp(&b.0))
+                .unwrap_or(*p);
+            if best.0 > p.0 {
+                *p = best;
+            } else {
+                step /= 2.0;
+            }
+        }
+    }
+    top.into_iter()
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap_or_default()
+}
+
 /// Refuse an island whose authored sites are short, and report how many are
 /// live when they are not.
 ///
@@ -54,7 +123,7 @@ pub const AUTHORED_SITES: u32 = MINOR_SITES as u32 + 1;
 /// docs) — a test has to hand it a `Haven` with a dead `Waystation` to prove
 /// the refusal says anything at all, and a gate that cannot exercise its own
 /// failure path is decoration.
-pub fn check_island(seed: u64, haven: &Haven) -> Result<u32, String> {
+pub fn check_sites(seed: u64, haven: &Haven) -> Result<u32, String> {
     let live = terrain::sites_live(haven);
     if terrain::sites_complete(haven) {
         debug_assert_eq!(live, AUTHORED_SITES);
@@ -89,7 +158,7 @@ fn dead_of(haven: &Haven, kind: SiteKind) -> usize {
 }
 
 /// `check_island` against the island the seed actually generates. What the
-/// shard calls at boot.
+/// shard binary calls at boot.
 pub fn check_seed(seed: u64) -> Result<u32, String> {
     check_island(seed, &terrain::haven(seed))
 }
@@ -104,6 +173,23 @@ mod tests {
     #[test]
     fn the_shipped_seed_fills_its_island() {
         assert_eq!(check_seed(20_260_731), Ok(AUTHORED_SITES));
+    }
+
+    /// Seed 3's summit is 173 m, past the window by itself; the refusal says
+    /// where, and seed 1's 123 m is refused for the base that fits on it.
+    #[test]
+    fn an_island_too_tall_for_the_wire_is_refused_by_its_peak() {
+        let err = check_seed(3).expect_err("a 173 m summit must refuse");
+        assert!(err.contains("seed 3 peaks at 173."), "{err}");
+        assert!(err.contains("at (13"), "message must say where: {err}");
+        let (y, ..) = highest_ground(1);
+        assert!(y < WIRE_TOP_M && y + HEADROOM_M > WIRE_TOP_M, "{y}");
+        assert!(check_seed(1).is_err());
+        assert_eq!(
+            check_sites(3, &terrain::haven(3)),
+            Ok(AUTHORED_SITES),
+            "its sites were never the trouble"
+        );
     }
 
     /// The branch no seed reaches. Built by hand for exactly that reason —
