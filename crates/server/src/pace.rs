@@ -54,7 +54,7 @@ pub enum Kind {
     /// pressed just after a mark moved never waits on it.
     Pins,
     /// Everything the sim already paces itself, or that is harmless at the
-    /// lane's speed: craft (a queue of four), research and unlock (one
+    /// lane's speed: craft (a short queue), research and unlock (one
     /// shot each), access (the lock's own lockout), feed, reload (its own
     /// busy clock), respawn, a revive's press and release.
     Free,

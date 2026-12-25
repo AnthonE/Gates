@@ -2051,7 +2051,7 @@ impl ShardCore {
         // A craft the sim queued (it took the inputs) plays the minute; a
         // queued craft says nothing, so it is the command a live body sent
         // with no refusal beside it. Its units landing later
-        // (`EV_CRAFT_DONE`) do not: four jobs of slow crafts would play
+        // (`EV_CRAFT_DONE`) do not: a queue of slow crafts would play
         // hours of minutes for a body that walked away.
         for i in 0..n {
             let Command::Craft { id, .. } = self.cmd_buf[i] else {

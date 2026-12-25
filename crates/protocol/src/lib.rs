@@ -2769,7 +2769,7 @@ const CONT_KIND_BITS: u32 = 3;
 /// and letting it cross would spend a refusal event on a message the
 /// wire could have declined itself.
 const MOVE_COUNT_BITS: u32 = 16;
-/// Cancel index width mirrors the queue (`CRAFT_QUEUE` = 4 fits 3 bits);
+/// Cancel index width mirrors the queue (`CRAFT_QUEUE` = 7 fits 3 bits);
 /// values past the queue refuse at decode like a forged hotbar selector.
 const CANCEL_INDEX_BITS: u32 = 3;
 /// Build-grid field widths (limits.rs: `MAX_BUILD_COORD` 2048 cells,

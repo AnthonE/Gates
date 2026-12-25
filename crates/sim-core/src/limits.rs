@@ -465,9 +465,9 @@ pub const MAX_RECIPE_INPUTS: usize = 4;
 
 /// Per-player craft queue jobs (the reference crafting screen's queue
 /// strip). Overflow policy: **refuse** — the enqueue bounces with an
-/// integer reason code (EV_CRAFT_REFUSED). Proposed default, DECISIONS.md
-/// §open (craft verb row).
-pub const CRAFT_QUEUE: usize = 4;
+/// integer reason code (EV_CRAFT_REFUSED). Seven is all the wire's three-bit
+/// count holds.
+pub const CRAFT_QUEUE: usize = 7;
 
 /// Units one craft request may ask for (the quantity stepper's ceiling).
 /// Overflow policy: **refuse** the request. Proposed default, DECISIONS.md

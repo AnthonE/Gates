@@ -2378,7 +2378,7 @@ mod tests {
         // twelve bytes (item data, +4 × 37) and the per-body magazines gone
         // (−64 with the masks).
         assert_eq!(
-            PLAYER_BYTES, 681,
+            PLAYER_BYTES, 699,
             "a body is PlayerSave plus every other hashed field"
         );
         // The sum, spelled out, so the number below is checkable by
@@ -2389,7 +2389,7 @@ mod tests {
         // a stack is four bytes and not two. A constant a reader cannot
         // re-derive is a constant nobody checks twice.
         let by_hand = 1_520                 // head (format 15: eleven section counts + the 26 B sky/clock; a twelfth at 20; the works' 8 × 161 at 21; the salt and 8 × 16 dials at 22; the blight salt at 25)
-            + 512 * 681                     // players (2 worn at format 8, light_acc at 11, the magazine at 12, the crawl at 13, wet and cold at 15, 8 B stacks + the owned skins at 16, the Verdigris at 24, the mask's high word and a third worn stack at 27, seven worn + teas at 31, item data at 33)
+            + 512 * 699                     // players (seven craft jobs at 37, 2 worn at format 8, light_acc at 11, the magazine at 12, the crawl at 13, wet and cold at 15, 8 B stacks + the owned skins at 16, the Verdigris at 24, the mask's high word and a third worn stack at 27, seven worn + teas at 31, item data at 33)
             + 4 + 2 + 4_096 * 16            // the id counter and the buildings (format 29)
             + 32_768 * 37                   // pieces + plate + placement tick + id, building and footprint (29)
             + 4_096 * 38                    // deploys (+ the pose at 19, the skin at 32) + bag_ready + placed
@@ -2552,9 +2552,10 @@ mod tests {
         // bodies × 681, 768 more bags × 388, 4,944 more charges × 25 —
         // counts, so old saves load.
         // 6_937_604 at format 37: every container thirty stacks and cook
-        // counters, 252 bytes on 2,048.
+        // counters, 252 bytes on 2,048; and 6_946_820 with three more craft
+        // jobs, 18 bytes on 512 bodies.
         assert_eq!(
-            WORLD_SAVE_MAX_BYTES, 6_937_604,
+            WORLD_SAVE_MAX_BYTES, 6_946_820,
             "the world save ceiling moved"
         );
     }
