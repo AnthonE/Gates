@@ -40,6 +40,7 @@ use crate::agent::lock::LockCode;
 use crate::agent::oven::Keep;
 use crate::agent::route::{Route, Step};
 use crate::agent::site::{self, Seen};
+use crate::agent::society;
 use crate::agent::stash::Ledger;
 use crate::mind::{Why, BAG_ITEM};
 use client_core::core::ClientCore;
@@ -3690,6 +3691,12 @@ impl Builder {
             return Some(plan);
         }
         let from = [body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q];
+        // A crew lives off THE GATE's stalls: its first base goes up within a
+        // short walk of them, on the side its founder comes from. One that
+        // built where it happened to stand spent its days on the road there.
+        let town = crate::agent::gate::gate(core).filter(|g| {
+            !self.keyed && (g[0] - from[0]).hypot(g[1] - from[1]) > society::TOWN_SEAT_MAX_M
+        });
         let bad = self.bad;
         let (_, island) = core.island();
         let table = island.table;
@@ -3700,9 +3707,15 @@ impl Builder {
                 || !yard_goes(seed, haven, cx, cz)
                 || rocks_in(seed, haven, cx, cz)
         };
+        let by_town = |gate: [f32; 2]| {
+            society::town_seats(gate, from)
+                .into_iter()
+                .find_map(|at| site::pick_plot(seed, haven, seen, at, None, None, avoid))
+        };
         let (cx, cz) = self
             .seat
             .and_then(|seat| site::pick_plot(seed, haven, seen, seat, wood, stone, avoid))
+            .or_else(|| town.and_then(by_town))
             .or_else(|| site::pick_plot(seed, haven, seen, from, wood, stone, avoid))?;
         self.stats.sites += 1;
         Some(BasePlan::new(0, cx, cz))

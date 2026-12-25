@@ -242,6 +242,22 @@ pub fn seat_for(crew_no: u8, seat: [f32; 2]) -> [f32; 2] {
     [seat[0] + dx * SEAT_STEP_M, seat[1] + dz * SEAT_STEP_M]
 }
 
+/// How far from THE GATE a crew's first base goes up, metres: outside its
+/// wall and the traffic, a minute's run from the stalls. One already chosen
+/// for within the second is near enough where it is.
+pub const TOWN_SEAT_M: f32 = 240.0;
+pub const TOWN_SEAT_MAX_M: f32 = 360.0;
+
+/// Where round THE GATE a crew looks for a plot, the side nearest `from`
+/// first.
+pub fn town_seats(gate: [f32; 2], from: [f32; 2]) -> [[f32; 2]; PATROL_POSTS.len()] {
+    let mut seats =
+        PATROL_POSTS.map(|[ux, uz]| [gate[0] + ux * TOWN_SEAT_M, gate[1] + uz * TOWN_SEAT_M]);
+    let off = |p: &[f32; 2]| (p[0] - from[0]).hypot(p[1] - from[1]);
+    seats.sort_unstable_by(|a, b| off(a).total_cmp(&off(b)));
+    seats
+}
+
 /// What the guild's crews share beyond who is in them, as a clan says it
 /// over its voice channel: where the senior founder's base stands, so the
 /// other founders build theirs beside it and the compound is a few bases

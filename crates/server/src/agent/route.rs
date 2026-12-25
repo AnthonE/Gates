@@ -375,6 +375,7 @@ impl Route {
         tick: u32,
     ) -> Step {
         let (x, y, z) = feet(body);
+        let hurry = hurry || (goal[0] - x).hypot(goal[1] - z) > STROLL_M;
         let here = floors::standing(core, x, y, z);
         self.nav.down = goal_y
             .is_some_and(|gy| sim_core::lab::inside(&core.haven().marks, goal[0], gy, goal[1]));
@@ -1010,6 +1011,9 @@ pub fn into_deeper_water(core: &mut ClientCore, body: &EntityState, yaw: u16) ->
     ahead <= WADE_GROUND_MAX && ahead < here
 }
 
+/// A goal farther off than this is run to: a load for the stalls went a
+/// kilometre at a walk and its time ran out on the road.
+pub const STROLL_M: f32 = 40.0;
 /// Island cells on a side of the explored map.
 pub const FRONTIER_SIDE: usize = 128;
 /// Metres a side of one explored-map cell: the resource sight range, so a

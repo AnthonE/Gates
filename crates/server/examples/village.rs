@@ -17,11 +17,11 @@
 //! what it stood at then, the longest anyone went with nothing in the belly
 //! or the flask, and what the bodies died of.
 #![allow(clippy::needless_range_loop)]
+use server::agent::build::Milestone;
 use server::agent::lock::{LockCode, LockSecret};
 use server::agent::society::{Board, Kin, Role, Society, MAX_ALLIES};
 use server::agent_demo::{MindArgs, Source};
 use server::explorer::Survivor;
-use server::agent::build::Milestone;
 use server::mind::{Goal, Outcome};
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -205,10 +205,17 @@ fn main() -> Result<(), String> {
                 let how = b.core().map_or(0, |c| c.own_death_cause);
                 let by = b.core().map_or(0, |c| c.own_death_killer);
                 *fell
-                    .entry(format!("cause {how}{}", if by != 0 { " by a body" } else { "" }))
+                    .entry(format!(
+                        "cause {how}{}",
+                        if by != 0 { " by a body" } else { "" }
+                    ))
                     .or_default() += 1;
                 if trace as i64 == i as i64 {
-                    println!("t {:.1} min {} DIED cause {how} by {by}", t as f64 / 1800.0, names[i].as_str());
+                    println!(
+                        "t {:.1} min {} DIED cause {how} by {by}",
+                        t as f64 / 1800.0,
+                        names[i].as_str()
+                    );
                 }
             }
             let s = b.stats;
@@ -534,7 +541,12 @@ fn main() -> Result<(), String> {
                 .take(8)
                 .map(|((_, g), n)| format!("{g} {:.1}", **n as f64 / 108_000.0))
                 .collect();
-            println!("{} {:.1}: {}", m.word(), tot as f64 / 108_000.0, top.join(", "));
+            println!(
+                "{} {:.1}: {}",
+                m.word(),
+                tot as f64 / 108_000.0,
+                top.join(", ")
+            );
         }
     }
     println!("--- worst minutes on end with nothing");

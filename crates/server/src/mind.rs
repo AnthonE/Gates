@@ -3873,7 +3873,10 @@ fn find_food(s: &Summary) -> Option<(Goal, &'static str)> {
             }
         }
     }
-    forage(s).map(|(g, _)| (g, "scripted: hungry, food before the rest"))
+    // A look farther afield only after one for a bush here.
+    forage(s)
+        .filter(|&(g, _)| g != Goal::Explore || s.offers(Goal::Forage))
+        .map(|(g, _)| (g, "scripted: hungry, food before the rest"))
 }
 
 /// Starving, nothing edible in the pack and no bush in view (the playbook
@@ -3935,7 +3938,10 @@ fn society_work(s: &Summary) -> Option<(Goal, &'static str)> {
         return None;
     }
     if soc.brings && s.offers(Goal::Deliver) {
-        return Some((Goal::Deliver, "society: home with what the base is short of"));
+        return Some((
+            Goal::Deliver,
+            "society: home with what the base is short of",
+        ));
     }
     if s.offers(Goal::Deliver) && (s.free_slots <= SCRIPTED_DELIVER_FREE || s.team.home_has_needs) {
         return Some((
@@ -4064,7 +4070,8 @@ fn society_work(s: &Summary) -> Option<(Goal, &'static str)> {
                         _ => false,
                     })
             };
-            if let Some(pick) = errand(s).filter(|(g, _)| matches!(g, Goal::Craft(_) | Goal::Buy(_)))
+            if let Some(pick) =
+                errand(s).filter(|(g, _)| matches!(g, Goal::Craft(_) | Goal::Buy(_)))
             {
                 return Some(pick);
             }
@@ -4639,13 +4646,6 @@ impl Scripted {
         if s.turn == Turn::Taken && s.team.code && s.offers(Goal::Authorize) {
             return (Goal::Authorize, "scripted: onto my new crew's cupboard");
         }
-        // Hungry or thirsty with nothing to hand (the low meter above asks
-        // that first): food before anything else it was going to do.
-        if least < HUNGRY_PCT && s.threats_len == 0 {
-            if let Some(pick) = find_food(s) {
-                return pick;
-            }
-        }
         // The plan its mind left for the turns it plays alone: the first
         // step not yet done, while it is on offer.
         if let Some(goal) = self.plan.next(s) {
@@ -4656,6 +4656,13 @@ impl Scripted {
         // up, the rest go there to be invited.
         if let Some(pick) = founding(s) {
             return pick;
+        }
+        // Hungry or thirsty with nothing to hand (the low meter above asks
+        // that first): food before anything else it was going to do.
+        if least < HUNGRY_PCT && s.threats_len == 0 {
+            if let Some(pick) = find_food(s) {
+                return pick;
+            }
         }
         // What it died holding is worth a walk while nobody is about: the
         // offer says it is near and no one dangerous is in view.
@@ -4883,7 +4890,10 @@ impl Scripted {
             .is_some_and(|g| matches!(g.distance, Distance::Here | Distance::Near | Distance::Mid));
         // Not while the base wants the junk: paper for a found torch cost a
         // founder the workbench three times over.
-        let spent = s.needs().iter().any(|(n, _)| STALL_SOLD.contains(&n.as_str()));
+        let spent = s
+            .needs()
+            .iter()
+            .any(|(n, _)| STALL_SOLD.contains(&n.as_str()));
         if (gate_close || settled) && !spent && s.offers(Goal::Research) {
             return (Goal::Research, "scripted: research what it found");
         }
@@ -6071,7 +6081,7 @@ mod tests {
         // Home: the boxes hold plenty of wood and little stone.
         s.team.mates = 3;
         s.team.home.add(12.0, 0);
-        s.home_holds[0] = (Name::new(b"Wood").unwrap(), 5000);
+        s.home_holds[0] = (Name::new(b"Wood").unwrap(), 4900);
         s.home_holds[1] = (Name::new(b"Stone").unwrap(), 100);
         s.home_holds_len = 2;
         for g in [
@@ -6319,6 +6329,7 @@ mod tests {
         assert_eq!(scripted.pick(&s).0, Goal::Explore);
         // Somebody took it on: its meters are the playbook's again.
         s.hosting = false;
+        s.food = HUNGRY_PCT as u16;
         assert_eq!(scripted.pick(&s).0, Goal::GatherWood);
     }
 

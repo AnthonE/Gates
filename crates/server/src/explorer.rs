@@ -3137,8 +3137,7 @@ impl Survivor {
 
     /// Count a goal's end towards its run of failures ([`STRIKES`]).
     fn strike(&mut self, goal: Goal, outcome: Outcome, tick: u32) {
-        let same =
-            (0..STRIKE_ROWS).find(|&i| self.strikes[i].is_some_and(|k| k.goal == goal));
+        let same = (0..STRIKE_ROWS).find(|&i| self.strikes[i].is_some_and(|k| k.goal == goal));
         match outcome {
             Outcome::Failed(why) if !never_struck(goal, why) => {
                 let runs = same
@@ -4267,7 +4266,8 @@ impl Survivor {
         let Some((soc, board)) = self.society.and_then(|s| Some((s, s.board?))) else {
             return;
         };
-        let open = |b: sim_core::bots::OpAddr| stash::box_open(core, box_key(b.cx, b.cz, b.level, b.loc));
+        let open =
+            |b: sim_core::bots::OpAddr| stash::box_open(core, box_key(b.cx, b.cz, b.level, b.loc));
         if board.chest(soc.crew_no).is_some_and(open) {
             self.stock_said = board.set_stock(soc.crew_no, core.open_slots());
         }
@@ -5461,7 +5461,12 @@ impl Survivor {
     fn wander(&mut self, core: &mut ClientCore, body: &EntityState, tick: u32) -> Intent {
         let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
         let mut heading = *self.heading.get_or_insert(body.yaw);
-        let home = self.builder.stand().or(self.shared.anchor());
+        // Before there is a base, a crew's is going up by THE GATE.
+        let home = self
+            .builder
+            .stand()
+            .or(self.shared.anchor())
+            .or_else(|| self.society.and_then(|_| gate::gate(core)));
         if let Some([hx, hz]) = home.filter(|h| (h[0] - x).hypot(h[1] - z) > ROAM_M) {
             heading = yaw_toward(hx - x, hz - z);
         }
@@ -7176,7 +7181,9 @@ impl Survivor {
             }
             Dosed::Enough => self.end_goal(tick, Outcome::Done),
             Dosed::NoMeds => {
-                let outcome = if self.goal.is_some_and(|a| a.gained > 0) {
+                // The last one taken, by this goal or a moment before it, is
+                // still doing its work.
+                let outcome = if self.dose.is_some() || self.goal.is_some_and(|a| a.gained > 0) {
                     Outcome::Done
                 } else {
                     Outcome::Failed(Why::NoMeds)
@@ -7667,10 +7674,15 @@ impl Survivor {
             self.end_goal(tick, dry);
             return Intent::IDLE;
         };
-        let far = self.seek.or(self.water_point).is_some_and(|p| {
-            (p[0] - self.set_out[0]).hypot(p[1] - self.set_out[1]) > SIGHT_M
-        });
-        let limit = if far { DRINK_WALK_SECS } else { SEARCH_GOAL_SECS };
+        let far = self
+            .seek
+            .or(self.water_point)
+            .is_some_and(|p| (p[0] - self.set_out[0]).hypot(p[1] - self.set_out[1]) > SIGHT_M);
+        let limit = if far {
+            DRINK_WALK_SECS
+        } else {
+            SEARCH_GOAL_SECS
+        };
         if tick.wrapping_sub(active.started) >= limit * TICK_HZ {
             self.end_goal(tick, dry);
             return Intent::IDLE;
@@ -9289,22 +9301,32 @@ impl Survivor {
             let (seed, _) = core.island();
             let x = body.qx as f32 * POS_XZ_Q;
             let z = body.qz as f32 * POS_XZ_Q;
-            // The nearest water each way, and a lake before the sea.
+            // The nearest water each way, and a lake before the sea; for a
+            // thirsty body with none it could drink in sight, farther off,
+            // where the map shows it.
             let mut best: Option<(f32, u16, bool)> = None;
-            let thirsty = pct(core.water, core.max_water.max(1)) < THIRSTY_PCT;
-            for dir in 0..16u16 {
-                let yaw = dir << 12;
-                let (fx, fz) = yaw_dir(yaw);
-                let far = if thirsty { &WATER_FAR_M[..] } else { &[] };
-                let found = WATER_PROBE_M.iter().chain(far).find_map(|&m| {
-                    let (h, open) = terrain::height_open(seed, x + fx * m, z + fz * m);
-                    (h < terrain::SEA_LEVEL).then_some((m, open >= 0.5))
-                });
-                if let Some((m, salt)) = found {
-                    if best.is_none_or(|b| (salt, m) < (b.2, b.0)) {
-                        best = Some((m, yaw, salt));
+            let mut probe = |rings: &[f32]| {
+                for dir in 0..16u16 {
+                    let yaw = dir << 12;
+                    let (fx, fz) = yaw_dir(yaw);
+                    let found = rings.iter().find_map(|&m| {
+                        let (h, open) = terrain::height_open(seed, x + fx * m, z + fz * m);
+                        (h < terrain::SEA_LEVEL).then_some((m, open >= 0.5))
+                    });
+                    if let Some((m, salt)) = found {
+                        if best.is_none_or(|b| (salt, m) < (b.2, b.0)) {
+                            best = Some((m, yaw, salt));
+                        }
                     }
                 }
+                best
+            };
+            let water_pct = pct(core.water, core.max_water.max(1));
+            let sea_will_do = water_pct < SEA_DRINK_BELOW_PCT
+                && pct(core.hp, core.hp_max.max(1)) > SEA_MIN_HP_PCT;
+            let near = probe(&WATER_PROBE_M);
+            if water_pct < THIRSTY_PCT && near.is_none_or(|b| b.2 && !sea_will_do) {
+                probe(&WATER_FAR_M);
             }
             let mut water = Sighting::default();
             if let Some((m, yaw, _)) = best {
