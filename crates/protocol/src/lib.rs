@@ -67,7 +67,7 @@ pub use event::{
     bullet_drop, bullet_reach_mm, decode_event, encode_event_agent, encode_event_assist,
     encode_event_auth, encode_event_bag_dropped, encode_event_bag_given, encode_event_bag_removed,
     encode_event_bag_sync, encode_event_bags, encode_event_build_refused, encode_event_card_doors,
-    encode_event_catalog, encode_event_charge_placed, encode_event_chat,
+    encode_event_catalog, encode_event_charge_placed, encode_event_chat, encode_event_claim,
     encode_event_consume_refused, encode_event_consumed, encode_event_cont_sync,
     encode_event_craft_done, encode_event_craft_q, encode_event_craft_refused, encode_event_crew,
     encode_event_dead, encode_event_death, encode_event_death_mark, encode_event_deploy_defs,
@@ -1456,7 +1456,8 @@ pub use voice::{
 /// carriers' slots down by as many.
 ///
 /// v159 — the batch for the 31 December wipe. Every wire change in it rides
-/// this one number.
+/// this one number. `SUB_CLAIM` (117) says whose ground you stand on
+/// (`EventMsg::Claim`).
 pub const PROTO_VER: u16 = 159;
 
 /// Low bits of a player id that name its connection slot (v155). The rest,

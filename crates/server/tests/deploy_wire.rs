@@ -658,6 +658,42 @@ fn the_crew_in_their_claim_hear_the_stock_unasked() {
     }
     assert!(stocks(&seen, 0).is_empty(), "pushed outside the claim");
     assert_eq!(ShardStats::get(&stats.encode_range_errors), 0);
+
+    // Whose ground (wire v159): each crossing says so once, and standing
+    // still says nothing. The owner has just walked off; the stranger has
+    // stood in the claim throughout.
+    let claims = |seen: &[(usize, protocol::EventMsg)], slot: usize| -> Vec<(bool, bool)> {
+        seen.iter()
+            .filter_map(|(s, m)| match *m {
+                protocol::EventMsg::Claim { yours, blocked } if *s == slot => {
+                    Some((yours, blocked))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        claims(&seen, 0),
+        [(false, false)],
+        "the owner's one crossing"
+    );
+    assert!(claims(&seen, 1).is_empty(), "re-told while standing still");
+    assert_eq!(clients[1].1.claim, (false, true), "a stranger is blocked");
+    let w1 = world_slot(&core, id_of(1));
+    for (x, want) in [(far_x, (false, false)), (SPAWN.0, (false, true))] {
+        core.world.players[w1].body = sim_core::movement::Body::at(SEED, hv(SEED), x, SPAWN.1);
+        seen.clear();
+        for _ in 0..30 {
+            pump_seen(&mut core, &stats, &mut clients, &mut seen);
+        }
+        assert_eq!(claims(&seen, 1), [want], "one message a crossing");
+        assert_eq!(clients[1].1.claim, want);
+    }
+    core.world.players[w0].body = sim_core::movement::Body::at(SEED, hv(SEED), SPAWN.0, SPAWN.1);
+    for _ in 0..6 {
+        pump(&mut core, &stats, &mut clients);
+    }
+    assert_eq!(clients[0].1.claim, (true, false), "the crew's own ground");
 }
 
 /// The door lane end to end (lock v1): a door places **bare** and closed

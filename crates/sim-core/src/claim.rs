@@ -1087,4 +1087,41 @@ mod tests {
             "off the base, preferred or not"
         );
     }
+
+    /// The chip's answer (`Deploys::claim_at`) is the verbs' answer at every
+    /// point, over two crews' bases whose cushions overlap.
+    #[test]
+    fn the_chip_says_what_the_verbs_say() {
+        let bc = BuildContent::probe_fixture();
+        let mut pieces = Pieces::new();
+        let mut deploys = Deploys::new();
+        for cx in (100..110u16).chain(118..128) {
+            pieces.insert_for_test(cx, 100, 0, LOC_PLANE, 0, &bc);
+        }
+        deploys.push_hearth_for_test(100, 100, 0, OWNER);
+        deploys.push_hearth_for_test(127, 100, 0, STRANGER);
+        deploys.refresh_claims(&pieces);
+        let mut seen = [0u32; 4];
+        for cx in 88..=140u16 {
+            for cz in 90..=110u16 {
+                let (x, z) = centre(cx, cz);
+                let (yours, blocked) = deploys.claim_at(x, z, OWNER);
+                assert_eq!(
+                    blocked,
+                    foreign_claim(&pieces, &deploys, x, z, OWNER),
+                    "blocked at ({cx},{cz})"
+                );
+                assert_eq!(
+                    yours,
+                    foreign_claim(&pieces, &deploys, x, z, STRANGER),
+                    "yours at ({cx},{cz})"
+                );
+                seen[yours as usize | (blocked as usize) << 1] += 1;
+            }
+        }
+        assert!(
+            seen.iter().all(|&n| n > 0),
+            "the grid missed a case: {seen:?}"
+        );
+    }
 }

@@ -1110,6 +1110,9 @@ pub enum ExposureChip {
     /// Standing in your own base: how long its hearth keeps it, or that it
     /// is decaying (the crew HUD vital, `ui::hearth::vital`).
     Upkeep,
+    /// Whose ground you stand on (`EventMsg::Claim`): Rust's BUILDING
+    /// BLOCKED and BUILDING PRIVILEGE.
+    Claim,
     /// Rust's COMFORT chip: shown while a fire (and company at it) gives
     /// any, because comfort is what makes the body mend past 60 %.
     Comfort,
@@ -1170,6 +1173,36 @@ fn safe_chip(
         return Some(("SAFE ZONE · WEAPON HOLSTERED".to_string(), false));
     }
     Some(("SAFE ZONE".to_string(), false))
+}
+
+/// The claim chip's words and whether they are a warning. Somebody else's
+/// ground says so whatever you hold, and wins where the two overlap: any
+/// foreign claim refuses. Your own is said only while `builds` — the plan, the
+/// hammer or a deployable in hand — and not under `upkeep`, which says it
+/// already.
+fn claim_chip(
+    (yours, blocked): (bool, bool),
+    builds: bool,
+    upkeep: bool,
+) -> Option<(&'static str, bool)> {
+    if blocked {
+        Some(("BUILDING BLOCKED", true))
+    } else if yours && builds && !upkeep {
+        Some(("BUILDING PRIVILEGE", false))
+    } else {
+        None
+    }
+}
+
+/// What the hand's line adds to a ghost with no complaint of its own while
+/// you stand on somebody's ground. The ghost stays green: it stands up to
+/// a reach away, and its red is always a true refusal.
+fn claimed(core: &client_core::core::ClientCore) -> &'static str {
+    if core.claim.1 {
+        "  — CLAIMED BY A HEARTH"
+    } else {
+        ""
+    }
 }
 
 const UPKEEP_CHIP: Color = Color::srgba(0.46, 0.34, 0.16, 0.85);
@@ -1347,9 +1380,10 @@ pub struct ChipValue(pub ExposureChip);
 impl ExposureChip {
     /// Top to bottom over the vitals. The base's upkeep heads the stack
     /// (NOW §0up 3): it is about the base, not the body.
-    const ALL: [ExposureChip; 10] = [
+    const ALL: [ExposureChip; 11] = [
         ExposureChip::Breath,
         ExposureChip::Upkeep,
+        ExposureChip::Claim,
         ExposureChip::Safe,
         ExposureChip::Wet,
         ExposureChip::Cold,
@@ -1402,6 +1436,8 @@ pub fn exposure(
     // so the larger of the two is the one hurting.
     let hot = core.heat_pct > core.cold_pct;
     let air = core.air_c;
+    let stock = &core.stock[..(core.stock_count as usize).min(core.stock.len())];
+    let upkeep = crate::ui::hearth::vital(stock, core.stock_age());
     let hidden = || (false, String::new(), String::new(), WET_CHIP);
     let say = |chip: ExposureChip| -> ChipSaid {
         match chip {
@@ -1495,9 +1531,27 @@ pub fn exposure(
                 Some((line, left)) => (true, line, left, TEA_CHIP),
                 None => hidden(),
             },
+            ExposureChip::Claim => {
+                use crate::ui::hold::{click_of, Click};
+                let held = core.inv[(net.sel as usize).min(core.inv.len().saturating_sub(1))];
+                let builds = matches!(
+                    click_of(
+                        &core.catalog,
+                        &core.research,
+                        &core.deploy_defs,
+                        core.deploy_defs_have,
+                        held,
+                    ),
+                    Click::Build | Click::Repair | Click::Deploy
+                );
+                match claim_chip(core.claim, builds, upkeep.is_some()) {
+                    Some((line, true)) => (true, line.to_string(), String::new(), FREEZE_CHIP),
+                    Some((line, false)) => (true, line.to_string(), String::new(), SAFE_CHIP),
+                    None => hidden(),
+                }
+            }
             ExposureChip::Upkeep => {
-                let rows = &core.stock[..(core.stock_count as usize).min(core.stock.len())];
-                match crate::ui::hearth::vital(rows, core.stock_age()) {
+                match upkeep.clone() {
                     // `UPKEEP 7H 30M`: the clock is the chip's number.
                     Some((line, false)) => match line.split_once(' ') {
                         Some((what, left)) => {
@@ -1512,7 +1566,7 @@ pub fn exposure(
             _ => hidden(),
         }
     };
-    let said: [ChipSaid; 10] = ExposureChip::ALL.map(say);
+    let said: [ChipSaid; 11] = ExposureChip::ALL.map(say);
     for (chip, mut node, mut bg) in &mut chips {
         let (show, _, _, colour) = &said[chip.index()];
         // Out of the layout, not just invisible: a hidden chip that still
@@ -2965,8 +3019,10 @@ pub fn update(
                         )
                     });
             match (why.is_empty(), turns) {
-                (true, true) => format!("PLACE  {name}   (left click · [R] turn)"),
-                (true, false) => format!("PLACE  {name}   (left click)"),
+                (true, true) => {
+                    format!("PLACE  {name}   (left click · [R] turn){}", claimed(core))
+                }
+                (true, false) => format!("PLACE  {name}   (left click){}", claimed(core)),
                 (false, true) => format!("PLACE  {name}  — {}   ([R] turn)", why.to_uppercase()),
                 (false, false) => format!("PLACE  {name}  — {}", why.to_uppercase()),
             }
@@ -3033,12 +3089,13 @@ pub fn update(
                     };
                     if why.is_empty() {
                         format!(
-                            "BUILD  {} {}  L{}{}   {}",
+                            "BUILD  {} {}  L{}{}   {}{}",
                             material_label(material),
                             shape_label(shape),
                             level,
                             height,
-                            keys
+                            keys,
+                            claimed(core)
                         )
                     } else {
                         format!(
@@ -6057,6 +6114,27 @@ mod tests {
             auth_line(GRANT_GUEST, false),
             "the lock remembers you as a guest"
         );
+    }
+
+    /// Somebody's ground is always said, your own only with something to
+    /// build in hand and nothing else saying it, and a foreign claim over
+    /// yours still blocks.
+    #[test]
+    fn the_claim_chip_blocks_before_it_boasts() {
+        let blocked = Some(("BUILDING BLOCKED", true));
+        for yours in [false, true] {
+            for builds in [false, true] {
+                assert_eq!(claim_chip((yours, true), builds, true), blocked);
+            }
+        }
+        let own = (true, false);
+        assert_eq!(
+            claim_chip(own, true, false),
+            Some(("BUILDING PRIVILEGE", false))
+        );
+        assert_eq!(claim_chip(own, false, false), None);
+        assert_eq!(claim_chip(own, true, true), None, "UPKEEP says it");
+        assert_eq!(claim_chip((false, false), true, false), None);
     }
 
     /// Upkeep v2's readout: the hours are the least billed material's, an

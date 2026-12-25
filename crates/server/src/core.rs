@@ -155,6 +155,10 @@ fn crew_vital_due(tick: u64, slot: usize) -> bool {
     (tick + phase).is_multiple_of(sim_core::deploy::CREW_VITAL_TICKS)
 }
 
+/// How often each connection is asked whose ground it stands on, in ticks
+/// (0.2 s), on a phase of its own.
+const CLAIM_TICKS: u64 = 6;
+
 /// Priority accumulator v0 weights (NETCODE.md §3): players w=100; the
 /// distance falloff half-scale is 32 m. Other classes land with their
 /// entities.
@@ -8493,6 +8497,37 @@ impl ShardCore {
                         }
                     }
                     Err(_) => ShardStats::bump(&stats.encode_range_errors),
+                }
+            }
+        }
+
+        // Whose ground the body stands on (wire v159), when it moves: what
+        // the BUILDING BLOCKED chip says. A dead body keeps its last answer.
+        if (self.world.tick + slot as u64).is_multiple_of(CLAIM_TICKS) {
+            let here = self
+                .live_wslot(slot)
+                .filter(|&w| !self.world.players[w].dead)
+                .map(|w| {
+                    let b = self.world.players[w].body;
+                    self.world.deploys.claim_at(
+                        b.qx as f32 * sim_core::movement::POS_XZ_Q,
+                        b.qz as f32 * sim_core::movement::POS_XZ_Q,
+                        self.clients[slot].id,
+                    )
+                });
+            if let Some((yours, blocked)) = here {
+                if self.clients[slot].last_claim != here {
+                    match protocol::encode_event_claim(yours, blocked, &mut self.ev_buf) {
+                        Ok(len) => {
+                            if send(Lane::Event, slot, &self.ev_buf[..len]) {
+                                self.clients[slot].last_claim = here;
+                                ShardStats::bump(&stats.ev_sent);
+                            } else {
+                                return;
+                            }
+                        }
+                        Err(_) => ShardStats::bump(&stats.encode_range_errors),
+                    }
                 }
             }
         }

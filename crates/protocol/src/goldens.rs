@@ -44,7 +44,7 @@ use sim_core::rng::Pcg32;
 
 /// Fixture file names. Not versioned: a wire change regenerates only the
 /// fixtures whose bytes moved, so a diff shows what changed and nothing else.
-pub const FIXTURES: [&str; 205] = [
+pub const FIXTURES: [&str; 206] = [
     "input_acks_only.bin",
     "input_full.bin",
     "snapshot_keyframe.bin",
@@ -371,6 +371,8 @@ pub const FIXTURES: [&str; 205] = [
     "event_team_pins.bin",
     // A sleeping bag given (v157): the giver, told to the receiver.
     "event_bag_given.bin",
+    // Whose ground you stand on (v159).
+    "event_claim.bin",
 ];
 
 /// Work 1 of 2 (wire v95): at the second anvil rock, a negative offset in
@@ -2386,6 +2388,11 @@ pub fn event_healed() -> (u32, u32, u16) {
 /// id may hold high.
 pub fn event_bag_given() -> u32 {
     sim_core::limits::MOB_ID_TAG - 1
+}
+
+/// Somebody else's ground (v159): the two bits differ, so a swap shows.
+pub fn event_claim() -> (bool, bool) {
+    (false, true)
 }
 
 /// A part's wires taken up (v150).

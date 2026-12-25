@@ -691,7 +691,10 @@ const SUB_TEAM_PINS: u32 = 114;
 /// bag itself arrives on their own-bag list (`SUB_BAGS`). See
 /// `EventMsg::BagGiven`.
 const SUB_BAG_GIVEN: u32 = 115;
-const SUB_MAX: u32 = SUB_BAG_GIVEN;
+/// Whose ground you stand on (own-fact, wire v159): a claim of a crew you
+/// are on, and one you are not. Sent when it moves. See `EventMsg::Claim`.
+const SUB_CLAIM: u32 = 117;
+const SUB_MAX: u32 = SUB_CLAIM;
 /// Widths of a wire's ports (`sim_core::power::ports`).
 const WIRE_PORT_OUT_BITS: u32 = 2;
 const WIRE_PORT_IN_BITS: u32 = 1;
@@ -2442,6 +2445,10 @@ pub enum EventMsg {
     /// protection returns (`sim_core::combat::HOSTILE_TICKS` after your last
     /// attack on a player), or 0 when you are not.
     Hostile { until: u32 },
+    /// Whose ground your body stands on (`Deploys::claim_at`): `yours` in a
+    /// claim you are crew of, `blocked` in one you are not. Both where they
+    /// overlap, and then nothing may be built.
+    Claim { yours: bool, blocked: bool },
     /// Town sentry `sentry` (its roster id, `sim_core::sentry`) locked on
     /// to player `target`: it fires `lock_ms` later.
     SentryLock { sentry: u32, target: u32 },
@@ -4673,6 +4680,14 @@ pub fn encode_event_card_doors(bits: u8, buf: &mut [u8]) -> Result<usize, WireEr
 pub fn encode_event_hostile(until: u32, buf: &mut [u8]) -> Result<usize, WireError> {
     let mut w = begin(buf, SUB_HOSTILE)?;
     w.write(until, 32)?;
+    Ok(w.finish())
+}
+
+/// Whose ground the receiver stands on — see `EventMsg::Claim`.
+pub fn encode_event_claim(yours: bool, blocked: bool, buf: &mut [u8]) -> Result<usize, WireError> {
+    let mut w = begin(buf, SUB_CLAIM)?;
+    w.write_bit(yours)?;
+    w.write_bit(blocked)?;
     Ok(w.finish())
 }
 
@@ -7898,6 +7913,10 @@ pub fn decode_event(buf: &[u8]) -> Result<EventMsg, WireError> {
             bits: r.read(sim_core::lab::DOOR_BITS as u32)? as u8,
         },
         SUB_HOSTILE => EventMsg::Hostile { until: r.read(32)? },
+        SUB_CLAIM => EventMsg::Claim {
+            yours: r.read_bit()?,
+            blocked: r.read_bit()?,
+        },
         SUB_SENTRY_LOCK => {
             let k = r.read(SENTRY_BITS)? as usize;
             let slot = if k < sim_core::sentry::SENTRIES {

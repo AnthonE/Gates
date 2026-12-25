@@ -577,6 +577,9 @@ pub struct ClientNetState {
     /// Until when the owner is hostile, as last sent (`EventMsg::Hostile`).
     /// `None` owes the client the reading.
     pub last_hostile: Option<u32>,
+    /// Whose ground the owner stands on, as last sent (`EventMsg::Claim`).
+    /// `None` owes the client the reading.
+    pub last_claim: Option<(bool, bool)>,
     /// THE GATE's respawn point as last sent (`EventMsg::GateSpawn`).
     /// `None` owes the client the reading.
     pub last_gate_spawn: Option<u32>,
@@ -726,6 +729,7 @@ impl ClientNetState {
             paying: false,
             last_expo: None,
             last_hostile: None,
+            last_claim: None,
             last_gate_spawn: None,
             last_death_mark: None,
             dead_owed: true,
@@ -815,6 +819,7 @@ impl ClientNetState {
         self.bags_owed = true;
         self.last_expo = None;
         self.last_hostile = None;
+        self.last_claim = None;
         self.last_gate_spawn = None;
         self.last_death_mark = None;
         self.dead_owed = true;

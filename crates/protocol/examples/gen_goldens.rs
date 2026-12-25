@@ -350,6 +350,10 @@ fn main() {
     // A sleeping bag given, told to its receiver (v157).
     let len = protocol::encode_event_bag_given(goldens::event_bag_given(), &mut buf).unwrap();
     write_fixture(goldens::FIXTURES[204], &buf[..len]);
+    // Whose ground you stand on (v159).
+    let (yours, blocked) = goldens::event_claim();
+    let len = protocol::encode_event_claim(yours, blocked, &mut buf).unwrap();
+    write_fixture(goldens::FIXTURES[205], &buf[..len]);
     // The handshake's identity pair (v27), written last because they were
     // added last and the manifest is index-ordered.
     let len = protocol::encode_challenge(&goldens::challenge(), &mut buf).unwrap();
