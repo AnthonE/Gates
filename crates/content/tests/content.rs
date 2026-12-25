@@ -376,7 +376,7 @@ fn layout_holds_through_a_balance_edit_and_moves_with_a_row() {
         tuned.layout_hash(),
         "a class is presentation"
     );
-    let tuned = edit("arc.toml", "count = 60000", "count = 40000");
+    let tuned = edit("arc.toml", "count = 30000", "count = 40000");
     assert_ne!(base.hash(), tuned.hash());
     assert_eq!(
         base.layout_hash(),
@@ -397,8 +397,8 @@ fn layout_holds_through_a_balance_edit_and_moves_with_a_row() {
     );
     let swapped = edit(
         "arc.toml",
-        "    { item = \"item.stone\", count = 60000 },\n    { item = \"item.metal_ore\", count = 15000 },",
-        "    { item = \"item.metal_ore\", count = 15000 },\n    { item = \"item.stone\", count = 60000 },",
+        "    { item = \"item.stone\", count = 30000 },\n    { item = \"item.metal_ore\", count = 7500 },",
+        "    { item = \"item.metal_ore\", count = 7500 },\n    { item = \"item.stone\", count = 30000 },",
     );
     assert_ne!(
         base.layout_hash(),
@@ -5089,6 +5089,39 @@ fn the_card_loop_is_whole() {
     );
 }
 
+/// Every shipped work wakes inside the wipe the arc is written for, whatever
+/// anybody does: a fallback past it is a floor nobody was promised, and the
+/// act after it never comes. The Gate leaves the act it opens a day at least.
+#[test]
+fn the_shipped_arc_fits_the_wipe_it_is_written_for() {
+    let c = build(&sources()).expect("shipped content loads");
+    let wipe = c.arc.wipe_hours;
+    for w in &c.works {
+        assert!(w.fallback_hour <= wipe, "{}", w.id);
+        if w.act < sim_core::works::ACT_FINALE {
+            assert!(w.fallback_hour + 24 <= wipe, "{}", w.id);
+        }
+    }
+}
+
+/// Every hour the arc runs on is in the hash: two sets that differ in one
+/// are not the same content.
+#[test]
+fn the_hash_moves_with_the_arcs_hours() {
+    let base = build(&sources()).expect("shipped content loads").hash();
+    for (from, to) in [
+        ("wipe_hours = 168", "wipe_hours = 169"),
+        ("countdown_hours = 6", "countdown_hours = 7"),
+    ] {
+        let mut srcs = sources();
+        let arc = srcs.iter_mut().find(|(n, _)| *n == "arc.toml").unwrap();
+        assert!(arc.1.contains(from), "test fixture rot: `{from}`");
+        arc.1 = arc.1.replace(from, to);
+        let moved = build(&srcs).expect("still a legal arc").hash();
+        assert_ne!(base, moved, "`{to}` hashes as `{from}`");
+    }
+}
+
 /// Every shipped work stands somewhere on the public shard's island
 /// (`shard-public.toml`'s seed): a work whose site the seed lacks can only
 /// light itself at its fallback hour, and nobody could ever pay for it
@@ -5167,7 +5200,7 @@ fn the_steel_doors_are_spoken_of_in_their_act() {
     phases.push(("act III, counting", w, 3, false));
     w.w[gate].state = WORK_LIT;
     w.refresh(&wc);
-    phases.push(("act III, open", w, 3, true));
+    phases.push(("act IV, the Gate open", w, 4, true));
     // Each topic's `when`, phase by phase (`None`: the line with none).
     let expect: [(&str, &str, [Option<&str>; 5]); 3] = [
         (
@@ -5271,6 +5304,31 @@ fn the_arc_refuses_what_it_cannot_resolve() {
         "no work unlocks",
     );
     refuses("arc.toml", "site = \"anvil\"", "site = \"moon\"", "no site");
+    refuses(
+        "arc.toml",
+        "fallback_hour = 96",
+        "fallback_hour = 169",
+        "after the 168-hour wipe",
+    );
+    refuses(
+        "arc.toml",
+        "wipe_hours = 168",
+        "wipe_hours = 23",
+        "24..=2160",
+    );
+    // A name the wire refuses is a work no client ever hears of.
+    refuses(
+        "arc.toml",
+        "name = \"THE CRUCIBLE\"",
+        "name = \"THE CRUCIBLE OF ASHES\"",
+        "1..=20 bytes",
+    );
+    refuses(
+        "arc.toml",
+        "unlock.springs",
+        "unlock.springs_of_plenty",
+        "over 16 bytes",
+    );
     refuses(
         "arc.toml",
         "{mech.ring_lock}",

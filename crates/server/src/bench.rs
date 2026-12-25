@@ -16,10 +16,10 @@
 //!
 //! **The island starts at [`BENCH_ARC_HOUR`] of the wipe.** Until 2026-10-21
 //! it started at hour 0, and a run of up to four hours never reached the
-//! first work's opening (`content/arc.toml`, hour 12): every deposit was
+//! first work's opening (`content/arc.toml`): every deposit was
 //! refused as sealed, so THE ISLAND scored hoard, kills and locks and never
-//! the works it pays most for. At hour 48 four works take deposits and none
-//! has lit itself (the first fallback is hour 72).
+//! the works it pays most for. At hour 19 three works take deposits, and none
+//! lights itself inside the longest run (the first fallback is hour 24).
 
 use crate::agent_demo::{bot_name, lock_secret, Door, MindArgs};
 use crate::botclient::BotDriver;
@@ -31,16 +31,18 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// What a result says it is.
-pub const FORMAT: &str = "gates-bench-1";
+/// What a result says it is. Scores compare within one: 2 is the week-long
+/// arc's halved quotas and earlier hours.
+pub const FORMAT: &str = "gates-bench-2";
 /// The longest run, and the most runs, the platform takes.
 pub const MINUTES_MAX: u32 = 240;
 pub const RUNS_MAX: u32 = 32;
 pub const RUNS_DEFAULT: u32 = 3;
 /// The hour of the wipe a bench island starts at (`dev_arc_hour`): the
-/// Crucible, the Exchange, the Wells and the Observatory open and unpaid,
-/// the Spine still sealed, nothing lit by its fallback.
-pub const BENCH_ARC_HOUR: u32 = 48;
+/// Crucible, the Wells and the Observatory open and unpaid, the Exchange and
+/// the Spine still sealed, nothing lit by its fallback before
+/// [`MINUTES_MAX`] is up.
+pub const BENCH_ARC_HOUR: u32 = 19;
 /// How long a shut-down island may take to write its last standings.
 const FLUSH_WAIT: Duration = Duration::from_secs(60);
 
@@ -230,7 +232,7 @@ pub fn jsd(
 /// bot's goal mix (entropy in bits, the kinds it used, plan steps seen
 /// through) and the fleet's spread, the mean Jensen-Shannon divergence
 /// between every two bots' mixes: near 0, a fleet of one bot many times.
-/// Beside the score, not in it: the platform's `gates-bench-1` takes no
+/// Beside the score, not in it: the platform's result ([`FORMAT`]) takes no
 /// keys beyond its own (`meter/bench.py`).
 pub fn behaviour<'a>(tallies: impl IntoIterator<Item = &'a Tally>) -> Value {
     let mixes: Vec<(std::collections::BTreeMap<&str, u32>, u32)> = tallies
@@ -383,7 +385,7 @@ fn run_island(bots: &[BotRow]) -> f64 {
     bots.iter().map(|b| b.island as f64).sum::<f64>() / bots.len() as f64
 }
 
-/// The `gates-bench-1` result.
+/// The [`FORMAT`] result.
 pub fn result(h: &Header, runs: &[Vec<BotRow>]) -> Value {
     let islands: Vec<f64> = runs.iter().map(|r| run_island(r)).collect();
     let (n, mean, ci95) = score(&islands);

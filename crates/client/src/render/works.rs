@@ -370,11 +370,11 @@ pub static LOOKS: [(u8, Look); 5] = [
     (SITE_TOWN, EXCHANGE),
 ];
 
-/// The look work `def` wears: its site's. A work past act II at the town is
+/// The look work `def` wears: its site's. Act III's work at the town is
 /// THE SEVERED GATE, whose terminal stands under the town's own broken ring
 /// (`gate_fx.rs`), so it wears [`PLINTH`] rather than a second exchange.
 pub fn look(def: &sim_core::works::WorkDef) -> &'static Look {
-    if def.spot.site == SITE_TOWN && def.act > 2 {
+    if def.spot.site == SITE_TOWN && def.act == sim_core::works::ACT_GATE {
         return &PLINTH;
     }
     LOOKS

@@ -32,6 +32,7 @@
 //! The default anchor is 1970-01-01 19:00 UTC, which was a Thursday — so
 //! `wipe_days = 7` is every Thursday at 19:00 UTC (Rust's forced-wipe slot),
 //! 14 every other Thursday, 28 every fourth. `wipe_anchor` moves it.
+//! The arc's hours are fitted to it at boot ([`Schedule::hours_from`]).
 //! `blueprint_wipe_every` makes every Nth wipe a blueprint wipe (default 2:
 //! blueprints survive one wipe, `DESIGN.md` §2).
 
@@ -54,6 +55,14 @@ pub const DEFAULT_ANCHOR: u64 = 19 * 3_600;
 /// the window is said at once (an admin's `/wipe 5` announces "5 min" as it
 /// is typed), then each threshold as it passes.
 pub const WARN_AT: [u64; 10] = [3_600, 1_800, 900, 600, 300, 120, 60, 30, 10, 3];
+
+/// The end of a scheduled wipe, seconds before it: a storm rolls over the
+/// island, then night falls (`ShardCore::wipe_poll`). A forced sky takes
+/// `weather::FORCE_FADE_TICKS` (20 s) to close, so the clock jumps under full
+/// storm cloud and reads as the light going out; a night is ten minutes, so
+/// it is still dark when the wipe comes.
+pub const LAST_STORM_S: u64 = 720;
+pub const LAST_NIGHT_S: u64 = 590;
 
 /// A posted wipe schedule: every `every` seconds from `anchor`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +91,14 @@ impl Schedule {
             Some(t) => t + self.every,
             None => self.anchor,
         }
+    }
+
+    /// How long the wipe of a world begun at `began` runs, in whole hours,
+    /// never 0: what its arc is fitted to (`WorksContent::fit`). Rounded, so
+    /// the seconds a wipe takes to apply do not move it, and every boot of
+    /// one wipe reads the same number.
+    pub fn hours_from(&self, began: u64) -> u32 {
+        ((self.next_after(began) - began + 1_800) / 3_600).max(1) as u32
     }
 }
 
@@ -674,6 +691,19 @@ mod tests {
             s.last_at_or_before(now),
             Some(parse_anchor("2026-10-01T19:00Z").unwrap())
         );
+    }
+
+    #[test]
+    fn a_wipes_length_is_whole_hours_from_the_world_it_began() {
+        let s = Schedule::days(7, DEFAULT_ANCHOR);
+        let t = parse_anchor("2026-12-31 19:00").unwrap();
+        assert_eq!(s.hours_from(t), 168);
+        assert_eq!(s.hours_from(t + 1), 168, "the wipe took a second to apply");
+        assert_eq!(s.hours_from(t + 68 * 3_600 + 40), 100, "a mid-week release");
+        assert_eq!(s.hours_from(t + 7 * DAY - 60), 1, "never 0");
+        let two = Schedule::days(14, DEFAULT_ANCHOR);
+        assert_eq!(two.hours_from(t), 336);
+        assert_eq!(two.hours_from(t + 7 * DAY), 168, "begun off its schedule");
     }
 
     #[test]

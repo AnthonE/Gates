@@ -144,7 +144,8 @@ seed = 20260731
 # THE WIPE (crates/server/src/wipe.rs). Wipes fall every `wipe_days` from
 # `wipe_anchor` (UTC; default 1970-01-01 19:00, a Thursday, so 7 = every
 # Thursday at 19:00 UTC, 14 = every other one, 28 = every fourth). Needs
-# world_file or save_file. Unset = no schedule.
+# world_file or save_file. Unset = no schedule. The works' hours and quotas
+# (content/arc.toml, written for a week) are fitted to the wipe at boot.
 #
 # What a wipe does: chat counts down from an hour out; then the shard saves,
 # moves the world file, its backups and its trust log into

@@ -73,8 +73,10 @@ fn the_tier_climbs_with_the_arc() {
     assert_eq!(tier_of(&arc(&[(2, WORK_LIT), (2, WORK_OPEN)])), 1);
     // Every act-II work has burned.
     assert_eq!(tier_of(&arc(&[(2, WORK_LIT), (2, WORK_LIT)])), 2);
-    // Act III is heavy whatever act II looks like.
-    assert_eq!(tier_of(&arc(&[(2, WORK_OPEN), (3, WORK_OPEN)])), 2);
+    // The open Gate is heavy whatever act II looks like; one still taking
+    // deposits is not.
+    assert_eq!(tier_of(&arc(&[(2, WORK_OPEN), (3, WORK_OPEN)])), 1);
+    assert_eq!(tier_of(&arc(&[(2, WORK_OPEN), (3, WORK_LIT)])), 2);
 }
 
 /// A turned animal wears the top tier whatever the island's; one that is not

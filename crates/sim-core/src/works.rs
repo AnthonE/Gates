@@ -25,6 +25,8 @@
 //!
 //! The arc clock is the world's own tick: a wipe is a fresh world, which
 //! starts at tick 0, and a saved world keeps its tick (`worldsave.rs`).
+//! Content writes the hours for one length of wipe; the server fits them to
+//! its own at boot ([`WorksContent::fit`]).
 //!
 //! **Extraction is a work too** (`WORLD.md` §4.4: one machine, not two).
 //! The work whose floor is [`WorksContent::extract_unlock`] is the exchange:
@@ -77,8 +79,17 @@ pub const CONVOY_IN: u32 = 1;
 /// No work is fed by convoys.
 pub const NO_CONVOY: u8 = u8::MAX;
 
-/// `Command::Arc` ops. One action carries every arc verb (the action lane
-/// has three codes left, `protocol` `the_action_lane_has_the_room_it_claims`).
+/// The act THE SEVERED GATE is (`ARC.md` §2): lighting a work of it opens
+/// the steel doors ([`gate_open_of`]) and hardens the island
+/// ([`fel_tier_of`]).
+pub const ACT_GATE: u8 = 3;
+/// The last act, begun by the open Gate ([`act_of`]). A work of it is the
+/// wipe's last day, which never stretches ([`WorksContent::fit`]).
+pub const ACT_FINALE: u8 = 4;
+/// The most of one input a quota may ask: 24 bits on the wire.
+pub const NEED_MAX: u32 = (1 << 24) - 1;
+
+/// `Command::Arc` ops. One action carries every arc verb.
 /// Put what you carry toward work `target`'s quota: input `arg`, or every
 /// input with [`ARG_ALL`].
 pub const OP_DEPOSIT: u8 = 0;
@@ -301,6 +312,34 @@ impl WorksContent {
     pub fn get(&self, k: usize) -> Option<&WorkDef> {
         (k < self.count as usize).then(|| &self.defs[k])
     }
+
+    /// Fit hours written for a `shape_h`-hour wipe to one of `wipe_h` hours:
+    /// every opening, fallback and countdown, and every quota with the
+    /// window it is paid in. A finale is the last day whatever the wipe's
+    /// length, so it only ever shrinks. What runs in real hours stays: the
+    /// tanks, their burn, and how often a convoy sets out.
+    ///
+    /// Construction input, called once before any tick. A saved world whose
+    /// hours moved never goes back: its works keep their states and the
+    /// next [`sweep`] catches them up.
+    pub fn fit(&mut self, shape_h: u32, wipe_h: u32) {
+        let d = shape_h as u64;
+        if d == 0 {
+            return;
+        }
+        for def in self.defs.iter_mut().take(self.count as usize) {
+            let mut n = wipe_h.max(1) as u64;
+            if def.act >= ACT_FINALE {
+                n = n.min(d);
+            }
+            def.opens_at = def.opens_at * n / d;
+            def.fallback_at = def.fallback_at * n / d;
+            def.countdown = def.countdown * n / d;
+            for i in def.inputs.iter_mut().take(def.n_inputs as usize) {
+                i.need = (i.need as u64 * n / d).clamp(1, NEED_MAX as u64) as u32;
+            }
+        }
+    }
 }
 
 impl WorkDef {
@@ -476,34 +515,53 @@ impl Works {
         self.unlocks = bits;
     }
 
-    /// The act the shard is in: the highest act of any work that has opened,
-    /// and act I before any has.
+    /// The act the shard is in ([`act_of`]).
     pub fn act(&self, wc: &WorksContent) -> u8 {
-        let mut act = 1;
-        for (def, w) in wc.defs.iter().zip(self.w.iter()).take(wc.count as usize) {
-            if w.state != WORK_SEALED {
-                act = act.max(def.act);
-            }
-        }
-        act
+        act_of(self.acts(wc))
+    }
+
+    /// Every work's `(act, state)`, what the `_of` rules read.
+    fn acts<'a>(&'a self, wc: &'a WorksContent) -> impl Iterator<Item = (u8, u8)> + 'a {
+        wc.defs
+            .iter()
+            .zip(self.w.iter())
+            .take(wc.count as usize)
+            .map(|(d, w)| (d.act, w.state))
     }
 
     /// The island's fel tier ([`fel_tier_of`]).
     pub fn fel_tier(&self, wc: &WorksContent) -> u8 {
-        fel_tier_of(
-            wc.defs
-                .iter()
-                .zip(self.w.iter())
-                .take(wc.count as usize)
-                .map(|(d, w)| (d.act, w.state)),
-        )
+        fel_tier_of(self.acts(wc))
     }
+}
+
+/// The act the island is in, off each work's `(act, state)`: the highest act
+/// of any work that has opened, act I before any has, and the last act once
+/// THE SEVERED GATE is open. **One function for both sides**
+/// (`client_core::arc::ArcView::act`).
+pub fn act_of(works: impl Iterator<Item = (u8, u8)>) -> u8 {
+    let mut act = 1;
+    for w in works {
+        if w.1 != WORK_SEALED {
+            act = act.max(w.0);
+        }
+        if opened_gate(w) {
+            act = act.max(ACT_FINALE);
+        }
+    }
+    act
+}
+
+/// Whether a work's `(act, state)` is THE SEVERED GATE, open.
+fn opened_gate((act, state): (u8, u8)) -> bool {
+    act == ACT_GATE && state == WORK_LIT
 }
 
 /// The fel tier the island's animals are in (`mob::FelTier`), off each
 /// work's `(act, state)`: 0 in act I, 1 once an act-II work opens, 2 once
-/// every act-II work has been lit or the island reaches act III. Every work
-/// lights itself at its fallback hour, so a shard nobody feeds still climbs.
+/// every act-II work has been lit or THE SEVERED GATE is open (taking
+/// deposits is not enough). Every work lights itself at its fallback hour,
+/// so a shard nobody feeds still climbs.
 ///
 /// **One function for both sides.** The sim scales the roster by it and
 /// the client draws the same tier off the arc it was sent
@@ -512,6 +570,7 @@ pub fn fel_tier_of(works: impl Iterator<Item = (u8, u8)>) -> u8 {
     let mut act = 1;
     let mut act2 = false;
     let mut all_lit = true;
+    let mut gate = false;
     for (a, state) in works {
         if state != WORK_SEALED {
             act = act.max(a);
@@ -520,35 +579,30 @@ pub fn fel_tier_of(works: impl Iterator<Item = (u8, u8)>) -> u8 {
             act2 = true;
             all_lit &= state == WORK_LIT;
         }
+        gate |= opened_gate((a, state));
     }
     match act {
+        _ if gate || (act2 && all_lit) => 2,
         0 | 1 => 0,
-        2 if !(act2 && all_lit) => 1,
-        _ => 2,
+        _ => 1,
     }
 }
 
-/// Whether THE SEVERED GATE is open, off each work's `(act, state)`: any
-/// work past act II lit. What a sealed vault waits on (`worldcont::open`,
-/// `Occupant::Vault`).
+/// Whether THE SEVERED GATE is open, off each work's `(act, state)`: a work
+/// of [`ACT_GATE`] lit, never the finale after it. What a sealed vault waits
+/// on (`worldcont::open`, `Occupant::Vault`).
 ///
 /// **One function for both sides**, as [`fel_tier_of`] is: the sim refuses
 /// a sealed vault by it and the client's prompt says SEALED by it
 /// (`ClientCore::arc`), so a vault the prompt offers opens.
 pub fn gate_open_of(mut works: impl Iterator<Item = (u8, u8)>) -> bool {
-    works.any(|(act, state)| act > 2 && state == WORK_LIT)
+    works.any(opened_gate)
 }
 
 impl Works {
     /// [`gate_open_of`] on this island.
     pub fn gate_open(&self, wc: &WorksContent) -> bool {
-        gate_open_of(
-            wc.defs
-                .iter()
-                .zip(self.w.iter())
-                .take(wc.count as usize)
-                .map(|(d, w)| (d.act, w.state)),
-        )
+        gate_open_of(self.acts(wc))
     }
 }
 
@@ -591,6 +645,27 @@ fn burn_pct(wc: &WorksContent, players: u32) -> u32 {
     low + (100 - low) * (players - quiet) / (busy - quiet)
 }
 
+/// Open work `k`'s quota is met: it lights with a full tank, or starts the
+/// countdown it has. `by` is who put the last of it in, 0 for nobody. The
+/// caller refreshes the unlocks.
+fn pay_off(def: &WorkDef, w: &mut Work, k: usize, tick: u64, by: u32, events: &mut EventQueue) {
+    if def.countdown > 0 {
+        // Never later than the posted hour: paying early only ever brings
+        // it sooner.
+        w.state = WORK_COUNTDOWN;
+        w.lit_at = tick
+            .saturating_add(def.countdown)
+            .min(def.fallback_at.max(tick));
+        events.push(EV_WORK, k as u32, WORK_EV_COUNTDOWN, by);
+    } else {
+        w.state = WORK_LIT;
+        w.lit_at = tick;
+        w.fuel = def.fuel_max;
+        w.burn_acc = 0;
+        events.push(EV_WORK, k as u32, WORK_EV_LIT, by);
+    }
+}
+
 /// Open, light and burn every work, once a period. `players` is how many
 /// are online, for the quiet-shard burn.
 pub fn sweep(
@@ -614,6 +689,11 @@ pub fn sweep(
         if w.state == WORK_SEALED && tick >= def.opens_at {
             w.state = WORK_OPEN;
             events.push(EV_WORK, k as u32, WORK_EV_OPENED, 0);
+        }
+        // A quota lowered under what is already in is met with nobody left
+        // to put the last of it in: no deposit can take, so none can light it.
+        if w.state == WORK_OPEN && def.met(&w.got) {
+            pay_off(def, w, k, tick, 0, events);
         }
         // The fallback hour. A work with a countdown starts counting that
         // long before it, so it still lights on the posted hour.
@@ -724,20 +804,8 @@ pub fn act(
                 return refuse(events, REFUSE_A_NOTHING);
             }
             w.credit(p.id, points);
-            if def.met(&w.got) && def.countdown > 0 {
-                // Never later than the posted hour: paying early only ever
-                // brings it sooner.
-                w.state = WORK_COUNTDOWN;
-                w.lit_at = tick
-                    .saturating_add(def.countdown)
-                    .min(def.fallback_at.max(tick));
-                events.push(EV_WORK, k as u32, WORK_EV_COUNTDOWN, p.id);
-            } else if def.met(&w.got) {
-                w.state = WORK_LIT;
-                w.lit_at = tick;
-                w.fuel = def.fuel_max;
-                w.burn_acc = 0;
-                events.push(EV_WORK, k as u32, WORK_EV_LIT, p.id);
+            if def.met(&w.got) {
+                pay_off(&def, w, k, tick, p.id, events);
                 works.refresh(wc);
             }
         }
@@ -803,20 +871,8 @@ pub fn deliver(
         }
     }
     if took && def.met(&w.got) {
-        if def.countdown > 0 {
-            w.state = WORK_COUNTDOWN;
-            w.lit_at = tick
-                .saturating_add(def.countdown)
-                .min(def.fallback_at.max(tick));
-            events.push(EV_WORK, k as u32, WORK_EV_COUNTDOWN, 0);
-        } else {
-            w.state = WORK_LIT;
-            w.lit_at = tick;
-            w.fuel = def.fuel_max;
-            w.burn_acc = 0;
-            events.push(EV_WORK, k as u32, WORK_EV_LIT, 0);
-            works.refresh(wc);
-        }
+        pay_off(&def, w, k, tick, 0, events);
+        works.refresh(wc);
     }
     took
 }
@@ -976,5 +1032,101 @@ mod tests {
         run(&wc, &mut works, 0, HOUR + WORKS_PERIOD_TICKS, &mut ev);
         assert_eq!(works.w[0].state, WORK_LIT);
         assert_eq!(whats(&ev), [WORK_EV_OPENED, WORK_EV_FALLBACK]);
+    }
+
+    /// A Gate-shaped work written for a week, and a finale after it.
+    fn week() -> WorksContent {
+        let mut c = WorksContent::probe_fixture();
+        c.count = 2;
+        c.convoy_every = 2 * HOUR;
+        c.defs[0].act = ACT_GATE;
+        c.defs[0].opens_at = 48 * HOUR;
+        c.defs[0].fallback_at = 96 * HOUR;
+        c.defs[0].countdown = 6 * HOUR;
+        c.defs[1] = c.defs[0];
+        c.defs[1].act = ACT_FINALE;
+        c.defs[1].opens_at = 144 * HOUR;
+        c.defs[1].fallback_at = 168 * HOUR;
+        c.defs[1].countdown = 24 * HOUR;
+        c
+    }
+
+    #[test]
+    fn fit_scales_hours_and_quotas_and_leaves_the_real_time_rates() {
+        let base = week();
+        let mut same = base;
+        same.fit(168, 168);
+        assert_eq!(same, base, "the written week is itself");
+
+        let mut two = base;
+        two.fit(168, 336);
+        let d = &two.defs[0];
+        assert_eq!(
+            (d.opens_at, d.fallback_at, d.countdown),
+            (96 * HOUR, 192 * HOUR, 12 * HOUR)
+        );
+        assert_eq!((d.inputs[0].need, d.inputs[1].need), (12, 4));
+        assert_eq!(
+            (d.fuel_max, d.burn_per_hour, two.convoy_every),
+            (
+                base.defs[0].fuel_max,
+                base.defs[0].burn_per_hour,
+                base.convoy_every
+            )
+        );
+        assert_eq!(two.defs[1], base.defs[1], "the last day never stretches");
+
+        let mut big = base;
+        big.defs[0].inputs[0].need = 10_000_000;
+        big.fit(168, 2160);
+        assert_eq!(big.defs[0].inputs[0].need, NEED_MAX, "the wire's 24 bits");
+    }
+
+    #[test]
+    fn a_shorter_wipe_keeps_every_work_inside_it() {
+        for h in [1u32, 7, 29, 100, 167] {
+            let mut c = week();
+            c.fit(168, h);
+            for (k, d) in c.defs.iter().take(2).enumerate() {
+                assert!(d.opens_at + d.countdown <= d.fallback_at, "{h} h, work {k}");
+                assert!(d.fallback_at <= h as u64 * HOUR, "{h} h, work {k}");
+                assert!(d.inputs[..2].iter().all(|i| i.need >= 1), "{h} h, work {k}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_open_work_already_paid_starts_on_the_next_sweep() {
+        for countdown in [0, 2 * HOUR] {
+            let mut wc = counting();
+            wc.defs[0].countdown = countdown;
+            let mut works = Works::default();
+            works.w[0].state = WORK_OPEN;
+            works.w[0].got = [9, 2, 0, 0];
+            let mut ev = EventQueue::default();
+            sweep(&wc, &mut works, HOUR + WORKS_PHASE, 1, &mut ev);
+            let (state, fuel, what) = if countdown > 0 {
+                (WORK_COUNTDOWN, 0, WORK_EV_COUNTDOWN)
+            } else {
+                (WORK_LIT, wc.defs[0].fuel_max, WORK_EV_LIT)
+            };
+            assert_eq!((works.w[0].state, works.w[0].fuel), (state, fuel));
+            assert_eq!(works.w[0].lit_at, HOUR + WORKS_PHASE + countdown);
+            assert_eq!(whats(&ev), [what]);
+            assert_eq!(holds(works.unlocks, wc.defs[0].floor), countdown == 0);
+        }
+    }
+
+    #[test]
+    fn the_open_gate_begins_the_last_act_and_a_lit_finale_is_no_gate() {
+        let act = |w: &[(u8, u8)]| act_of(w.iter().copied());
+        assert_eq!(act(&[]), 1);
+        assert_eq!(act(&[(2, WORK_SEALED), (3, WORK_SEALED)]), 1);
+        assert_eq!(act(&[(2, WORK_LIT), (3, WORK_SEALED)]), 2);
+        assert_eq!(act(&[(2, WORK_LIT), (3, WORK_COUNTDOWN)]), ACT_GATE);
+        assert_eq!(act(&[(2, WORK_OPEN), (3, WORK_LIT)]), ACT_FINALE);
+        let open = |w: &[(u8, u8)]| gate_open_of(w.iter().copied());
+        assert!(open(&[(3, WORK_LIT), (4, WORK_SEALED)]));
+        assert!(!open(&[(2, WORK_LIT), (3, WORK_OPEN), (4, WORK_LIT)]));
     }
 }

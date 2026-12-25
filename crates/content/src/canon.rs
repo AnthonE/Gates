@@ -726,6 +726,7 @@ pub fn hash(c: &Content) -> u64 {
     // work's index is its row, and the world save files progress under that
     // index, so a reorder must read as different content.
     h.s("arc");
+    h.u(c.arc.wipe_hours);
     h.u(c.arc.quiet_players as u32);
     h.u(c.arc.busy_players as u32);
     h.u(c.arc.quiet_burn_pct as u32);
@@ -741,6 +742,7 @@ pub fn hash(c: &Content) -> u64 {
         h.u(w.act as u32);
         h.u(w.opens_hour);
         h.u(w.fallback_hour);
+        h.u(w.countdown_hours);
         h.s(w.floor_unlock.as_deref().unwrap_or(""));
         h.s(w.ceiling_unlock.as_deref().unwrap_or(""));
         h.s(&w.fuel);

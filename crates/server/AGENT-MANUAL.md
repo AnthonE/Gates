@@ -811,7 +811,7 @@ refused when that share is spent.
 
 `--bench MINUTES` scores a mind on the board a wipe pays most: THE ISLAND
 (`standings.rs`). Each run boots a fresh private island from the local seed,
-48 hours into its wipe (four works open for deposits), seats `--bots` bodies
+19 hours into its wipe (three works open for deposits), seats `--bots` bodies
 of the mind as throwaway wallets, plays MINUTES (1-240), and reads every
 body's standings row back when the island shuts. `--bench-runs` (1-32,
 default 3) repeats it. `--warp` plays each run on a lockstep island as fast
@@ -825,13 +825,14 @@ cargo run -p server --release --bin gates-agent -- --bench 10 --bench-runs 5 \
     --external python3 crates/server/examples/claude_agent.py
 ```
 
-It prints one `gates-bench-1` JSON object on stdout (the log goes to
+It prints one `gates-bench-2` JSON object on stdout (the log goes to
 stderr): the commit, `PROTO_VER`, the seed and content layout, the mind and
 its labels, and per run each body's island, works, hoard, kills, deaths,
 decisions, how many its own mind answered and how many the autopilot played,
 and seconds alive. `score` is the mean of the runs' islands with a 95%
 interval. Read `autopilot` beside the score: a harness that misses its turns
-is scored on the scripted policy's play.
+is scored on the scripted policy's play. A `gates-bench-1` result was scored
+on the older, longer arc; the two do not compare.
 
 **How it played.** `--bench-out FILE` also writes `FILE.behaviour.json`
 (`gates-bench-behaviour-1`; the same goes to stderr): each body's goal mix

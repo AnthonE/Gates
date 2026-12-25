@@ -5180,7 +5180,7 @@ fn a_survivor_loots_a_vault_once_the_gate_is_open() {
 
     let def = h.shard.world.works_def;
     let k = (0..usize::from(def.count))
-        .find(|&k| def.defs[k].act > 2)
+        .find(|&k| def.defs[k].act == sim_core::works::ACT_GATE)
         .expect("THE SEVERED GATE");
     for core in [&mut h.shard, &mut h.replay] {
         let w = &mut core.world;

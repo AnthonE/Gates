@@ -331,7 +331,7 @@ pub fn event_line(arc: &ArcView, index: u8, what: u8, who: Option<&str>) -> Opti
         .unwrap_or_default();
     let tankless = w.def.fuel_max == 0;
     // The Gate opening unseals the landmarks' vaults, by the rule the sim
-    // opens them by (`works::gate_open_of`: a work past act II lit).
+    // opens them by (`works::gate_open_of`).
     let vaults = if is_the_gate(w) { VAULTS_CLAUSE } else { "" };
     Some(match what as u32 {
         WORK_EV_OPENED if tankless => format!("{name} WAKES — bring what it needs"),
@@ -376,11 +376,11 @@ pub fn convoy_line(arc: &ArcView, index: u8, by: u32) -> Option<String> {
 /// What [`event_line`] adds when the Gate opens.
 pub const VAULTS_CLAUSE: &str = " — the landmarks' vaults are unsealed";
 
-/// Whether `w` is THE SEVERED GATE: a work past act II with no tank, open or
+/// Whether `w` is THE SEVERED GATE: the work of its act with no tank, open or
 /// not. Its lighting is what unseals the vaults ([`VAULTS_CLAUSE`]) and what
 /// the score answers ([`frame_score_answer`]).
 fn is_the_gate(w: &WorkView) -> bool {
-    w.def.fuel_max == 0 && w.def.act > 2
+    w.def.fuel_max == 0 && w.def.act == sim_core::works::ACT_GATE
 }
 
 /// The song a frame's `events` (the feed's `(work, what, who)`) ask of the

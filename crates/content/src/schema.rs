@@ -2011,16 +2011,24 @@ impl Default for Standings {
     }
 }
 
-/// `content/arc.toml` `[arc]`: how a quiet shard's works burn
-/// (`sim_core::works`, `ARC.md` F1).
+/// `content/arc.toml` `[arc]`: the wipe its hours are written for, and how a
+/// quiet shard's works burn (`sim_core::works`, `ARC.md` F1).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArcGlobals {
+    /// How long a wipe the works' hours are written for, 24..=2160. A shard
+    /// on a schedule scales them to its own (`WorksContent::fit`).
+    #[serde(default = "week_hours")]
+    pub wipe_hours: u32,
     /// At or below this many players online a tank burns at
     /// `quiet_burn_pct`; at or above `busy_players`, at full rate.
     pub quiet_players: u16,
     pub busy_players: u16,
     pub quiet_burn_pct: u16,
+}
+
+fn week_hours() -> u32 {
+    168
 }
 
 /// One work (`[[work]]`): a broken machine the server pays to light.
