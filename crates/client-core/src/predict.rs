@@ -13,6 +13,7 @@ use sim_core::input::InputFrame;
 use sim_core::limits::MAX_INPUT_FRAMES;
 use sim_core::movement::{self, Body, POS_XZ_Q, POS_Y_Q};
 use sim_core::occupy::Occupants;
+use sim_core::terrain::Haven;
 
 /// Predicted-body ring depth, keyed by seq: covers the unacked tail plus
 /// acks in flight (32 seqs ≈ 1 s of input history).
@@ -181,13 +182,19 @@ impl Predictor {
             // (where the camera was at the last tick boundary, where it is
             // at this one), and `eye_position` walks between them.
             self.prev = self.body;
-            let stepped = if self.crawl {
-                sim_core::wound::crawl_frame(&frame)
-            } else {
-                frame
-            };
-            movement::step(self.seed, haven, cols, occ, &mut self.body, &stepped);
+            self.advance(&frame, haven, cols, occ);
             self.record(frame.seq);
+        }
+    }
+
+    /// One step as the shard takes it: a downed body crawls, and climbs no
+    /// ladder.
+    fn advance(&mut self, f: &InputFrame, haven: &Haven, cols: &ColIndex, occ: &mut Occupants) {
+        if self.crawl {
+            let f = sim_core::wound::crawl_frame(f);
+            movement::step_scaled(self.seed, haven, cols, occ, &mut self.body, &f, 1.0);
+        } else {
+            movement::step(self.seed, haven, cols, occ, &mut self.body, f);
         }
     }
 
@@ -277,12 +284,7 @@ impl Predictor {
         for i in 0..self.tail_len {
             let f = self.tail[i];
             self.prev = self.body;
-            let stepped = if self.crawl {
-                sim_core::wound::crawl_frame(&f)
-            } else {
-                f
-            };
-            movement::step(self.seed, haven, cols, occ, &mut self.body, &stepped);
+            self.advance(&f, haven, cols, occ);
             self.record(f.seq);
         }
         if self.started {

@@ -87,6 +87,7 @@ pub const DEPLOY_FOOT: [[f32; 2]; crate::deploy::ARCH_MAX as usize + 1] = [
     [0.4, 0.4],   // 30 ceiling light
     [1.9, 0.9],   // 31 large box
     [0.0, 0.0],   // 32 double doors — edge insert
+    [0.7, 0.2],   // 33 ladder — flush to what it leans on
 ];
 
 /// The farthest any footprint corner stands from its centre, metres: how far

@@ -676,6 +676,7 @@ fn the_volume_table_covers_every_archetype() {
         sim_core::deploy::ARCH_COMBINER,
         sim_core::deploy::ARCH_LIGHT,
         sim_core::deploy::ARCH_DOUBLE_DOOR,
+        sim_core::deploy::ARCH_LADDER,
     ] {
         assert!(
             solid_vol(arch).is_none(),

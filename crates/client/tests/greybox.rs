@@ -424,6 +424,7 @@ fn every_solid_deploy_blocks_what_it_draws() {
                             | sim_core::deploy::ARCH_COMBINER
                             | sim_core::deploy::ARCH_LIGHT
                             | sim_core::deploy::ARCH_DOUBLE_DOOR
+                            | sim_core::deploy::ARCH_LADDER
                     ),
                     "arch {arch} became walk-over without the doc's excuse list"
                 );

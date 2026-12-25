@@ -8517,9 +8517,10 @@ impl World {
     /// A landing is a fall the step stopped: onto ground the body stands
     /// on, or onto a face, which stops it dead (`qvy` 0) but slides it
     /// rather than standing it (`movement::face_fall`), so `grounded` alone
-    /// let a drop onto any cliff land free. Nothing else zeroes a falling
-    /// body's speed: gravity always adds, a ceiling only stops a rise, and
-    /// water is the sea check below.
+    /// let a drop onto any cliff land free. A rung caught in a fall stops it
+    /// the same way. Nothing else zeroes a falling body's speed: gravity
+    /// always adds, a ceiling only stops a rise, and water is the sea check
+    /// below.
     fn fall(&mut self, i: usize, before: movement::Body) -> bool {
         let body = self.players[i].body;
         let landed = body.grounded || (before.qvy < 0 && body.qvy == 0);
@@ -9007,7 +9008,7 @@ impl World {
                     sel: self.players[i].frame.sel,
                     ..InputFrame::default()
                 };
-                movement::step(
+                movement::step_scaled(
                     seed,
                     &self.haven,
                     self.pieces.cols(),
@@ -9020,6 +9021,7 @@ impl World {
                     },
                     &mut self.players[i].body,
                     &frame,
+                    1.0,
                 );
                 continue;
             }
@@ -9034,7 +9036,9 @@ impl World {
             // zeroed rather than the step skipped — the same shape the
             // death screen above uses, and for the same reason: a body that
             // stopped falling when its owner disconnected would hang in the
-            // air over a base that decayed out from under it.
+            // air over a base that decayed out from under it. The same for
+            // a ladder's rungs, which a sleeper, a corpse and a downed body
+            // have no hands on (`movement::step_scaled`).
             if self.players[i].sleeping {
                 gather::strike_due(tick, &mut self.players[i]);
                 // Nobody is holding the bandage any more.
@@ -9057,7 +9061,7 @@ impl World {
                     ..InputFrame::default()
                 };
                 let falling = self.players[i].body;
-                movement::step(
+                movement::step_scaled(
                     seed,
                     &self.haven,
                     self.pieces.cols(),
@@ -9070,6 +9074,7 @@ impl World {
                     },
                     &mut self.players[i].body,
                     &frame,
+                    1.0,
                 );
                 // It lands as hard as it would have awake: logging off
                 // mid-fall must not be a parachute.
@@ -9107,7 +9112,7 @@ impl World {
                 let mut falling = self.players[i].body;
                 if let Some(prev) = catchup[i] {
                     let prev = crate::wound::crawl_frame(&prev);
-                    movement::step(
+                    movement::step_scaled(
                         seed,
                         &self.haven,
                         self.pieces.cols(),
@@ -9120,6 +9125,7 @@ impl World {
                         },
                         &mut self.players[i].body,
                         &prev,
+                        1.0,
                     );
                     if self.fall(i, falling) {
                         continue;
@@ -9127,7 +9133,7 @@ impl World {
                     falling = self.players[i].body;
                 }
                 let frame = crate::wound::crawl_frame(&self.players[i].frame);
-                movement::step(
+                movement::step_scaled(
                     seed,
                     &self.haven,
                     self.pieces.cols(),
@@ -9140,6 +9146,7 @@ impl World {
                     },
                     &mut self.players[i].body,
                     &frame,
+                    1.0,
                 );
                 if self.fall(i, falling) {
                     continue;

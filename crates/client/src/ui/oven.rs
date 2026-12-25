@@ -460,9 +460,7 @@ pub fn spread(
     }
     let same = (0..cont.len())
         .filter(|&s| cont[s].count > 0 && cont[s].count < cap && cont[s].joins(&src));
-    let empty = (0..cont.len())
-        .filter(|&s| cont[s].count == 0)
-        .take(fresh);
+    let empty = (0..cont.len()).filter(|&s| cont[s].count == 0).take(fresh);
     let slots: Vec<usize> = same.chain(empty).take(ACTION_RING_CAP).collect();
 
     // The highest level the load brings them all up to, then one more each

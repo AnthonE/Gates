@@ -601,6 +601,13 @@ const DEPLOY: [([f32; 3], Color, f32, f32); sim_core::deploy::ARCH_MAX as usize 
         0.82,
         0.0,
     ),
+    // 33 · ladder: `DEPLOY_FOOT`'s rectangle, as tall as it is climbed.
+    (
+        [0.7, sim_core::deploy::LADDER_H_M, 0.2],
+        Color::srgb(0.478, 0.361, 0.227),
+        0.85,
+        0.0,
+    ),
 ];
 
 /// The death backpack (`backpack.rs`) — a low canvas bundle where a body
@@ -2585,6 +2592,7 @@ pub const DEPLOY_ASSET: [Option<&str>; DEPLOY.len()] = [
     Some("models/deploy/light.glb"),     // 30 ceiling light
     Some("models/deploy/box_large.glb"), // 31 large box: `ci/prop_kit.py` too
     None,                                // 32 double doors: `double_door_mesh`
+    None,                                // 33 ladder: `ladder_mesh`
 ];
 
 /// The auto turret's steel base, which the town's sentries stand on too
