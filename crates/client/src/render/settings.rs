@@ -1666,6 +1666,10 @@ fn build(
                 align_items: AlignItems::Center,
                 column_gap: Val::Px(18.0),
                 margin: UiRect::new(Val::Px(34.0), Val::Px(34.0), Val::Px(0.0), Val::Px(16.0)),
+                // A minimised window is 0×0, and taffy stretches this row to
+                // 0 less its margins: a negative width, which Bevy's corner
+                // clamp panics on (#607).
+                min_width: Val::Px(0.0),
                 ..default()
             })
             .with_children(|foot| {

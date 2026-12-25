@@ -529,6 +529,13 @@ name = "ground_mix"
 path = "tests/ground_mix.rs"
 required-features = ["render"]
 
+# Every screen the client has, laid out headless down to a minimised window's
+# 0×0: a negative size is a panic inside Bevy's layout (#607).
+[[test]]
+name = "tiny_window"
+path = "tests/tiny_window.rs"
+required-features = ["render", "native"]
+
 # `image` is a dev-dep and NOT a dependency, deliberately. The client never
 # decodes an image itself — `bevy_image` does that behind the asset server —
 # and the one place we need a decoder is a gate that opens a shipped .jpg to
