@@ -2019,6 +2019,10 @@ mod tests {
         };
         assert_eq!(prompt(0), "[E] OPEN BACKPACK");
         assert_eq!(
+            prompt(protocol::event::BAG_KIND_CRATE),
+            "[E] OPEN SUPPLY CRATE"
+        );
+        assert_eq!(
             prompt(1 + sim_core::mob::MOB_PIG),
             "[E] LOOT PIG  ·  SWING A BLADE TO BUTCHER"
         );
