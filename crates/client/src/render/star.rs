@@ -26,17 +26,20 @@ const FROM_M: f32 = 900.0;
 const LEAN: f32 = 0.577;
 /// The trail behind it, and how wide it is at the head: never less than a
 /// share of how far off it is, so the far side of the island sees it too.
-const TRAIL_M: f32 = 190.0;
+const TRAIL_M: f32 = 420.0;
 const HEAD_R: f32 = 1.1;
-const HEAD_PER_M: f32 = 0.0016;
+const HEAD_PER_M: f32 = 0.003;
 
 const ROCK_GLB: &str = "models/prop/node_metal.glb";
 /// Its share of an ore node's size, and how deep it went in.
 const ROCK_K: f32 = 0.62;
 const ROCK_UP: f32 = 0.2;
 /// What still burns in it.
-const HEAT: [f32; 3] = [0.20, 1.0, 0.45];
-const HEAT_LUMENS: f32 = 50_000.0;
+const HEAT: [f32; 3] = [0.30, 1.0, 0.55];
+const HEAT_LUMENS: f32 = 9_000.0;
+/// How bright the rock itself is with it. By its own texture, so it stays a
+/// rock by day.
+const GLOW: f32 = 0.16;
 /// Its smoke, puffs a second: thin beside a crate's.
 const PUFFS: f32 = 1.1;
 const SMOKE_FAR_M: f32 = 1_200.0;
@@ -162,7 +165,8 @@ pub fn stream(
     if art.hot.is_none() {
         let hot = materials.get(&art.stone).cloned().map(|mut m| {
             m.base_color = Color::srgb(0.30, 0.31, 0.31);
-            m.emissive = LinearRgba::rgb(HEAT[0], HEAT[1], HEAT[2]) * 0.6;
+            m.emissive = LinearRgba::rgb(HEAT[0], HEAT[1], HEAT[2]) * GLOW;
+            m.emissive_texture = m.base_color_texture.clone();
             m
         });
         art.hot = hot.map(|m| materials.add(m));

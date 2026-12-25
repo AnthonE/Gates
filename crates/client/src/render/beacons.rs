@@ -83,7 +83,7 @@ const SMOKE_FAR_M: f32 = 2_200.0;
 /// A crate's own smoke, dark: it is looked for against the sky, and pale
 /// smoke is a cloud there. And a signal's, until what it called is down.
 pub(super) const GREY: Vec3 = Vec3::new(1.0, 1.0, 1.02);
-const PURPLE: Vec3 = Vec3::new(2.6, 0.55, 3.8);
+const PURPLE: Vec3 = Vec3::new(2.0, 0.45, 4.2);
 
 /// The words over the crate are shown inside this.
 const WORDS_M: f32 = 60.0;
