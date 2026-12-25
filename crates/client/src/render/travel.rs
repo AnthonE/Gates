@@ -15,7 +15,7 @@
 
 use bevy::prelude::*;
 
-use super::disconnected::Reason;
+use super::disconnected::{End, Reason};
 use super::screen::{Connecting, Menu, Screen};
 use super::{ui, Net, WorldId};
 
@@ -198,7 +198,10 @@ pub fn poll(world: &mut World) {
                     .resource_mut::<NextState<Screen>>()
                     .set(Screen::Connecting);
             } else {
-                world.resource_mut::<Reason>().line = format!("{to}: {why}");
+                *world.resource_mut::<Reason>() = Reason {
+                    line: format!("{to}: {why}"),
+                    end: End::Lost,
+                };
                 world
                     .resource_mut::<NextState<Screen>>()
                     .set(Screen::Disconnected);

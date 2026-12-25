@@ -2175,6 +2175,13 @@ pub const REFUSE_AGENTS: u8 = 10;
 /// No layout moved for this code: `Refuse.code` is a full `u8` and this is
 /// the twelfth of 256 values (the auth frame's tag is what bumps v142).
 pub const REFUSE_LINK: u8 = 11;
+/// The shard is stopping and keeps its world: a `/restart`, a deploy, a
+/// SIGTERM. Closes every live session, so nobody is told to update the game.
+///
+/// No layout moved for this or the next: `Refuse.code` is a full `u8`.
+pub const REFUSE_RESTART: u8 = 12;
+/// The wipe came due: the shard is stopping and its world ends here.
+pub const REFUSE_WIPE: u8 = 13;
 
 /// What to actually say to the player. One implementation, because the two
 /// call sites that print a refusal (the client's connect path and the bot
@@ -2213,6 +2220,10 @@ pub fn refuse_text(code: u8) -> Option<&'static str> {
             "the shard could not check which player your Solana wallet is linked to — \
              try again in a moment"
         }
+        REFUSE_RESTART => {
+            "the island is restarting and will be back in a minute, and you keep everything"
+        }
+        REFUSE_WIPE => "the island is gone, and a new one is coming up",
         _ => return None,
     })
 }
@@ -7323,6 +7334,8 @@ mod tests {
             (REFUSE_IN_USE, "REFUSE_IN_USE"),
             (REFUSE_AGENTS, "REFUSE_AGENTS"),
             (REFUSE_LINK, "REFUSE_LINK"),
+            (REFUSE_RESTART, "REFUSE_RESTART"),
+            (REFUSE_WIPE, "REFUSE_WIPE"),
         ] {
             assert!(
                 refuse_text(code).is_some(),
@@ -7331,7 +7344,7 @@ mod tests {
         }
         assert_eq!(
             declared.len(),
-            12,
+            14,
             "a REFUSE_* code was added ({declared:?}) — give it a sentence in \
              `refuse_text` and a row in this list, or a player meets it as a number"
         );
@@ -7642,6 +7655,8 @@ mod tests {
             REFUSE_IN_USE,
             REFUSE_AGENTS,
             REFUSE_LINK,
+            REFUSE_RESTART,
+            REFUSE_WIPE,
         ];
         for (i, a) in all.iter().enumerate() {
             for b in all.iter().skip(i + 1) {
