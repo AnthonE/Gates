@@ -486,6 +486,15 @@ mod tests {
 
     #[test]
     fn wipe_parses() {
+        let blank = |name: &[u8]| {
+            let name = ChatText::sanitize(name).unwrap();
+            Some(AdminCmd::HallBlank { name })
+        };
+        assert_eq!(parse(&text("/hall blank HAZEL")), blank(b"HAZEL"));
+        assert_eq!(parse(&text("/hall blank  Big Al")), blank(b"Big Al"));
+        for bad in ["/hall", "/hall blank", "/hall HAZEL", "/hall blankHAZEL"] {
+            assert_eq!(parse(&text(bad)), None, "{bad}");
+        }
         assert_eq!(parse(&text("/wipe")), Some(AdminCmd::WipeWhen));
         assert_eq!(parse(&text("/top")), Some(AdminCmd::Top));
         assert_eq!(parse(&text("/lb")), Some(AdminCmd::Top));

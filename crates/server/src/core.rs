@@ -13150,12 +13150,23 @@ mod tests {
             let row = core.standings.row_of(&format!("0x{:040x}", 256)).unwrap();
             assert_eq!((row.given, row.deeds), (0, 0));
             assert_eq!(core.standings.deeds()[0].1, "fed THE BROKEN CROWN");
+            // What the hall will keep: the guest counted, not named.
+            let file = core.standings.text();
+            let hazel = format!("0x{:040x}", 256);
+            assert!(
+                file.contains(&format!(
+                    "crown\t1\t2\ntook\t{hazel}\tHAZEL\nfed\t{hazel}\t"
+                )),
+                "{file}"
+            );
+            assert_eq!(file.matches("took\t").count(), 1, "{file}");
             core.standings.rebuild();
             for b in 0..4 {
                 assert!(core.standings.board(b).top.is_empty(), "board {b}");
             }
         }
-        let (_, said, went, _) = run(None, 0, true);
+        let (core, said, went, _) = run(None, 0, true);
+        assert!(core.standings.text().contains("crown\t0\t0\n"));
         assert!((50..=86).contains(&went.expect("it went dark")));
         assert!(
             has(&said, "NOTHING WENT") && !has(&said, "IT WENT"),
@@ -13165,6 +13176,8 @@ mod tests {
         let (core, said, went, _) = run(Some(300), 0, false);
         assert_eq!(went, Some(0), "its own hour");
         assert!(has(&said, "IT WENT. Up there: HAZEL"), "{said:?}");
+        let file = core.standings.text();
+        assert!(file.contains("crown\t1\t0\n") && !file.contains("took\t"));
         assert!(!core.world.works_def.defs[0].ends);
     }
 

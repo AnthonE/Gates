@@ -171,13 +171,15 @@ pub enum Crown {
 }
 
 impl Crown {
-    /// From the works' rows, and whether it had this player.
-    pub fn of(arc: &client_core::arc::ArcView, took: bool) -> Option<Crown> {
+    /// From the works' rows at server tick `now`, and whether it had this
+    /// player. `None` before its hour, and on an island it does not end.
+    pub fn of(arc: &client_core::arc::ArcView, now: f64, took: bool) -> Option<Crown> {
+        use crate::ui::arc::{finale, Finale};
         let (_, w) = arc.known().find(|(_, w)| w.def.ends && w.synced)?;
-        match w.state {
-            sim_core::works::WORK_LIT if took => Some(Crown::Took),
-            sim_core::works::WORK_LIT => Some(Crown::Went),
-            sim_core::works::WORK_SEALED if w.def.lit_at > 0 => Some(Crown::Dark),
+        match finale(w, now)? {
+            Finale::Went if took => Some(Crown::Took),
+            Finale::Went => Some(Crown::Went),
+            Finale::Failed => Some(Crown::Dark),
             _ => None,
         }
     }
@@ -256,6 +258,7 @@ pub fn watch(
     net: Option<NonSend<Net>>,
     connecting: NonSend<Connecting>,
     travelling: NonSend<super::travel::Travelling>,
+    pad: Option<Res<super::crown::Crown>>,
     mut reason: ResMut<Reason>,
     mut menu: ResMut<Menu>,
     mut next: ResMut<NextState<Screen>>,
@@ -273,9 +276,13 @@ pub fn watch(
         Some(protocol::REFUSE_RESTART) => End::Restart,
         Some(protocol::REFUSE_WIPE) => {
             // Board 0 is THE ISLAND. A watcher has no place on it.
-            let b = &net.session.core.standings[0];
+            let core = &net.session.core;
+            let b = &core.standings[0];
+            let took = pad.is_some_and(|p| p.aboard());
             End::Wipe {
                 wipe: net.session.watching.map_or(b.wipe, |_| 0),
+                crown: Crown::of(&core.arc, core.clock.server_est, took)
+                    .filter(|_| net.session.watching.is_none()),
                 rank: b.my_rank,
                 of: b.ranked,
                 score: b.my_score,
@@ -452,6 +459,7 @@ mod tests {
         rank: 12,
         of: 59,
         score: 1_240,
+        crown: None,
     };
 
     #[test]
@@ -467,6 +475,30 @@ mod tests {
         }
     }
 
+    /// One line for how its hour went, and none on an island whose crown had
+    /// no hour or does not end it.
+    #[test]
+    fn the_crown_is_said_once_it_has_had_its_hour() {
+        use sim_core::works::{ACT_FINALE, WORK_COUNTDOWN, WORK_LIT, WORK_OPEN, WORK_SEALED};
+        let of = |state, now: f64, ends, took| {
+            let mut arc = client_core::arc::ArcView {
+                count: 1,
+                ..Default::default()
+            };
+            let w = &mut arc.works[0];
+            (w.known, w.synced, w.state) = (true, true, state);
+            (w.def.act, w.def.ends, w.def.fallback_at) = (ACT_FINALE, ends, 1_000);
+            Crown::of(&arc, now, took)
+        };
+        assert_eq!(of(WORK_LIT, 1_100.0, true, true), Some(Crown::Took));
+        assert_eq!(of(WORK_LIT, 1_100.0, true, false), Some(Crown::Went));
+        assert_eq!(of(WORK_SEALED, 1_100.0, true, true), Some(Crown::Dark));
+        assert_eq!(of(WORK_COUNTDOWN, 900.0, true, false), None);
+        assert_eq!(of(WORK_OPEN, 900.0, true, false), None);
+        assert_eq!(of(WORK_LIT, 1_100.0, false, false), None);
+        assert_eq!(WIPE.crown(), None);
+    }
+
     #[test]
     fn a_wipe_says_where_you_finished() {
         assert_eq!(
@@ -478,6 +510,7 @@ mod tests {
             rank: 0,
             of: 59,
             score: 0,
+            crown: None,
         };
         assert_eq!(end(17).stood().unwrap(), "WIPE 17 - you were not ranked");
         assert_eq!(end(0).stood(), None, "no board ever came");

@@ -884,8 +884,7 @@ fn read_deeds(text: &str) -> (Vec<(String, String)>, Option<Crown>) {
     for line in text.lines() {
         match line.split_once('\t') {
             Some(("deed", rest)) => {
-                if let Some((k, what)) = rest.split_once('\t').filter(|_| deeds.len() < MAX_DEEDS)
-                {
+                if let Some((k, what)) = rest.split_once('\t').filter(|_| deeds.len() < MAX_DEEDS) {
                     deeds.push((k.to_string(), clean_line(what)));
                 }
             }
@@ -2156,6 +2155,126 @@ mod tests {
         assert!(!s.rebuild(), "nothing moved, nothing rebuilt");
     }
 
+    /// The crown and the deeds go from the wipe's own file into the hall once,
+    /// a restart between; the join line, the stone and the wipe post read
+    /// them there, a build that knows none of it still reads its podiums, and
+    /// an admin takes a name off all of it.
+    #[test]
+    fn a_wipes_crown_and_deeds_outlive_it() {
+        use content::bake::LastCrown;
+        let dir = std::env::temp_dir().join(format!("gates-crown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = dir.join("world.bin");
+        let open = |wipe| Standings::open(rules(), Prizes::default(), Some(&base), wipe);
+        let first = open(1);
+        assert_eq!(
+            first.hall.crown_words(),
+            (LastCrown::None, "NOBODY YET".into())
+        );
+        assert!(first
+            .join_lines(None)
+            .contains(&"the crown has taken nobody yet".into()));
+
+        let mut s = open(1);
+        s.gave(ALICE, "Ali-ce", 0, 500);
+        s.deed(ALICE, "", 600, Some("lit THE CRUCIBLE"));
+        s.deed(ALICE, "", 600, Some("lit THE SEVERED GATE"));
+        s.minute(BOT, "BOT", true);
+        s.set_crown(Crown {
+            went: true,
+            count: 5,
+            took: vec![
+                (ALICE.into(), "Ali-ce".into()),
+                (CAROL.into(), "\tBig  Al\u{e9}".into()),
+                (BOT.into(), "BOT".into()),
+            ],
+            fed: vec![(BOT.into(), 40, "BOT".into())],
+        });
+        s.save_now().unwrap();
+        let mut s = open(1);
+        assert_eq!(s.crown.as_ref().map(|c| c.took.len()), Some(3));
+        s.save_now().unwrap();
+        let closed = close_wipe(&base, 1, &Prizes::default(), &Exits::default()).unwrap();
+        assert!(discord_text(1, &closed, None).contains("**It took**  Ali-ce, Big  Al, BOT and 2"));
+
+        let mut s = open(2);
+        assert!(
+            s.crown.is_none() && s.deeds().is_empty(),
+            "last wipe's file"
+        );
+        let hall = &s.hall;
+        assert_eq!(hall.last_crown(), Some((1, closed.crown.as_ref().unwrap())));
+        assert_eq!(hall.deeds_of(ALICE).count(), 2);
+        assert_eq!(hall.career(ALICE).0, 2, "its podiums");
+        assert!(hall.was_agent(1, BOT));
+        assert_eq!(
+            hall.crown_words(),
+            (LastCrown::Took, "ALICE BIGAL BOT AND 2 MORE".into())
+        );
+        let hears = |s: &Standings, key, line: &str| s.join_lines(key).iter().any(|l| l == line);
+        assert!(hears(&s, Some(ALICE), "the crown went, and it took you"));
+        assert!(hears(
+            &s,
+            Some(ALICE),
+            "your hall: lit THE SEVERED GATE, wipe 1"
+        ));
+        assert!(hears(
+            &s,
+            None,
+            "the crown took Ali-ce, Big  Al, BOT and 2 more"
+        ));
+        let v: serde_json::Value = serde_json::from_str(&s.json()).unwrap();
+        assert_eq!(v["crowns"][0]["took"][2]["agent"], true);
+        assert_eq!(v["crowns"][0]["fed"][0]["points"], 40);
+        assert_eq!(v["hall_deeds"][0]["did"], "lit THE SEVERED GATE");
+
+        // As the stone spells it, on podiums, deeds and the crown at once.
+        assert_eq!(s.hall_blank("nobody").unwrap(), 0);
+        assert!(s.hall_blank("ALICE").unwrap() >= 5);
+        for s in [&s, &open(2)] {
+            assert_eq!(s.hall.crown_words().1, "BIGAL BOT AND 3 MORE");
+            assert!(!s.json().contains("Ali-ce"));
+            assert!(!s.join_lines(None).iter().any(|l| l.contains("Ali-ce")));
+            assert_eq!(s.board(BOARD_LAST).top[0].0, short_label(ALICE));
+        }
+
+        // The next one stayed dark; then an admin's wipe, whose crown never
+        // had its hour: the stone keeps the last one, the join line does not.
+        s.minute(ALICE, "ALICE", false);
+        s.set_crown(Crown::default());
+        s.save_now().unwrap();
+        close_wipe(&base, 2, &Prizes::default(), &Exits::default()).unwrap();
+        let mut s = open(3);
+        assert_eq!(s.hall.crown_words(), (LastCrown::Dark, "NOBODY".into()));
+        let dark = "the crown stayed dark, and nothing went";
+        assert!(hears(&s, None, dark));
+        s.gave(ALICE, "ALICE", 0, 500);
+        s.save_now().unwrap();
+        close_wipe(&base, 3, &Prizes::default(), &Exits::default()).unwrap();
+        let s = open(4);
+        assert_eq!(s.hall.crown_words().0, LastCrown::Dark);
+        assert!(!hears(&s, None, dark));
+
+        // Ten of the longest names, and nobody with one.
+        let mut hall = Hall::default();
+        let took = (0..16).map(|i| (format!("0x{i:040x}"), "W".repeat(LABEL_MAX)));
+        let mut c = Crown {
+            went: true,
+            count: 100,
+            took: took.collect(),
+            fed: Vec::new(),
+        };
+        hall.crowns.insert(1, c.clone());
+        let words = hall.crown_words().1;
+        assert_eq!(words.matches("WWW ").count(), STONE_NAMES);
+        assert!(words.ends_with(" AND 90 MORE") && words.len() < 250);
+        c.took.clear();
+        hall.crowns.insert(1, c);
+        assert_eq!(hall.crown_words().1, "100 WITH NO NAME");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_saved_wipe_reads_back_and_closes_into_the_hall() {
         let dir = std::env::temp_dir().join(format!("gates-standings-{}", std::process::id()));
@@ -2278,8 +2397,9 @@ mod tests {
         assert_eq!(lines[1], "you finished #3 of 3");
         assert_eq!(lines[2], "98 JUNK extracted last wipe");
         assert_eq!(lines[3], "you won 350 ELO - check your wallet");
-        assert_eq!(lines[4], "your hall: 2 podiums, best #2");
-        assert_eq!(lines[5], "ELO to the top 2 of each board");
+        assert_eq!(lines[4], "the crown has taken nobody yet");
+        assert_eq!(lines[5], "your hall: 2 podiums, best #2");
+        assert_eq!(lines[6], "ELO to the top 2 of each board");
         for l in &lines {
             assert!(
                 l.len() + 9 <= protocol::CHAT_MAX_BYTES,
