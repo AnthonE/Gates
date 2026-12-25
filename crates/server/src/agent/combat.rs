@@ -809,7 +809,7 @@ impl Combat {
         // it beat the sum against packs and lost to it against people, two
         // runs of two. Against a person, or prey it never met, the sum makes
         // the call, so every ceiling the arena holds the sum to still holds.
-        if t.species != Species::Wolf {
+        if !matches!(t.species, Species::WOLF | Species::STRAY) {
             return None;
         }
         let net = self.tactics.as_ref()?;
@@ -1510,7 +1510,7 @@ impl Combat {
                     && off(bearing, f.toward) <= HURT_CONE
                     && aimed(t, me, low, book)
             });
-            let charging = t.species == Species::Wolf && d < WOLF_ALARM_M && closing(t, me, d);
+            let charging = t.species.bites() && d < WOLF_ALARM_M && closing(t, me, d);
             // One I could not get at is let be: it is the base it is after.
             let raiding = raiding(t, kit, me, tick) && !self.shuns(t.id, tick);
             // Coming on at me for a moment, not a stride that happens to
@@ -1654,8 +1654,7 @@ impl Combat {
         // had no more to give (its carcass leaves the snapshot).
         let beast_hp = match t.species {
             Species::Player => u32::MAX,
-            Species::Pig => u32::from(kit.book.pig().hp),
-            Species::Wolf => u32::from(kit.book.wolf().hp),
+            Species::Beast(k) => u32::from(kit.book.beast(k).hp),
         };
         if t.dead || t.dealt >= beast_hp.max(1) {
             let pack = t.species == Species::Player;
@@ -2010,7 +2009,7 @@ impl Combat {
         // Footwork. A swung weapon closing in is backed away from; a
         // player is never given a still body to shoot at; prey is shot
         // from where the stalk stopped.
-        let club = t.species != Species::Pig && odds.armed && !odds.ranged && !t.wounded;
+        let club = t.species.threat() && odds.armed && !odds.ranged && !t.wounded;
         let radial: f32 = if club && d < KITE_M {
             -1.0
         } else if d > want {
@@ -2204,10 +2203,10 @@ impl Combat {
                     Part::Head.bits()
                 },
             },
-            Species::Pig | Species::Wolf => {
+            Species::Beast(k) => {
                 // Down at its back, on the near side: a swing from the eye
                 // reaches an animal only through the top of it.
-                let beast = beast(kit.book, t.species);
+                let beast = kit.book.beast(k);
                 let (r, h) = (
                     f32::from(beast.radius_cm) * 0.01,
                     f32::from(beast.height_cm) * 0.01,
@@ -2621,14 +2620,6 @@ fn pos(body: &EntityState) -> [f32; 3] {
     ]
 }
 
-fn beast(book: &Book, species: Species) -> &super::wiki::Beast {
-    if species == Species::Wolf {
-        book.wolf()
-    } else {
-        book.pig()
-    }
-}
-
 /// How far from an animal's middle a swing of `reach` metres from the eye
 /// lands on it: the ray goes in through its back, so the drop from my eye
 /// to its top comes off the reach, and the near half of it is in range.
@@ -2676,8 +2667,7 @@ fn aim_height(t: &Track, book: &Book, d: f32) -> f32 {
     match t.species {
         Species::Player if d <= HEAD_SHOT_M => part_height(Part::Head.bits(), t.crouched),
         Species::Player => part_height(Part::Chest.bits(), t.crouched),
-        Species::Pig => f32::from(book.pig().height_cm) * 0.005,
-        Species::Wolf => f32::from(book.wolf().height_cm) * 0.005,
+        Species::Beast(k) => f32::from(book.beast(k).height_cm) * 0.005,
     }
 }
 
@@ -2735,12 +2725,12 @@ fn raiding(t: &Track, kit: &Kit, me: [f32; 3], tick: u32) -> bool {
 }
 
 /// Nobody who could hurt me near enough and in sight to stop a bandage:
-/// no player or wolf in sight within [`HEAL_SAFE_M`]. One further off, or
+/// no player or beast that bites in sight within [`HEAL_SAFE_M`]. One further off, or
 /// out of sight behind cover, gives the seconds a med takes.
 pub fn safe(tracks: &Tracks, me: [f32; 3], tick: u32) -> bool {
     !tracks
         .recent(tick, TICK_HZ)
-        .any(|t| t.visible && t.species != Species::Pig && flat(me, t.pos) <= HEAL_SAFE_M)
+        .any(|t| t.visible && t.species.threat() && flat(me, t.pos) <= HEAL_SAFE_M)
 }
 
 /// Am I crouched, as the server last applied it (my own snapshot, v83):
@@ -2908,17 +2898,16 @@ fn their_reach(t: &Track, book: &Book) -> (f32, bool) {
                 (0.0, false)
             }
         }
-        Species::Wolf => (f32::from(book.wolf().reach_cm) * 0.01, false),
-        Species::Pig => (f32::from(book.pig().reach_cm) * 0.01, false),
+        Species::Beast(k) => (f32::from(book.beast(k).reach_cm) * 0.01, false),
     }
 }
 
-/// Other bodies about that could join in: players and wolves up and seen
+/// Other bodies about that could join in: players and beasts that bite, up and seen
 /// in the last two seconds, within [`CROWD_M`], besides `foe`.
 fn crowd(tracks: &Tracks, foe: u32, me: [f32; 3], tick: u32) -> u32 {
     tracks
         .recent(tick, 2 * TICK_HZ)
-        .filter(|t| t.id != foe && t.species != Species::Pig && flat(me, t.pos) <= CROWD_M)
+        .filter(|t| t.id != foe && t.species.threat() && flat(me, t.pos) <= CROWD_M)
         .count() as u32
 }
 
@@ -2957,8 +2946,7 @@ pub fn tactics_features(
     let bit = |b: bool| if b { 1.0 } else { 0.0 };
     let hp0 = match t.species {
         Species::Player => u32::from(kit.hp_max.max(1)),
-        Species::Wolf => u32::from(kit.book.wolf().hp.max(1)),
-        Species::Pig => u32::from(kit.book.pig().hp.max(1)),
+        Species::Beast(k) => u32::from(kit.book.beast(k).hp.max(1)),
     };
     let blows = |n: u32| (n.min(20) as f32 / 10.0).min(2.0);
     let mut x = [0.0f32; TACTICS_IN];
@@ -2979,8 +2967,8 @@ pub fn tactics_features(
     x[10] = bit(odds.edge);
     x[11] = bit(odds.losing);
     x[12] = bit(t.species == Species::Player);
-    x[13] = bit(t.species == Species::Wolf);
-    x[14] = bit(t.species == Species::Pig);
+    x[13] = bit(t.species.bites());
+    x[14] = bit(t.species.prey());
     x[15] = others.min(6) as f32 / 3.0;
     x[16] = bit(kit.melee.is_some());
     x[17] = bit(kit.ranged.is_some() && kit.rounds > 0 && kit.loaded != Some(0));
@@ -3002,8 +2990,7 @@ pub fn odds(t: &Track, kit: &Kit, others: u32) -> Odds {
     let hp0 = match t.species {
         Species::Player if kit.hp_max > 0 => u32::from(kit.hp_max),
         Species::Player => 100,
-        Species::Wolf => u32::from(book.wolf().hp),
-        Species::Pig => u32::from(book.pig().hp),
+        Species::Beast(k) => u32::from(book.beast(k).hp),
     };
     let left = if t.wounded {
         u32::from(WOUNDED_HP)
@@ -3042,7 +3029,7 @@ pub fn odds(t: &Track, kit: &Kit, others: u32) -> Odds {
                 let reach = f32::from(mine_page.melee.reach_cm) * 0.01;
                 match t.species {
                     Species::Player => reach + CAPSULE_RADIUS_M,
-                    _ => beast_reach(reach, beast(book, t.species)),
+                    Species::Beast(k) => beast_reach(reach, book.beast(k)),
                 }
             },
             u32::from(mine_page.melee.cadence_ticks).max(1),
@@ -3066,14 +3053,10 @@ pub fn odds(t: &Track, kit: &Kit, others: u32) -> Odds {
                     (0, u32::MAX)
                 }
             }
-            Species::Wolf => (
-                u32::from(book.wolf().bite),
-                u32::from(book.wolf().bite_ticks).max(1),
-            ),
-            Species::Pig => (
-                u32::from(book.pig().bite),
-                u32::from(book.pig().bite_ticks).max(1),
-            ),
+            Species::Beast(k) => {
+                let b = book.beast(k);
+                (u32::from(b.bite), u32::from(b.bite_ticks).max(1))
+            }
         }
     };
     let (their_reach, ranged) = if t.wounded {
@@ -3699,6 +3682,42 @@ mod tests {
         }
     }
 
+    /// A stray at eight metres and coming is a fight, as a wolf's charge is;
+    /// a convoy's beast at the same is nothing.
+    #[test]
+    fn a_stray_coming_on_is_an_attack() {
+        let book = book();
+        let kit = Kit {
+            book: &book,
+            melee: Some((0, wire("Wooden Spear"))),
+            ranged: None,
+            rounds: 0,
+            loaded: None,
+            hp: 100,
+            hp_max: 100,
+            on_target: true,
+            settled: true,
+            lead_ticks: 4,
+            lane_free: true,
+            raided: None,
+            home_ground: false,
+            town: Town::NONE,
+        };
+        for (slot, fights) in [
+            (sim_core::mob::STRAY_SLOT0, true),
+            (sim_core::mob::CARRIER_SLOT0, false),
+        ] {
+            let mut tracks = Tracks::new();
+            tracks.place([0.0; 3]);
+            let id = sim_core::mob::mob_id(slot);
+            tracks.stand(id, [0.0, 0.0, 8.0], true);
+            tracks.track_mut(id).unwrap().vel = [0.0, 0.0, -4.0];
+            let c = Combat::default();
+            let found = c.attacker(&tracks, &kit, [0.0; 3], 1);
+            assert_eq!(found, fights.then_some(id));
+        }
+    }
+
     /// A swing seen is at me only where it could land: ahead of it, in
     /// its reach, and on its line, not a step off it or a tree away.
     #[test]
@@ -3711,7 +3730,7 @@ mod tests {
         assert!(!swing_reaches(&t, [0.8, 0.0, 1.2], reach), "a step aside");
         assert!(!swing_reaches(&t, [0.0, 0.0, 3.0], reach), "out of reach");
         assert!(!swing_reaches(&t, [0.0, 0.0, -1.0], reach), "behind it");
-        t.species = Species::Wolf;
+        t.species = Species::WOLF;
         assert!(!swing_reaches(&t, [0.0, 0.0, 1.2], reach), "not a swing");
     }
 

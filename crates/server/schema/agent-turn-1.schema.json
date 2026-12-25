@@ -47,7 +47,7 @@
     },
     "places": {
       "type": "object", "additionalProperties": false,
-      "required": ["the_gate", "works", "vaults", "stones", "locks", "ziggurat_doors"],
+      "required": ["the_gate", "works", "vaults", "stones", "locks", "ziggurat_doors", "announced", "news"],
       "properties": {
         "the_gate": {"$ref": "#/$defs/place_or_null"},
         "works": {"type": "array", "items": {"$ref": "#/$defs/work"}},
@@ -63,7 +63,20 @@
           }
         },
         "locks": {"type": "array", "items": {"$ref": "#/$defs/lock"}},
-        "ziggurat_doors": {"type": "array", "items": {"$ref": "#/$defs/card_door"}}
+        "ziggurat_doors": {"type": "array", "items": {"$ref": "#/$defs/card_door"}},
+        "announced": {"type": "array", "description": "What the island was told of and is marked on every map now: a supply plane's crate, a called one, the coffer counting on the ziggurat, a fallen star.", "items": {
+          "type": "object", "additionalProperties": false, "required": ["name", "at", "state", "where"],
+          "properties": {
+            "name": {"type": "string", "description": "As `go:<name>` takes it."},
+            "at": {"$ref": "#/$defs/place"},
+            "state": {"type": "string", "description": "INCOMING, OPENS IN m:ss, OPEN, or DOWN for a star."},
+            "where": {"type": "string"}
+          }
+        }},
+        "news": {"type": "array", "description": "The last six banners everyone on the island was shown, oldest first: works, convoys, planes, crates.", "items": {
+          "type": "object", "additionalProperties": false, "required": ["ago_s", "said"],
+          "properties": {"ago_s": {"type": "integer"}, "said": {"type": "string"}}
+        }}
       }
     },
     "voice": {"type": "boolean", "description": "Present, true, when the body can speak (`--voice`)."},

@@ -685,7 +685,7 @@ mod tests {
         t.pos = [WARD_M + 1.0, 0.0, 0.0];
         assert!(!intruder(&t, home, true, 100), "outside the ward");
         t.pos = [1.0, 0.0, 0.0];
-        t.species = Species::Wolf;
+        t.species = Species::WOLF;
         assert!(
             !intruder(&t, home, true, 100),
             "a wolf is the fight reflex's"

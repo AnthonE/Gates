@@ -16,7 +16,8 @@ use sim_core::limits::{HOTBAR_SLOTS, INV_SLOTS};
 
 /// Swung weapons, best first. Reach first: a spear wins the fight it
 /// starts against anything a metre long (`content/weapons.toml`).
-pub const MELEE: [&str; 8] = [
+pub const MELEE: [&str; 9] = [
+    "item.strange_blade",
     "item.spear_metal",
     "item.spear_wood",
     "item.hatchet_metal",
@@ -43,8 +44,8 @@ pub const RANGED: [&str; 11] = [
     "item.bolt_rifle",
 ];
 /// Health in a hurry, best first: every item that heals whoever uses it.
-/// The syringe also revives a downed body (`Command::Treat`), which no
-/// agent does, so for them it is the smallest heal. The vaults' draught
+/// The syringe also gets a downed teammate up (`Goal::ReviveMate`), so it is
+/// the last taken for oneself. The vaults' draught
 /// heals most and leaves the Verdigris behind, so it waits behind the
 /// medkit.
 pub const MEDS: [&str; 4] = [

@@ -13,6 +13,7 @@
 
 pub use crate::agent::build::Milestone;
 use crate::agent::loadout::STAUNCHES;
+use crate::agent::news::{Mark, News};
 use crate::agent::orders::{self, Order};
 use crate::agent::society::Role;
 use crate::character::{Knobs, RaidWhen};
@@ -2117,7 +2118,7 @@ impl Place {
         }
     }
 
-    fn json(&self) -> Value {
+    pub fn json(&self) -> Value {
         json!({
             "distance": self.distance.word(),
             "metres": tens(self.metres),
@@ -2314,6 +2315,10 @@ pub struct Summary {
     /// THE SEVERED GATE is open (`client_core::arc::ArcView::gate_open`):
     /// the landmarks' vaults open with `E`.
     pub gate_open: bool,
+    /// The banners its client was last shown, and the announced things
+    /// marked on its map (`agent::news`).
+    pub news: News,
+    pub marks: [Option<Mark>; sim_core::limits::MAX_BEACONS],
     /// The ancients' stones (how many it has read of those it knows of,
     /// the nearest unread one in walking range, the glyphs it reads of the
     /// alphabet), their locks, and the ziggurat's card doors.
@@ -2523,6 +2528,8 @@ impl Summary {
         works_len: 0,
         crown: CrownSense::NONE,
         gate_open: false,
+        news: News::NONE,
+        marks: [None; sim_core::limits::MAX_BEACONS],
         stones_read: 0,
         stones_known: 0,
         unread_stone: None,
@@ -2741,6 +2748,8 @@ impl Summary {
             },
             "locks": self.locks[..usize::from(self.locks_len)].iter().map(LockSense::json).collect::<Vec<_>>(),
             "ziggurat_doors": self.card_doors[..usize::from(self.card_doors_len)].iter().map(CardDoorSense::json).collect::<Vec<_>>(),
+            "announced": self.marks.iter().flatten().map(|m| m.json(self.tick)).collect::<Vec<_>>(),
+            "news": self.news.json(self.tick),
         })
     }
 

@@ -41,6 +41,7 @@ use crate::agent::loot::{self, Lid, Loot, LootJob, Prize, Spot};
 use crate::agent::lore::{
     self, ClimbJob, ExitJob, ReadJob, SolveJob, SwipeJob, Visit as LoreVisit,
 };
+use crate::agent::news::{Mark, News};
 use crate::agent::oven::{self, DeviceJob, Keep, OvenStats, Tend, Work};
 use crate::agent::plan::{raw_needs, RAW_ROWS};
 use crate::agent::raid::{self, Bases, Means, Raid, RaidJob};
@@ -659,6 +660,8 @@ pub struct Senses {
     /// The players that have not declared themselves agents.
     pub humans: Sighting,
     pub animals: Sighting,
+    /// One of the animals is worth hunting (`Species::game`).
+    pub game: bool,
     pub water: Sighting,
     /// The nearest base worth raiding, where it stands: for its memory
     /// only (`memory.rs`), which a mind sees as a bearing.
@@ -880,6 +883,8 @@ pub struct Memory {
     /// The wipe's last day (`agent::crown`), and what a feed makes of it.
     pub crown: crate::mind::CrownSense,
     pub feeds: gate::Feeds,
+    /// What the island was told lately.
+    pub news: News,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -2274,6 +2279,7 @@ impl Survivor {
                 self.loadout.learn(rules, &self.book);
             }
         }
+        self.book.set_tier(core.arc.fel_tier());
         // Bodies come from the tracks alone: seen through the cone and a
         // held line of sight, and placed where they were last seen.
         if let Some(haven) = self.haven {
@@ -3795,7 +3801,7 @@ impl Survivor {
             || !self
                 .tracks
                 .recent(tick, THREAT_RECALL_SECS * TICK_HZ)
-                .any(|t| t.species != Species::Pig && !t.bare);
+                .any(|t| t.species.threat() && !t.bare);
         self.senses.hosting = self.greet.host()
             && self.friend.is_none()
             && self.society.is_none()
@@ -3860,7 +3866,7 @@ impl Survivor {
             .tracks
             .recent(tick, BODY_RECALL_SECS * TICK_HZ)
             .any(|t| {
-                t.species == Species::Wolf
+                t.species.bites()
                     || (t.species == Species::Player && !t.bare && self.armed_track(t) && {
                         let fought = |at: Option<u32>| {
                             at.is_some_and(|a| tick.wrapping_sub(a) < SHAKEN_TICKS)
@@ -4451,8 +4457,8 @@ impl Survivor {
                     }
                     let d = (t.pos[0] - mate.pos[0]).hypot(t.pos[2] - mate.pos[2]);
                     let at = match t.species {
-                        Species::Pig => None,
-                        Species::Wolf => fresh(t.last_swing).filter(|_| d <= STRUCK_M),
+                        Species::Beast(_) if !t.species.bites() => None,
+                        Species::Beast(_) => fresh(t.last_swing).filter(|_| d <= STRUCK_M),
                         Species::Player => fresh(t.last_swing)
                             .filter(|_| tracks::aims_at(t, mate.pos, mate.crouched, STRUCK_M))
                             .max(fresh(t.last_shot).filter(|_| {
@@ -5264,7 +5270,11 @@ impl Survivor {
         for t in self.tracks.seen() {
             if !t.visible
                 || !t.active()
-                || (t.species == Species::Player) == hunt
+                || !if hunt {
+                    t.species.game()
+                } else {
+                    t.species == Species::Player
+                }
                 || self.combat.shuns(t.id, tick)
             {
                 continue;
@@ -6234,8 +6244,7 @@ impl Survivor {
             let across = (dx * fz - dz * fx).abs();
             let radius = match species {
                 Species::Player => sim_core::collide::CAPSULE_RADIUS_M,
-                Species::Pig => f32::from(self.book.pig().radius_cm) * 0.01,
-                Species::Wolf => f32::from(self.book.wolf().radius_cm) * 0.01,
+                Species::Beast(k) => f32::from(self.book.beast(k).radius_cm) * 0.01,
             };
             // A body pressed against mine is in the way of any swing,
             // whichever way it faces: the swing's ray leaves from inside
@@ -8567,19 +8576,23 @@ impl Survivor {
             }
         }
         let mut bodies = [Sighting::default(); 2];
+        self.senses.game = false;
         let mut humans = Sighting::default();
         // The nearest bodies that could hurt this one, as a player would
         // size them up: what is in their hands, which way, how hurt.
         let mut threats = [(f32::INFINITY, Threat::default()); SUMMARY_THREATS];
         for t in self.tracks.recent(tick, BODY_RECALL_SECS * TICK_HZ) {
             let (d, b) = relative(body, t.pos[0], t.pos[2]);
-            bodies[usize::from(t.species != Species::Player)].add(d, b);
+            self.senses.game |= t.species.game();
+            if t.species != Species::CARRIER {
+                bodies[usize::from(t.species != Species::Player)].add(d, b);
+            }
             if t.species == Species::Player && !core.is_agent(t.id) {
                 humans.add(d, b);
             }
             let (arms, hp) = match t.species {
-                Species::Pig => continue,
-                Species::Wolf => (Arms::Teeth, u32::from(self.book.wolf().hp)),
+                Species::Beast(_) if !t.species.bites() => continue,
+                Species::Beast(k) => (Arms::Teeth, u32::from(self.book.beast(k).hp)),
                 Species::Player => (
                     match t.held.map(|h| self.book.page(h).class) {
                         Some(Class::Melee) => Arms::Melee,
@@ -8611,14 +8624,13 @@ impl Survivor {
         self.senses.hostile = self
             .tracks
             .recent(tick, THREAT_RECALL_SECS * TICK_HZ)
-            .any(|t| t.species != Species::Pig);
+            .any(|t| t.species.threat());
         let town = core.haven().town;
         self.senses.hostile_afield =
             self.tracks
                 .recent(tick, THREAT_RECALL_SECS * TICK_HZ)
                 .any(|t| match t.species {
-                    Species::Pig => false,
-                    Species::Wolf => true,
+                    Species::Beast(_) => t.species.bites(),
                     Species::Player => !sim_core::town::safe(&town, t.pos[0], t.pos[2]),
                 });
         // A stranger swinging or shooting near a teammate is who `follow`
@@ -8644,7 +8656,7 @@ impl Survivor {
                 let d = (t.pos[0] - at[0]).hypot(t.pos[2] - at[1]);
                 // A newcomer at the trees beside them is not one going for
                 // them; a blow at a teammate is held against them below.
-                if t.species != Species::Pig
+                if t.species.threat()
                     && t.visible
                     && fought
                     && !self.combat.spares(t)
@@ -9676,7 +9688,28 @@ impl Survivor {
             let who = self.note_person(core, by);
             self.perceived.event(crate::memory::EventKind::BagFrom, who);
         }
-        while core.pop_work_event().is_some() {}
+        // The island's banners, as the HUD says them.
+        while let Some((index, what, by)) = core.pop_work_event() {
+            let Some(w) = core.arc.works.get(usize::from(index)).filter(|w| w.known) else {
+                continue;
+            };
+            let named = by != 0 && u32::from(what) != sim_core::works::WORK_EV_CONVOY;
+            let who = if named {
+                who_of(core, by)
+            } else {
+                crate::mind::Who::default()
+            };
+            let [x, y, z] = self.tracks.own().map_or([0.0; 3], |o| o.pos);
+            let aboard = !core.dead
+                && !core.wounded
+                && sim_core::monument::on_crown(&core.haven().ziggurat, x, y, z);
+            self.memory.news.work(tick, w, what, by, who, aboard);
+        }
+        while let Some((slot, what)) = core.pop_beacon_event() {
+            if let Some(Some(mark)) = core.beacons.get(usize::from(slot)) {
+                self.memory.news.mark(tick, slot, what, mark);
+            }
+        }
         while core.pop_research_toast().is_some() {}
         while let Some(reason) = core.pop_research_refusal() {
             self.stats.refusals += 1;
@@ -10568,14 +10601,7 @@ pub fn observe(
     s.recycler_near = memory.recycler_near;
     s.trigger = memory.trigger;
     // Its team (wire v108), from the team view its client was sent.
-    let who = |id: u32| {
-        let tag = core.tag(id);
-        crate::mind::Who {
-            id,
-            name: tag.map_or(protocol::Name::EMPTY, |t| t.name),
-            address: tag.map_or(protocol::Address::GUEST, |t| t.address),
-        }
-    };
+    let who = |id: u32| who_of(core, id);
     let team = core.team();
     s.team.name = who(player).name;
     s.team.leader = team.count > 0 && team.leader == player;
@@ -10633,6 +10659,20 @@ pub fn observe(
     let named = |item: u16| Name::new(core.catalog.name(usize::from(item))).unwrap_or(Name::EMPTY);
     s.gate_open = core.arc.gate_open();
     let now = core.server_tick_est();
+    s.news = memory.news;
+    if let Some(b) = body {
+        for (i, mark) in core.beacons.iter().enumerate() {
+            if let Some(wire) = mark.filter(|m| client::ui::beacon::marked(i, m, now)) {
+                let (x, _, z) = wire.beacon().pos();
+                let (d, bearing) = relative(b, x, z);
+                s.marks[i] = Some(Mark {
+                    slot: i as u8,
+                    at: Place::at(d, bearing),
+                    wire,
+                });
+            }
+        }
+    }
     for (_, w) in gate::works(core) {
         let n = usize::from(s.works_len);
         if n >= s.works.len() {
@@ -10797,7 +10837,7 @@ pub fn observe(
     if armed && player {
         s.offer(Goal::Fight);
     }
-    if armed && s.animals.count > 0 {
+    if armed && senses.game {
         s.offer(Goal::Hunt);
     }
     // A bleeding wound with a dressing for it in the pack is a heal too,
@@ -11095,6 +11135,16 @@ pub fn observe(
     // What flopped twice running a moment ago (`Survivor::flops`) is held
     // by `summarize`, which keeps that list.
     s
+}
+
+/// Player `id`'s label, by the nametag its client was sent.
+fn who_of(core: &ClientCore, id: u32) -> crate::mind::Who {
+    let tag = core.tag(id);
+    crate::mind::Who {
+        id,
+        name: tag.map_or(protocol::Name::EMPTY, |t| t.name),
+        address: tag.map_or(protocol::Address::GUEST, |t| t.address),
+    }
 }
 
 /// `place` is the wipe's finale (`Goal::Go`).
@@ -13657,6 +13707,76 @@ mod tests {
         let turn = crate::external::External::observation(1, &bot.summary(&view, 1).unwrap());
         let errs = crate::external::turn_schema::errors(&turn);
         assert!(errs.is_empty(), "{errs:#?}\n{turn:#}");
+    }
+
+    /// A hunt goes for the pig and the wolf, never a convoy's beast or a
+    /// stray, however near; and what the island is told reaches the mind in
+    /// the banner's words, a crate on the map with its lock's time left.
+    #[test]
+    fn a_hunt_spares_a_convoy_and_the_banners_are_news() {
+        use sim_core::mob::{mob_id, CARRIER_SLOT0, STRAY_SLOT0};
+        let (mut bot, view, _) = fixture();
+        let me = *view.get(1).unwrap();
+        let at = |d: f32| {
+            [
+                me.qx as f32 * POS_XZ_Q + d,
+                me.qy as f32 * POS_Y_Q,
+                me.qz as f32 * POS_XZ_Q,
+            ]
+        };
+        bot.tracks.stand(mob_id(CARRIER_SLOT0), at(4.0), true);
+        assert_eq!(bot.quarry(&me, true, 1), None);
+        bot.tracks.stand(mob_id(STRAY_SLOT0), at(5.0), true);
+        assert_eq!(bot.quarry(&me, true, 1), None);
+        bot.tracks.stand(mob_id(1), at(9.0), true);
+        assert_eq!(bot.quarry(&me, true, 1).map(|q| q.0), Some(mob_id(1)));
+
+        let core = bot.core.as_mut().unwrap();
+        let mut gate = client_core::arc::WorkView {
+            known: true,
+            ..Default::default()
+        };
+        gate.def.act = 3;
+        let name = b"THE SEVERED GATE";
+        gate.name[..name.len()].copy_from_slice(name);
+        gate.name_len = name.len() as u8;
+        let mark = protocol::WireBeacon {
+            at: 1,
+            opens_at: 100 * TICK_HZ,
+            qx: me.qx + (100.0 / POS_XZ_Q) as i32,
+            qy: 24_000,
+            qz: me.qz,
+            ..Default::default()
+        };
+        core.beacons[0] = Some(mark);
+        core.clock.server_est = f64::from(40 * TICK_HZ);
+        let news = &mut bot.memory.news;
+        let nobody = crate::mind::Who::default();
+        news.mark(5, 0, client_core::core::BEACON_LANDED, &mark);
+        news.mark(6, 0, client_core::core::BEACON_GONE, &mark);
+        for tick in 7..13 {
+            let what = sim_core::works::WORK_EV_LIT as u8;
+            news.work(tick, &gate, what, 0, nobody, false);
+        }
+        let summary = bot.summary(&view, 1).unwrap();
+        let turn = crate::external::External::observation(1, &summary);
+        let errs = crate::external::turn_schema::errors(&turn);
+        assert!(errs.is_empty(), "{errs:#?}\n{turn:#}");
+        let news = turn["places"]["news"].as_array().unwrap();
+        assert_eq!(
+            news.len(),
+            crate::agent::news::NEWS,
+            "the crate is old news"
+        );
+        let said = news[0]["said"].as_str().unwrap();
+        assert!(said.starts_with("THE SEVERED GATE HAS OPENED"), "{said}");
+        let crate_ = &turn["places"]["announced"][0];
+        assert_eq!(crate_["name"], "SUPPLY CRATE");
+        assert!(crate_["at"]["metres"].as_u64().unwrap().abs_diff(100) <= 10);
+        assert!(
+            crate_["state"].as_str().unwrap().starts_with("OPENS IN"),
+            "{crate_}"
+        );
     }
 
     #[test]
