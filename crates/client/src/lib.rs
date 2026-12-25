@@ -445,6 +445,9 @@ pub struct Session {
     /// [`Session::send_action`] refuses locally, so no verb a UI offers can
     /// reach the wire from a read-only seat.
     pub watching: Option<protocol::Watch>,
+    /// A player who proved no account: the shard remembers nothing of them,
+    /// so leaving loses the body and the base. The menus say so.
+    pub guest: bool,
     /// The transport's send half — the ONE thing in a connected session that
     /// a browser cannot share (`net`'s header has the measurement). A
     /// cfg-selected concrete type, so this struct names no transport and
@@ -680,6 +683,12 @@ impl Session {
             .await
             .ok_or_else(|| "no challenge".to_string())?;
         let mut auth = net::handshake::auth_buf();
+        let mut signed = false;
+        let sign = |domain: &str, nonce: &str, at: u64| {
+            let sig = sign(domain, nonce, at);
+            signed = sig.is_some();
+            sig
+        };
         let len = match handoff {
             // Read as a guest's would be: the challenge (or a refusal) is
             // checked, and nothing is put to a signer.
@@ -780,6 +789,7 @@ impl Session {
             applied2: 0,
             welcome,
             watching,
+            guest: handoff.is_none() && !signed && !join.is_watch(),
             wire: net::native::NativeWire::new(connection),
             actions: act_tx,
             events,
@@ -1132,6 +1142,7 @@ impl Session {
             applied2: 0,
             welcome,
             watching,
+            guest: handoff.is_none() && claim.is_guest() && !join.is_watch(),
             wire,
             actions: act_tx,
             events,

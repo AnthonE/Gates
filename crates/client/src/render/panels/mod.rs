@@ -1130,6 +1130,7 @@ pub fn keys(
     // because of it (the seat block below).
     mut follow: Local<((u8, u32), bool)>,
     binds: Res<super::binds::Binds>,
+    guide: Option<Res<super::guide::Guide>>,
 ) {
     use super::binds::Action;
     // **The wheel is held RIGHT, and only by an item that owns one.**
@@ -1298,8 +1299,19 @@ pub fn keys(
             ui.pick = None;
             ui.status.clear();
             ui.dirty = true;
-            // The crafting page opens on a recipe, never on an empty pane.
-            if to == Panel::Craft && ui.selected.is_none() {
+            // The crafting page opens on a recipe, never on an empty pane:
+            // the one the first-hour guide is asking for, if it is.
+            let asked = guide.as_ref().and_then(|g| g.wants);
+            if to == Panel::Craft && asked.is_some() {
+                ui.cat = Cat::All;
+                ui.query.clear();
+                ui.browser_scroll = 0.0;
+                if ui.selected != asked {
+                    ui.selected = asked;
+                    ui.count = 1;
+                    ui.skin = 0;
+                }
+            } else if to == Panel::Craft && ui.selected.is_none() {
                 let mut shown = Vec::new();
                 crate::ui::craft::rows(
                     &core.recipes,

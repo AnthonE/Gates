@@ -93,13 +93,13 @@ pub const VERBS: [(Verb, &str, &str); 6] = [
         "Report a bug",
         "say what broke - it is sent with a screenshot of the world (F7 anywhere)",
     ),
-    (
-        Verb::Disconnect,
-        "Disconnect",
-        "leave the shard and go back to the server list",
-    ),
+    (Verb::Disconnect, "Disconnect", LEAVE),
     (Verb::Quit, "Quit", "close the game"),
 ];
+
+const LEAVE: &str = "leave the shard and go back to the server list";
+/// The same row for a guest, whom the shard does not remember.
+const LEAVE_GUEST: &str = "you are a guest: this body and this base are gone when you leave";
 
 /// Let go of the pointer and stop the player walking. Runs on entering the
 /// state, before anything is drawn.
@@ -146,6 +146,7 @@ pub fn setup(mut commands: Commands, connecting: NonSend<Connecting>, net: Optio
         let [x, _, z] = core.eye_position();
         !core.dead && sim_core::town::safe(&core.haven().town, x, z)
     });
+    let guest = net.as_ref().is_some_and(|n| n.session.guest);
     let addr = if connecting.addr.is_empty() {
         String::new()
     } else {
@@ -248,6 +249,10 @@ pub fn setup(mut commands: Commands, connecting: NonSend<Connecting>, net: Optio
                 ));
             }
             for (i, (verb, name, detail)) in VERBS.iter().enumerate() {
+                let detail = match verb {
+                    Verb::Disconnect if guest => LEAVE_GUEST,
+                    _ => *detail,
+                };
                 ui::verb_row(root, i + 1, name, detail, *verb);
             }
 

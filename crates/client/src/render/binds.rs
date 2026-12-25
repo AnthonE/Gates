@@ -283,6 +283,7 @@ pub enum Action {
     Hotbar4,
     Hotbar5,
     Hotbar6,
+    Guide,
 }
 
 /// One action's row: its file token, what the screen calls it, the group
@@ -321,8 +322,9 @@ const SCREENS: &str = "SCREENS";
 const VOICE: &str = "VOICE";
 const PEOPLE: &str = "TEAM AND CREW";
 const BELT: &str = "HOTBAR";
+const HELP: &str = "HELP";
 
-pub const COUNT: usize = 39;
+pub const COUNT: usize = 40;
 
 /// The defaults are the keys this client shipped with before binds existed.
 pub static SPECS: [Spec; COUNT] = [
@@ -586,6 +588,13 @@ pub static SPECS: [Spec; COUNT] = [
         "SLOT 6",
         BELT,
         [k(KeyCode::Digit6), None],
+    ),
+    spec(
+        Action::Guide,
+        "guide",
+        "FIRST-HOUR GUIDE ON / OFF",
+        HELP,
+        [k(KeyCode::F1), None],
     ),
 ];
 

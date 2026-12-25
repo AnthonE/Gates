@@ -1764,7 +1764,8 @@ function paintGo() {
   const idle = askFirst() ? "needs a keyboard and mouse"
     : acct && !(address && who && who.name) ? `as ${acct.named || !acct.wallet ? acct.name : short(acct.wallet)}`
     : address ? `as ${(who && who.name) || short(address)}`
-    : wallet.has() && !EMBED ? "signs in with your wallet" : "as a guest";
+    : wallet.has() && !EMBED ? "signs in with your wallet"
+    : "as a guest · your base is not kept";
   paintButton($("go"), $("go-fill"), $("go-sub"), idle);
   $("go-label").textContent = busy ? busy.label : dl.failed ? "Reload" : "Play";
   paintButton($("watch-go"), $("watch-fill"), $("watch-sub"), "no wallet needed");

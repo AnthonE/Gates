@@ -202,6 +202,7 @@ impl crate::Session {
             applied2: 0,
             welcome,
             watching,
+            guest: false,
             wire: crate::net::ActiveWire::detached(),
             actions,
             events,

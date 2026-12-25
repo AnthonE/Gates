@@ -301,6 +301,9 @@ fn main() -> AppExit {
         pin_hour: a.pin_hour_pm.map(|pm| pm as f32 / 1000.0),
         pin_weather: a.pin_weather,
     };
+    if let Some(step) = a.guide_step {
+        app.insert_resource(client::render::guide::Stage(step));
+    }
     app.add_plugins(GatesRenderPlugin { start, capture });
     app.add_systems(Update, window_icon);
     // **Returned, not discarded.** `App::run` hands back an `AppExit`, which

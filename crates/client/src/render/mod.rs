@@ -127,6 +127,7 @@ pub mod fresnel;
 /// Farming v2's planting ghost and left click.
 pub mod farm_ghost;
 pub mod ghost;
+pub mod guide;
 pub mod gunfeel;
 pub mod mods;
 // The blue wash over the piece a hammer is aimed at.
@@ -1371,6 +1372,11 @@ impl Plugin for GatesRenderPlugin {
             .init_resource::<settings::FrameDeadline>()
             .add_systems(Last, settings::limit_frames);
 
+        // The first-hour guide's card. HUD, so not on a plate run.
+        if !plate {
+            guide::plugin(app);
+        }
+
         // One hover handler for every screen that has buttons on it.
         app.add_systems(Update, ui::hover);
 
@@ -2283,7 +2289,7 @@ impl Plugin for GatesRenderPlugin {
                 .run_if(world_running)
                 .run_if(move || !plate),
         )
-        // The achievement popup, bottom right. HUD, so not on a plate run.
+        // The achievement popup, top right. HUD, so not on a plate run.
         .add_systems(
             Update,
             achievement::popup
