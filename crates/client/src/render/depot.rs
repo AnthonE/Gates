@@ -67,7 +67,8 @@ pub enum Surface {
     /// The ancient dark stone of the ziggurat: the
     /// stone maps, darkened and polished.
     Obsidian,
-    /// Tarnished gold trim: the metal maps, gold and metallic.
+    /// Gold leaf laid over dressed stone: the stone's relief, no photograph,
+    /// and worn through to the stone in patches (`weathering.rs`).
     Gilt,
     /// Awnings and tarps; the stripes ride the vertex colour.
     Canvas,
@@ -115,7 +116,9 @@ impl Surface {
             }
             Self::Timber => super::structures::tier(sim_core::build::MAT_WOOD).tiles_per_m,
             Self::Stone | Self::Obsidian => 1.0 / DEPOT_CONCRETE_TILE_M,
-            Self::Ashlar => super::structures::tier(sim_core::build::MAT_STONE).tiles_per_m,
+            Self::Ashlar | Self::Gilt => {
+                super::structures::tier(sim_core::build::MAT_STONE).tiles_per_m
+            }
             Self::Leaf => LEAF_TILES_PER_M,
             // A card's UVs span it once (`ci/site_kit.py` `uv_metres`).
             Self::Ivy => 1.0,
@@ -129,7 +132,7 @@ impl Surface {
             Self::Concrete | Self::Paint | Self::Canvas | Self::Lapis | Self::Bulb => "concrete",
             Self::Timber => "wood",
             Self::Stone | Self::Obsidian => "stone",
-            Self::Ashlar => "ashlar",
+            Self::Ashlar | Self::Gilt => "ashlar",
             Self::Leaf | Self::Ivy => "grass",
             _ => "metal",
         }
@@ -189,7 +192,11 @@ pub(super) fn material(surface: Surface, server: &AssetServer) -> StandardMateri
     // metal, and that a bulb and a lapis seam give light.
     let (base_color, metallic, roughness, emissive) = match surface {
         Surface::Obsidian => (Color::srgb(0.13, 0.13, 0.15), 0.0, 0.42, LinearRgba::BLACK),
-        Surface::Gilt => (Color::srgb(1.0, 0.8, 0.42), 0.9, 0.38, LinearRgba::BLACK),
+        // The model's own tint is a deep gold already, so this is a pale
+        // one. The map's grey blue channel takes the metal down to 0.57:
+        // enough body colour left to be gold in shade, with nothing bright
+        // to reflect.
+        Surface::Gilt => (Color::srgb(1.0, 0.9, 0.7), 0.9, 0.5, LinearRgba::BLACK),
         Surface::Lapis => (
             Color::srgb(0.2, 0.45, 1.0),
             0.0,
@@ -209,7 +216,9 @@ pub(super) fn material(surface: Surface, server: &AssetServer) -> StandardMateri
         emissive,
         // Polished black stone wears the stone's relief but not its
         // photograph: the photo's light joints read as stripes up a pylon.
-        base_color_texture: (surface != Surface::Obsidian).then_some(maps.albedo),
+        // Gold leaf shows the stone's shape, never its colour.
+        base_color_texture: (!matches!(surface, Surface::Obsidian | Surface::Gilt))
+            .then_some(maps.albedo),
         normal_map_texture: Some(maps.normal),
         metallic_roughness_texture: Some(maps.rough),
         occlusion_texture: maps.ao,

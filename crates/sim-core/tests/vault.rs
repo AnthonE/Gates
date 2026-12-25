@@ -23,7 +23,7 @@ const SEEDS: [u64; 6] = [SHIPPED, 0x0047_4154_4553, 0xDEAD_BEEF, 42, 7, 31337];
 
 /// How far in front of a vault's centre a body stands to open it: the
 /// block's half-depth, a capsule and a hand's breadth.
-const FRONT_M: f32 = 1.6;
+const FRONT_M: f32 = 1.1;
 
 fn slot_at(seed: u64, table: &ScatterTable, h: &terrain::Haven, x: f32, z: f32) -> Slot {
     terrain::scatter(

@@ -206,6 +206,8 @@ pub struct PropAssets {
     road_sign: Handle<Mesh>,
     food_box: Handle<Mesh>,
     vault: Handle<Mesh>,
+    /// What a vault's block wears for the frame before `vault::fit`.
+    vault_stone: Handle<StandardMaterial>,
     car_wreck: Handle<Mesh>,
     tire_stack: Handle<Mesh>,
     /// The ground pickups' massing (`Occupant::StonePile` …), where their
@@ -1974,16 +1976,8 @@ pub fn archetype_mesh(o: Occupant) -> Option<Mesh> {
             1.0,
         ),
         Occupant::FoodCrate => boxes_mesh(&[([0., 0., 0.], [0.5, 0.2, 0.3], 0x8a6a3e)]),
-        // The sealed vault: an obsidian block (`terrain::VAULT_HALF_M`), a
-        // steel door set in its face and a gilt bar across the door.
-        Occupant::Vault => {
-            let [hx, hy, hz] = terrain::VAULT_HALF_M;
-            boxes_mesh(&[
-                ([0., 0., 0.], [hx, hy, hz], 0x1c1824),
-                ([0., -0.12, hz + 0.03], [0.5, 0.72, 0.04], 0x6d7378),
-                ([0., 0.08, hz + 0.08], [0.56, 0.06, 0.03], 0xb8901f),
-            ])
-        }
+        // The sealed vault's obsidian; its door is hung on it (`vault.rs`).
+        Occupant::Vault => super::vault::block_mesh(),
         Occupant::CarWreck => boxes_mesh_with(
             &authored(&terrain::CAR_WRECK_BOXES, &CAR_WRECK_HEX),
             linear,
@@ -2041,10 +2035,9 @@ pub fn archetype_lift(o: Occupant) -> f32 {
         Occupant::CacheSlot => 0.275,
         Occupant::OilBarrel => 0.6,
         Occupant::FoodCrate => 0.2,
-        Occupant::Vault => terrain::VAULT_HALF_M[1],
         Occupant::TireStack => terrain::TIRE_STACK_TOP_M * 0.5,
         // The box tables put ground at y = 0, like the authored structures.
-        Occupant::RoadSign | Occupant::CarWreck => 0.0,
+        Occupant::RoadSign | Occupant::CarWreck | Occupant::Vault => 0.0,
         // The two authored structures and the tree stand on their own base:
         // their tables put ground at y = 0 rather than centring the mesh.
         Occupant::HavenShelter | Occupant::WaystationCanopy | Occupant::Tree => 0.0,
@@ -2342,6 +2335,11 @@ pub fn assets(
         pile: meshes.add(archetype_mesh(Occupant::StonePile).expect("pile mesh")),
         wood_pile: meshes.add(archetype_mesh(Occupant::WoodPile).expect("wood pile mesh")),
         mushrooms: meshes.add(archetype_mesh(Occupant::MushroomPatch).expect("mushroom mesh")),
+        vault_stone: materials.add(StandardMaterial {
+            base_color: Color::srgb(0.13, 0.13, 0.15),
+            perceptual_roughness: 0.42,
+            ..default()
+        }),
         painted: materials.add(StandardMaterial {
             base_color: Color::WHITE,
             perceptual_roughness: 0.8,
@@ -3460,7 +3458,7 @@ pub fn spawn_slot(
                 }
             }
         }
-        Occupant::Vault => (a.vault.clone(), a.painted.clone()),
+        Occupant::Vault => (a.vault.clone(), a.vault_stone.clone()),
         Occupant::None => return,
     };
     // The desert's rock is sandstone: a rock or ore model there wears its
@@ -3600,6 +3598,9 @@ pub fn spawn_slot(
         }
         if let Some(ore) = ore {
             c.entity(id).insert(ore);
+        }
+        if slot.occupant == Occupant::Vault {
+            c.entity(id).insert(super::vault::VaultBody);
         }
         if let Some(span) = regrow {
             c.entity(id).insert(Grow {

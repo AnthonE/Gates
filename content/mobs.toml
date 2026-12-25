@@ -486,8 +486,8 @@ name = "Stray"
 # out in front of a landmark's unsealed vault door (`mob::stray_home_of`) and
 # roams the island from it, and whatever it hears it goes to see
 # (`brain::STRAY`): a hammer on a wall going up is the loudest thing most
-# bases make. It fights like the wolf it is drawn as (the client wears the
-# wolf's model), without a pack, a fear of fire or a bed.
+# bases make. It fights like the wolf it is drawn from (`render/stray.rs`),
+# without a pack, a fear of fire or a bed.
 #
 # Ours, every number, and proposed defaults. The fight is the wolf's row:
 # the Gate opens in the island's worst fel tier (`[[fel_tier]]` C), so it
@@ -521,10 +521,10 @@ respawn_seconds = 600
 per_km2 = 1.0
 habitat = { meadow = 1.0, forest = 1.0, highland = 1.0, desert = 1.0, fel = 1.0, snow = 1.0 }
 
-# The wolf's body, because it is the wolf's model (`render/mobs.rs`
-# WOLF_LEN_M / WOLF_H_M; `client/tests/mob_volume.rs` holds the pair).
+# The wolf's body a tenth taller, because it is the wolf's model stretched
+# (`render/stray.rs` SCALE; `client/tests/mob_volume.rs` holds the pair).
 body_r_cm = 60
-body_h_cm = 85
+body_h_cm = 94
 sight_deg = 200
 
 # Solitary, and no torch holds it off.
@@ -566,7 +566,7 @@ name = "Carrier"
 # one's load goes on the Gate's quota. None lives anywhere else: it is never
 # enrolled (`per_km2 = 0`), only stood up by its column. It never fights;
 # struck, it runs on down the road. Killed, its carcass is its load, for
-# whoever killed it. The client draws it with the stag's model.
+# whoever killed it. The client draws it as the stag under a pack.
 #
 # Ours, every number, and proposed defaults. Sturdier than a stag, so a
 # column takes a few people to stop.

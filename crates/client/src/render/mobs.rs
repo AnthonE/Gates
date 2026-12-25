@@ -589,7 +589,18 @@ pub fn stream(
         if rs.lit && !beasts.want_top {
             beasts.want_top = true;
         }
-        let tier_eff = super::beasts::tier_for(tier, rs.lit);
+        let stray = super::stray::is(slot);
+        beasts.want_plain_wolf |= stray;
+        let tier_eff = if stray {
+            super::stray::TIER
+        } else {
+            super::beasts::tier_for(tier, rs.lit)
+        };
+        let scale = if stray {
+            super::stray::SCALE
+        } else {
+            Vec3::ONE
+        };
         let fel = beasts.scene_for(slot, tier_eff);
         // Drawn in the rigid kit because its fel model had not loaded when it
         // came into view, or in a tier it no longer wears — the island
@@ -668,9 +679,12 @@ pub fn stream(
                             tier: tier_eff,
                         },
                         SceneRoot(scene),
-                        Transform::from_translation(pos).with_rotation(facing),
+                        Transform::from_translation(pos)
+                            .with_rotation(facing)
+                            .with_scale(scale),
                     ))
                     .id();
+                mark(&mut commands, entity, slot);
                 herd.live.insert(id, Live { entity, seen: gen });
             }
             None => {
@@ -684,7 +698,9 @@ pub fn stream(
                         Gait::new(slot),
                         Mesh3d(species.body.clone()),
                         MeshMaterial3d(species.material.clone()),
-                        Transform::from_translation(pos).with_rotation(facing),
+                        Transform::from_translation(pos)
+                            .with_rotation(facing)
+                            .with_scale(scale),
                     ))
                     // The legs: child transforms, NOT `WorldEntity` — the
                     // teardown marks roots only and a recursive despawn of
@@ -700,6 +716,7 @@ pub fn stream(
                         }
                     })
                     .id();
+                mark(&mut commands, entity, slot);
                 herd.live.insert(id, Live { entity, seen: gen });
             }
         }
@@ -714,6 +731,16 @@ pub fn stream(
         commands.entity(live.entity).despawn();
         false
     });
+}
+
+/// Say on the root what a stray or a carrier is, for the systems that dress
+/// it (`stray.rs`, `carrier.rs`).
+fn mark(commands: &mut Commands, entity: Entity, slot: usize) {
+    match mob::kind_of(slot) {
+        mob::MOB_STRAY => commands.entity(entity).insert(super::stray::Stray),
+        mob::MOB_CARRIER => commands.entity(entity).insert(super::carrier::Carrier),
+        _ => return,
+    };
 }
 
 /// One drawn animal, carrying its wire id — the roster slot inside it

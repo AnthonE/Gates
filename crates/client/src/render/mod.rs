@@ -61,6 +61,7 @@ pub mod binds;
 pub mod boot;
 pub mod boulders;
 pub mod capture;
+pub mod carrier;
 pub mod cliff_skin;
 pub mod cliffs;
 // The cloud deck's shadows on the land. Native only — the browser's ground
@@ -277,6 +278,7 @@ pub mod sky;
 pub mod stars;
 // What players built. Distinct from `props`, which is the world the seed
 // makes: this is the world other players made, and it arrives on the wire.
+pub mod stray;
 pub mod structures;
 pub mod terrain_mesh;
 pub mod terrain_seam;
@@ -314,6 +316,7 @@ pub fn set_stream_boost(n: usize) {
 // The in-world keys: what the crosshair is on, and what E/G/H do about it.
 pub mod anim;
 pub mod bow;
+pub mod vault;
 pub mod verbs;
 pub mod viewmodel;
 pub mod wounded;
@@ -1666,6 +1669,8 @@ impl Plugin for GatesRenderPlugin {
                 beasts::build,
                 beasts::bind.after(Stream),
                 beasts::drive.after(beasts::bind),
+                // A stray's black coat and pale eyes, a carrier's load.
+                (stray::darken, stray::face, carrier::load).after(beasts::bind),
                 // Emitted beside the fires, before the pool is drawn.
                 beasts::fel_fire
                     .after(beasts::bind)
@@ -1743,6 +1748,14 @@ impl Plugin for GatesRenderPlugin {
         .add_systems(
             PostUpdate,
             bow::draw_arm
+                .after(bevy::app::AnimationSystems)
+                .before(bevy::transform::TransformSystems::Propagate)
+                .run_if(world_running),
+        )
+        // A stray's cocked head, in the same window: it goes on over the clip.
+        .add_systems(
+            PostUpdate,
+            stray::cock
                 .after(bevy::app::AnimationSystems)
                 .before(bevy::transform::TransformSystems::Propagate)
                 .run_if(world_running),
@@ -2081,6 +2094,8 @@ impl Plugin for GatesRenderPlugin {
                         (keepers::spawn, keepers::act.after(feed::drain)).chain(),
                         ziggurat::dress,
                         (ziggurat::doors, lab::doors),
+                        // The sealed vaults' steel, shut until the Gate opens.
+                        (vault::fit, vault::swing, vault::forget_emptied),
                         // The works' terminals (`ARC.md` F1): stood up as
                         // their rows arrive, lit by their state.
                         (works::spawn, works::light, works::animate).chain(),
