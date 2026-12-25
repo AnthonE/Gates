@@ -111,6 +111,9 @@ pub fn spawn(
             .copied()
             .filter(|p| p.door as usize == d + 1)
             .collect();
+        if let Some(at) = super::lab::LeafAt::new(1 << d, &leaf, &tf) {
+            commands.spawn((ChildOf(root), at));
+        }
         for (surface, mesh) in kit_meshes(&leaf) {
             commands.spawn((
                 ChildOf(root),

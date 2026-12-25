@@ -12,6 +12,8 @@ use super::depot::{self, Surface, SURFACES};
 use super::landmarks;
 use super::town::kit_meshes;
 use super::{WorldEntity, WorldId};
+use crate::sound::mixer::Request;
+use crate::sound::Cue;
 
 #[derive(Component)]
 pub struct LabVisual;
@@ -20,6 +22,28 @@ pub struct LabVisual;
 /// open.
 #[derive(Component)]
 pub struct LabDoor(u32);
+
+/// Where a card door's leaf stands, the ziggurat's and the labs', for the
+/// sound of it moving ([`heard`]).
+#[derive(Component)]
+pub struct LeafAt {
+    bit: u32,
+    at: Vec3,
+    open: bool,
+}
+
+impl LeafAt {
+    /// The leaf `parts` are, in the frame `tf`.
+    pub fn new(bit: u32, parts: &[KitPart], tf: &Transform) -> Option<Self> {
+        let b = parts.first()?.b;
+        let mid = |i: usize| (b[i] + b[i + 3]) * 0.5;
+        Some(Self {
+            bit,
+            at: tf.transform_point(Vec3::new(mid(0), mid(1), mid(2))),
+            open: false,
+        })
+    }
+}
 
 /// One of a lab's lamps.
 #[derive(Component)]
@@ -98,6 +122,9 @@ pub fn spawn(
             (lab::LAB_DOOR, lab::LAB_DOOR_BIT),
             (lab::SEAL_DOOR, lab::seal_bit(k)),
         ] {
+            if let Some(leaf) = LeafAt::new(bit, &parts(door), &tf) {
+                commands.spawn((ChildOf(root), leaf));
+            }
             for (surface, mesh) in kit_meshes(&parts(door)) {
                 commands.spawn((
                     ChildOf(root),
@@ -140,6 +167,28 @@ pub fn doors(net: NonSend<super::Net>, mut q: Query<(&LabDoor, &mut Visibility)>
         };
         if *vis != want {
             *vis = want;
+        }
+    }
+}
+
+/// A leaf that opens or shuts is heard at its doorway, once however many
+/// meshes draw it.
+pub fn heard(
+    net: NonSend<super::Net>,
+    mut leaves: Query<&mut LeafAt>,
+    mut sound: ResMut<super::audio::Sound>,
+) {
+    let mask = net.session.core.card_doors;
+    for mut leaf in leaves.iter_mut() {
+        let open = mask & leaf.bit != 0;
+        if leaf.open != open {
+            leaf.open = open;
+            let cue = if open {
+                Cue::DoorMetalOpen
+            } else {
+                Cue::DoorMetalClose
+            };
+            sound.play(Request::at(cue, leaf.at.to_array()));
         }
     }
 }
