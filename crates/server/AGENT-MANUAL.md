@@ -116,7 +116,7 @@ the rest of the line, so it comes last.
 | flag | default | what |
 |---|---|---|
 | `--skill novice\|average\|good\|pro` | good | how fast and steady its aim turns and settles |
-| `--temperament passive\|defensive\|opportunist\|kos` | opportunist, or its character's | when it starts a fight; it always answers one |
+| `--temperament passive\|defensive\|opportunist\|kos` | opportunist, or its character's | when it starts a fight; it always answers one. None but `kos` starts on a newcomer: nothing worn, nothing in hand worse than the bat everybody wakes with, and no blow struck at it, its team or its base in the last three minutes |
 | `--tactics ga1:…\|off` | the bred default | the bred brain for wolf fights (`examples/zoo.rs --agent`); against people the hand-written rule decides |
 
 **Fleets, villages and shifts**
@@ -501,7 +501,7 @@ offered, and a reply naming anything else is refused.
 | `gather_wood`, `gather_stone`, `gather_ore`, `forage`, `gather_hemp` | find a visible node of the kind (32 m, a 90° cone, line of sight), approach, work it with the best belt tool until it falls. A resource seen in the last minute is walked back to. Fails on no tool, nothing found in 20 s, three stalled approaches, or a full pack |
 | `craft:<item>` | the recipe by the output's name (no station, blueprint known), then the tool onto the belt |
 | `eat`, `drink`, `heal`, `cook`, `warm` | food is learned from the sim's verdicts, as a player learns by pressing eat. Drink uses water-giving food first, then the sea (salt costs health; it stops at 20%). `warm` sits by a fire (lighting one) until warm and mended to 80% |
-| `fight`, `hunt`, `defend`, `raid` | the nearest player (backing off when losing), an animal, home when it is struck, the weakest base worth it |
+| `fight`, `hunt`, `defend`, `raid` | the nearest player (backing off when losing; a newcomer only with nobody else to take), an animal, home when it is struck, the weakest base worth it |
 | `build`, `bag`, `go_home`, `stash`, `loot`, `recover`, `recycle`, `research` | the base and its boxes, a sleeping bag, barrels and crates, the death backpack, salvage for junk, a blueprint at THE GATE's table |
 | `join_team`, `invite`, `follow`, `meet` | teams as in Rust (below); `meet` walks to THE GATE to wait for its friend |
 | `deliver`, `supply_wood`, `supply_stone`, `supply_ore`, `supply_hemp` | into the team's base: a supply run gathers for 3 minutes, then delivers |

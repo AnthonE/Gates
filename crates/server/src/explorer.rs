@@ -4107,7 +4107,15 @@ impl Survivor {
             }
             if let Some(mate) = track.filter(|t| t.visible && t.active() && !t.wounded) {
                 let mut struck: Option<u32> = None;
+                let mut by: Option<u32> = None;
+                let safe = sim_core::town::safe(&core.haven().town, mate.pos[0], mate.pos[2]);
                 for t in self.tracks.recent(tick, recall).filter(|t| t.visible) {
+                    if t.bare
+                        && !safe
+                        && combat::struck_at(t, &self.book, mate.pos, mate.crouched, tick)
+                    {
+                        by = Some(t.id);
+                    }
                     let d = (t.pos[0] - mate.pos[0]).hypot(t.pos[2] - mate.pos[2]);
                     let at = match t.species {
                         Species::Pig => None,
@@ -4119,6 +4127,9 @@ impl Survivor {
                             })),
                     };
                     struck = struck.max(at);
+                }
+                if let Some(id) = by {
+                    self.tracks.grudge(id, tick);
                 }
                 if let Some(at) = struck {
                     self.mark_hurt(m.id, at);
@@ -4908,10 +4919,12 @@ impl Survivor {
     }
 
     /// The nearest body in sight of the kind a fight or hunt goal names,
-    /// and where it stands.
+    /// and where it stands. A fight takes a bare player
+    /// ([`Combat::spares`]) only with nobody else to take: the mind chose
+    /// to fight, not whom.
     fn quarry(&self, body: &EntityState, hunt: bool, tick: u32) -> Option<(u32, [f32; 3])> {
         let (bx, bz) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
-        let mut nearest: Option<(f32, u32, [f32; 3])> = None;
+        let mut nearest: Option<((bool, f32), u32, [f32; 3])> = None;
         for t in self.tracks.seen() {
             if !t.visible
                 || !t.active()
@@ -4921,8 +4934,9 @@ impl Survivor {
                 continue;
             }
             let d = (t.pos[0] - bx).hypot(t.pos[2] - bz);
-            if nearest.is_none_or(|n| d < n.0) {
-                nearest = Some((d, t.id, t.pos));
+            let by = (self.combat.spares(t), d);
+            if nearest.is_none_or(|n| by < n.0) {
+                nearest = Some((by, t.id, t.pos));
             }
         }
         nearest.map(|(_, id, pos)| (id, pos))
@@ -5455,6 +5469,21 @@ impl Survivor {
             .is_some_and(|[hx, hz]| (x - hx).hypot(z - hz) <= supply::HOME_M)
     }
 
+    /// A piece of home at `at` was struck: whoever is at work on it is no
+    /// newcomer, whatever they wear ([`Tracks::grudge`]).
+    fn grudge_raiders(&mut self, at: [f32; 2], tick: u32) {
+        let mut raiders = [0u32; tracks::GRUDGE_ROWS];
+        for (out, t) in raiders
+            .iter_mut()
+            .zip(self.tracks.seen().filter(|t| combat::breaks(t, at, tick)))
+        {
+            *out = t.id;
+        }
+        for id in raiders {
+            self.tracks.grudge(id, tick);
+        }
+    }
+
     /// It has no base of its own and knows the team's: it lives there.
     fn shared_home(&self) -> bool {
         !self.builder.survey().hearth && self.shared.anchor().is_some()
@@ -5524,7 +5553,9 @@ impl Survivor {
     }
 
     /// The nearest stranger in sight within the team's base or near it is
-    /// fought; true when there was one.
+    /// fought; true when there was one. A bare one ([`Combat::spares`]) is
+    /// one only fresh from a swing at the base itself: called home by its
+    /// blows, that is who struck them.
     fn guard_shared(&mut self, core: &ClientCore, home: [f32; 2], tick: u32) -> bool {
         let mut stranger: Option<(f32, u32)> = None;
         for t in self.tracks.seen() {
@@ -5538,6 +5569,14 @@ impl Survivor {
                 continue;
             }
             let d = (t.pos[0] - home[0]).hypot(t.pos[2] - home[1]);
+            let raider = d <= supply::HOME_M
+                && [t.last_swing, t.last_shot]
+                    .into_iter()
+                    .flatten()
+                    .any(|at| tick.wrapping_sub(at) < combat::ALARM_TICKS);
+            if self.combat.spares(t) && !raider {
+                continue;
+            }
             if d <= supply::HOME_M + GUARD_M && stranger.is_none_or(|s| d < s.0) {
                 stranger = Some((d, t.id));
             }
@@ -8164,6 +8203,7 @@ impl Survivor {
                 bearing: b,
                 wounded: t.wounded || (t.dealt > 0 && t.dealt * 2 >= hp),
                 aiming_at_me: t.aiming_at_me,
+                newcomer: t.bare,
             };
             if let Some(i) = threats.iter().position(|(m, _)| d < *m) {
                 threats.copy_within(i..SUMMARY_THREATS - 1, i + 1);
@@ -8233,9 +8273,12 @@ impl Survivor {
                     .flatten()
                     .any(|when| tick.wrapping_sub(when) < recall);
                 let d = (t.pos[0] - at[0]).hypot(t.pos[2] - at[1]);
+                // A newcomer at the trees beside them is not one going for
+                // them; a blow at a teammate is held against them below.
                 if t.species != Species::Pig
                     && t.visible
                     && fought
+                    && !self.combat.spares(t)
                     && d <= GUARD_M
                     && guard.is_none_or(|g| d < g.0)
                 {
@@ -8917,6 +8960,12 @@ impl Survivor {
             // The alarm: the reflex turns to find who struck it.
             self.combat.on_hurt(tick, away);
             self.last_hurt = Some((tick, away));
+            if let Some(own) = self.tracks.own() {
+                let toward = away.wrapping_add(1 << 15);
+                if let Some(id) = combat::striker(&self.tracks, &self.book, own.pos, toward, tick) {
+                    self.tracks.grudge(id, tick);
+                }
+            }
             self.recovery = None;
             if let Some(target) = self.target.take() {
                 self.skipped = Some(target.key());
@@ -9087,10 +9136,13 @@ impl Survivor {
         // latches the piece at its whole hp, so hp short of it is a blow.
         if flags & APPLIED_STRUCT_HIT != 0 && applied2 & APPLIED2_OWN_STRUCT_HIT == 0 {
             let (cx, cz, level, loc, left, max) = core.struct_hit;
+            let (x, z) = sim_core::build::anchor(cx, cz, loc);
             if left != max && self.builder.owns(cx, cz, level, loc) {
                 self.home.on_struck(tick);
-            } else if left != max && self.near_shared(sim_core::build::anchor(cx, cz, loc)) {
+                self.grudge_raiders([x, z], tick);
+            } else if left != max && self.near_shared((x, z)) {
                 self.home_alarm = Some(tick);
+                self.grudge_raiders([x, z], tick);
             }
         }
         while let Some(r) = core.pop_removed() {
@@ -9099,6 +9151,10 @@ impl Survivor {
                 && core.piece_defs.pieces[usize::from(r.row)].material == MAT_TWIG;
             if !twig && self.builder.owns(r.cx, r.cz, r.level, r.loc) {
                 self.home.on_removed(tick, self.builder.charged());
+            }
+            let (x, z) = sim_core::build::anchor(r.cx, r.cz, r.loc);
+            if self.builder.owns(r.cx, r.cz, r.level, r.loc) || self.near_shared((x, z)) {
+                self.grudge_raiders([x, z], tick);
             }
             if r.deploy
                 && self

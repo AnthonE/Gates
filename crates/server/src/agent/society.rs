@@ -553,9 +553,11 @@ pub fn nearest_post(centre: [f32; 2], at: [f32; 2]) -> usize {
 
 /// Is this body an intruder at the home whose middle is `centre`: a player
 /// up and in sight, inside the ward, and either holding a weapon or fresh
-/// from a swing or a shot. `armed` says whether what it holds is one.
+/// from a swing or a shot. `armed` says whether what it holds is one. A
+/// bare one who has struck nothing of ours is a visitor, whatever they swing
+/// at the trees.
 pub fn intruder(t: &Track, centre: [f32; 2], armed: bool, tick: u32) -> bool {
-    if t.species != Species::Player || !t.visible || !t.active() {
+    if t.species != Species::Player || !t.visible || !t.active() || t.bare {
         return false;
     }
     if (t.pos[0] - centre[0]).hypot(t.pos[2] - centre[1]) > WARD_M {
@@ -651,6 +653,7 @@ mod tests {
             wounded: false,
             dead: false,
             sleeping: false,
+            bare: false,
             crouched: false,
             dealt: 0,
             last_swing: None,
@@ -666,6 +669,12 @@ mod tests {
         assert!(intruder(&t, home, true, 100), "a spear in hand");
         t.last_swing = Some(90);
         assert!(intruder(&t, home, false, 100), "a swing just now");
+        t.bare = true;
+        assert!(
+            !intruder(&t, home, true, 100),
+            "a newcomer with a torch, chopping by the wall"
+        );
+        t.bare = false;
         assert!(
             !intruder(&t, home, false, 90 + WARD_FOUGHT_TICKS),
             "a swing long ago"

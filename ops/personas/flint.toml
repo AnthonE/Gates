@@ -12,7 +12,7 @@ quirks = [
 
 [traits]
 ambition = 40
-risk = 45
+risk = 35
 greed = 30
 sociability = 75
 honesty = 85

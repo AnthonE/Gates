@@ -134,13 +134,14 @@
     },
     "threat": {
       "type": "object", "additionalProperties": false,
-      "required": ["arms", "range", "bearing", "wounded", "aiming_at_me"],
+      "required": ["arms", "range", "bearing", "wounded", "aiming_at_me", "newcomer"],
       "properties": {
         "arms": {"type": "string"},
         "range": {"type": "string"},
         "bearing": {"$ref": "#/$defs/bearing"},
         "wounded": {"type": "boolean"},
-        "aiming_at_me": {"type": "boolean"}
+        "aiming_at_me": {"type": "boolean"},
+        "newcomer": {"type": "boolean", "description": "a player with nothing worn, nothing dangerous in hand and no blow struck at me, my team or my base"}
       }
     },
     "home": {

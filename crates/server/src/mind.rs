@@ -1831,6 +1831,9 @@ pub struct Threat {
     pub bearing: u8,
     pub wounded: bool,
     pub aiming_at_me: bool,
+    /// Nothing worn, nothing dangerous in hand, and they have struck nothing
+    /// of mine (`agent::tracks::Track::bare`).
+    pub newcomer: bool,
 }
 
 impl Threat {
@@ -1841,6 +1844,7 @@ impl Threat {
             "bearing": BEARINGS[self.bearing as usize % 8],
             "wounded": self.wounded,
             "aiming_at_me": self.aiming_at_me,
+            "newcomer": self.newcomer,
         })
     }
 }
@@ -2323,6 +2327,7 @@ impl Summary {
             bearing: 0,
             wounded: false,
             aiming_at_me: false,
+            newcomer: false,
         }; SUMMARY_THREATS],
         threats_len: 0,
         last_fight: None,
