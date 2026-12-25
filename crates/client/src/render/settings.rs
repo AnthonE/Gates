@@ -2216,26 +2216,6 @@ mod tests {
     /// game with it on: then it is on, says so, holds against a click, and
     /// is never written to the file as if the player had chosen it.
     #[test]
-    fn the_guide_hides_comes_back_and_restarts_once_finished() {
-        use crate::ui::guide::{ALL, ASKED};
-        let mut s = Settings::default();
-        assert!(s.guide_showing());
-        s.guide_done = 0b101;
-        s.adjust(Knob::Guide, 1);
-        assert!(!s.guide_showing(), "hidden for good");
-        let mut s = Settings::from_persisted(s.persisted());
-        assert!(!s.guide_showing(), "and still hidden next launch");
-        s.toggle_guide();
-        assert!(s.guide_showing());
-        assert_eq!(s.guide_done & ALL, 0b101, "picked up where it was");
-        s.guide_done |= ALL;
-        assert_eq!(s.value(Knob::Guide), "OFF", "nothing left to show");
-        s.toggle_guide();
-        assert!(s.guide_showing());
-        assert_eq!(s.guide_done, ASKED, "from the top, and asked for");
-    }
-
-    #[test]
     fn streamer_mode_is_the_players_unless_the_launcher_holds_it() {
         let mut s = Settings::default();
         assert!(!s.streamer());
@@ -2259,6 +2239,26 @@ mod tests {
             crate::config::parse("streamer_mode = true\n", Settings::default().persisted()).values,
         );
         assert!(back.streamer_mode && !back.streamer_forced);
+    }
+
+    #[test]
+    fn the_guide_hides_comes_back_and_restarts_once_finished() {
+        use crate::ui::guide::{ALL, ASKED};
+        let mut s = Settings::default();
+        assert!(s.guide_showing());
+        s.guide_done = 0b101;
+        s.adjust(Knob::Guide, 1);
+        assert!(!s.guide_showing(), "hidden for good");
+        let mut s = Settings::from_persisted(s.persisted());
+        assert!(!s.guide_showing(), "and still hidden next launch");
+        s.toggle_guide();
+        assert!(s.guide_showing());
+        assert_eq!(s.guide_done & ALL, 0b101, "picked up where it was");
+        s.guide_done |= ALL;
+        assert_eq!(s.value(Knob::Guide), "OFF", "nothing left to show");
+        s.toggle_guide();
+        assert!(s.guide_showing());
+        assert_eq!(s.guide_done, ASKED, "from the top, and asked for");
     }
 
     #[test]

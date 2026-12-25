@@ -127,6 +127,7 @@ pub struct Base {
     pub graded: u32,
     pub doors: u32,
     pub locked: u32,
+    pub hearths: u32,
 }
 
 impl Base {
@@ -200,7 +201,9 @@ pub struct Seen {
     /// Sleeping bags standing.
     pub bags: usize,
     pub base: Base,
-    pub own_hearth: bool,
+    /// The shard names this player on a hearth's crew. It says so only every
+    /// ten seconds, and not at all from outside the claim.
+    pub crewed: bool,
     /// Metres and compass point to THE GATE; `None` on an island without it.
     pub gate: Option<(f32, &'static str)>,
     pub gate_known: bool,
@@ -381,7 +384,7 @@ pub fn advance(done: u32, seen: &Seen, book: &Book) -> u32 {
         Step::Door => b.doors > 0,
         Step::Lock => b.locked > 0,
         Step::Upgrade => b.graded >= GRADED,
-        Step::Hearth => seen.own_hearth,
+        Step::Hearth => b.hearths > 0 || seen.crewed,
         Step::Gate => seen.gate_known,
         Step::Works => seen.island_opened || seen.given,
         Step::Give => seen.given,
@@ -475,7 +478,8 @@ fn aside(seen: &Seen) -> Option<Line> {
     if seen.hungry {
         return Some(Line::aside(
             "EAT",
-            "Hold food and left click. [E] picks berries and mushrooms.",
+            "Drag food onto your belt in [TAB], then press that slot's number to eat it. \
+             [E] picks berries and mushrooms.",
         ));
     }
     if let Some((m, point)) = seen.dropped {
@@ -885,7 +889,7 @@ mod tests {
             (Step::Door, |s| s.base.doors = 1),
             (Step::Lock, |s| s.base.locked = 1),
             (Step::Upgrade, |s| s.base.graded = 4),
-            (Step::Hearth, |s| s.own_hearth = true),
+            (Step::Hearth, |s| s.base.hearths = 1),
             (Step::Gate, |s| s.gate_known = true),
             (Step::Works, |s| s.island_opened = true),
             (Step::Give, |s| s.given = true),
@@ -987,6 +991,42 @@ mod tests {
         assert_eq!(advance(0, &s, &b), 0);
         assert_eq!(line(ALL, &s, &b), None, "a finished guide stays quiet");
         assert!(low(24, 250) && !low(25, 250) && !low(0, 0));
+    }
+
+    /// A belt key eats food and never holds it (`hold::eats_on_key`), so a
+    /// click would swing whatever is in the hand.
+    #[test]
+    fn a_hungry_player_is_told_the_key_that_eats() {
+        let s = Seen {
+            hungry: true,
+            ..ready()
+        };
+        let how = line(0, &s, &book()).unwrap().how;
+        assert!(how.contains("number to eat") && !how.contains("click"));
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
+        let content = content::Content::load_dir(&dir).unwrap();
+        let bites = content.bake_survival().unwrap();
+        let mut cat = ItemCatalog::EMPTY;
+        let mut foods = 0;
+        for (i, bite) in bites.consumable[..content.items.len()].iter().enumerate() {
+            if bite.food == 0 {
+                continue;
+            }
+            let row = protocol::ItemRow {
+                food: bite.food,
+                use_ticks: bite.use_ticks,
+                ..protocol::ItemRow::default()
+            };
+            cat.set(i, content.items[i].name.as_bytes(), row).unwrap();
+            let one = ItemStack {
+                item: i as u16,
+                count: 1,
+                ..ItemStack::EMPTY
+            };
+            assert!(crate::ui::hold::eats_on_key(&cat, one), "item {i}");
+            foods += 1;
+        }
+        assert!(foods > 0);
     }
 
     #[test]

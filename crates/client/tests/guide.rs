@@ -16,16 +16,18 @@ use client::film::{Recording, Replay};
 use client::render::binds::Binds;
 use client::render::feed::{self, Feed};
 use client::render::guide::{self, Guide, GuideCard, Row};
+use client::render::hud::Toast;
 use client::render::input::Look;
 use client::render::panels::{Panel, Ui};
 use client::render::rig::DayPin;
 use client::render::settings::Settings;
 use client::render::{Eye, Net, Screen};
-use client::ui::guide::Step;
+use client::ui::guide::{Step, ALL};
 use client::Session;
 use client_core::core::ClientCore;
 use protocol::MAX_EVENT_MSG_BYTES;
-use sim_core::build::{PieceRec, LOC_NONE, LOC_PLANE, MAT_TWIG, SHAPE_FOUNDATION};
+use sim_core::build::{PieceRec, BUILD_CELL_M, LOC_NONE, LOC_PLANE, MAT_TWIG, SHAPE_FOUNDATION};
+use sim_core::deploy::{DeployRec, ARCH_HEARTH};
 use sim_core::gather::ItemStack;
 
 const SEED: u64 = 7;
@@ -70,6 +72,7 @@ fn boot() -> (App, Replay) {
         .init_resource::<Settings>()
         .init_resource::<Ui>()
         .init_resource::<Guide>()
+        .init_resource::<Toast>()
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<ButtonInput<MouseButton>>();
     let (session, replay) = Session::replay(Recording {
@@ -97,6 +100,8 @@ fn boot() -> (App, Replay) {
         core.recipes_have = core.recipes.recipe_count;
         core.piece_defs = content.bake_building().unwrap();
         core.piece_defs_have = core.piece_defs.piece_count;
+        core.deploy_defs = content.bake_deployables().unwrap();
+        core.deploy_defs_have = core.deploy_defs.def_count;
         for it in &content.items {
             core.catalog
                 .set(
@@ -128,7 +133,14 @@ fn boot() -> (App, Replay) {
     app.add_systems(Startup, (guide::forget, guide::setup));
     app.add_systems(
         Update,
-        (feed::drain, guide::watch, guide::think, guide::draw).chain(),
+        (
+            feed::drain,
+            guide::key,
+            guide::watch,
+            guide::think,
+            guide::draw,
+        )
+            .chain(),
     );
     (app, replay)
 }
@@ -258,4 +270,82 @@ fn only_a_piece_that_answers_a_click_is_yours() {
     );
     let done = app.world().resource::<Settings>().guide_done;
     assert!(done & Step::Foundation.bit() != 0, "and it is remembered");
+}
+
+/// Placing a hearth sends no stock, so the step goes by the placement: the
+/// card must not ask for another one until the shard next speaks of it.
+#[test]
+fn a_hearth_is_done_the_moment_it_stands() {
+    let (mut app, _replay) = boot();
+    app.world_mut().resource_mut::<Settings>().guide_done = Step::Hearth.bit() - 1;
+    let content = content::Content::load_dir(std::path::Path::new("../../content")).unwrap();
+    core(&mut app).inv[3] = ItemStack {
+        item: content.item_index("item.hearth").unwrap(),
+        count: 1,
+        ..ItemStack::EMPTY
+    };
+    app.world_mut().non_send_resource_mut::<Net>().sel = 3;
+    run(&mut app, 3.0);
+    assert_eq!(card(&mut app).unwrap().0, "PUT THE HEARTH INSIDE");
+
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Left);
+    run(&mut app, 0.1);
+    let core = core(&mut app);
+    core.inv[3] = ItemStack::EMPTY;
+    let row = core.deploy_defs.defs[..core.deploy_defs.def_count as usize]
+        .iter()
+        .position(|d| d.arch == ARCH_HEARTH)
+        .unwrap();
+    let rec = DeployRec {
+        cx: (AT[0] / BUILD_CELL_M) as u16,
+        cz: (AT[1] / BUILD_CELL_M) as u16,
+        loc: LOC_PLANE,
+        row: row as u8,
+        hp: 10,
+        ..DeployRec::default()
+    };
+    let mut buf = [0u8; MAX_EVENT_MSG_BYTES];
+    let len = protocol::encode_event_deploy_placed(&rec, &mut buf).unwrap();
+    core.on_stream(&buf[..len]).unwrap();
+    assert_eq!(core.stock_count, 0);
+    for _ in 0..30 {
+        run(&mut app, 0.1);
+        let title = card(&mut app).map(|c| c.0);
+        assert_ne!(title.as_deref(), Some("MAKE A HEARTH"));
+    }
+    let done = app.world().resource::<Settings>().guide_done;
+    assert!(done & Step::Hearth.bit() != 0);
+}
+
+/// [F1] on the last word takes it away and leaves the guide finished.
+#[test]
+fn the_key_dismisses_the_last_word() {
+    let (mut app, _replay) = boot();
+    app.world_mut().resource_mut::<Settings>().guide_done = ALL & !Step::Walk.bit();
+    run(&mut app, 3.0);
+    for i in 0..30 {
+        feet(&mut app, AT[0] - 30.0 + i as f32, AT[1]);
+        run(&mut app, 0.1);
+    }
+    run(&mut app, 2.0);
+    assert_eq!(card(&mut app).unwrap().0, "THAT IS THE START");
+    let press = |app: &mut App| {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::F1);
+        run(app, 0.1);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+    };
+    press(&mut app);
+    assert_eq!(card(&mut app), None);
+    run(&mut app, 1.0);
+    assert_eq!(card(&mut app), None);
+    let s = app.world().resource::<Settings>();
+    assert_eq!(s.guide_done & ALL, ALL, "still finished");
+    // The next one is somebody asking for it again.
+    press(&mut app);
+    assert!(app.world().resource::<Settings>().guide_showing());
 }

@@ -99,15 +99,23 @@ pub fn forget(mut guide: ResMut<Guide>, settings: Res<Settings>) {
     };
 }
 
-/// The key hides the card, or brings it back.
+/// The key hides the card, or brings it back. On the last word it only takes
+/// that away: the guide is over, and starting it again is a second press.
 pub fn key(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     binds: Res<Binds>,
     mut settings: ResMut<Settings>,
+    mut guide: ResMut<Guide>,
     mut toast: ResMut<super::hud::Toast>,
 ) {
     if !binds.just_pressed(Action::Guide, &keys, &mouse) {
+        return;
+    }
+    if guide.ending > 0.0 && !settings.guide_showing() {
+        guide.ending = 0.0;
+        guide.lit = 0.0;
+        guide.card = None;
         return;
     }
     settings.toggle_guide();
@@ -222,10 +230,13 @@ fn base(core: &client_core::core::ClientCore, guide: &Guide) -> Base {
     };
     let deploy = |out: &mut Base, rec: &sim_core::deploy::DeployRec| {
         let known = core.deploy_defs_have.min(core.deploy_defs.def_count);
-        if (rec.row as u16) < known
-            && core.deploy_defs.defs[rec.row as usize].arch == sim_core::deploy::ARCH_DOOR
-        {
-            out.door(rec.has_lock);
+        if (rec.row as u16) >= known {
+            return;
+        }
+        match core.deploy_defs.defs[rec.row as usize].arch {
+            sim_core::deploy::ARCH_DOOR => out.door(rec.has_lock),
+            sim_core::deploy::ARCH_HEARTH => out.hearths += 1,
+            _ => {}
         }
     };
     for &at in &guide.mine {
@@ -346,9 +357,8 @@ fn see(net: &Net, book: &Book, guide: &Guide, night: bool) -> Seen {
         hearth: find(&[book.hearth.output], book.hearth.recipe),
         bags: core.own_bags().len(),
         base: base(core, guide),
-        // The shard says a hearth's stock only to its own crew, and again
-        // every ten seconds they stand in its claim.
-        own_hearth: core.stock_count > 0 && core.stock_age() < 20 * TICK_HZ,
+        // The shard says a hearth's stock only to its own crew.
+        crewed: core.stock_count > 0 && core.stock_age() < 20 * TICK_HZ,
         gate: town.live.then(|| way(town.x, town.z)),
         gate_known: core.gate_spawn_left().is_some(),
         has_works: core.arc.known().next().is_some(),
