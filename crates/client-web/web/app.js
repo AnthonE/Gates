@@ -1419,12 +1419,48 @@ async function boot() {
       glue = await load(gfx, builtModules && builtModules[gfx]);
     }
     dl.done = true;
+    warm();
   } catch (err) {
     dl.failed = (err && err.message) || String(err);
     say(`The game did not download (${dl.failed}). Reload to try again.`, "bad");
   }
   paintDownload();
   return glue;
+}
+
+/* ── warm while they read the menu ─────────────────────────────────────────
+   The models a new body sees first, in the order they matter, fetched into
+   the browser's cache while the menu is up; the game's own request for one is
+   then a revalidation. One at a time and at low priority, and none once PLAY
+   is pressed: from there the game asks for everything itself. Not for a
+   touch-only visitor or one saving data. `ci/build_web.sh` fails if a file
+   here is not in the page it stages. */
+const WARM = [
+  "models/site/town.glb",
+  "models/site/ziggurat.glb",
+  "models/site/mark_mast.glb",
+  "models/site/mark_quarry.glb",
+  "models/site/mark_relay.glb",
+  "models/site/mark_ruin.glb",
+  "models/site/mark_stones.glb",
+  "models/site/mark_tower.glb",
+  "models/site/mark_yard.glb",
+  "models/stumpy.glb",
+  "models/held/bat.glb",
+  "models/held/torch.glb",
+  "models/mob/fel/pig_a.glb",
+  "models/mob/fel/wolf_a.glb",
+  "models/mob/fel/stag_a.glb",
+];
+async function warm() {
+  if (touchOnly || (navigator.connection && navigator.connection.saveData)) return;
+  for (const file of WARM) {
+    if (busy || document.body.classList.contains("playing")) return;
+    try {
+      /* The body read to its end: a response dropped early is not kept. */
+      await (await fetch("assets/" + file, { priority: "low" })).arrayBuffer();
+    } catch (err) { return; /* the game's own reader retries */ }
+  }
 }
 
 /* ── the audio thread, opened inside the gesture ────────────────────────────

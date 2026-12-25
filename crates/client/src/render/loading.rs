@@ -4,11 +4,12 @@
 //! **It is a state, not a splash, and the progress is real.** Nothing here
 //! counts frames or interpolates a bar toward 100% — the three ring builders
 //! each report how many of their cells are resident (`Ring`, `PropRing`,
-//! `ClutterRing`), the bar is their mean, and the screen ends the instant all
-//! three say full. That is the same observable-state settle the capture
-//! harness uses and for the same reason: a bar driven by a clock is a bar that
-//! lies on a slow box, and this repo's rule is that a gate — or a player —
-//! waits on state, never on milliseconds.
+//! `ClutterRing`), THE GATE's model is the one download it waits for, the bar
+//! is the mean of the four, and the screen ends the instant all say full.
+//! That is the same observable-state settle the capture harness uses and for
+//! the same reason: a bar driven by a clock is a bar that lies on a slow box,
+//! and this repo's rule is that a gate — or a player — waits on state, never
+//! on milliseconds.
 //!
 //! **Where it sits in the flow.** `Connecting` ends the moment the welcome
 //! lands, which is when the seed exists and therefore when `WorldId` can be
@@ -53,8 +54,8 @@ use super::pipelines::PipelineBacklog;
 use super::props::PropRing;
 use super::screen::{Connecting, Direct, Menu, Screen};
 use super::terrain_mesh::{Ring, RING_CHUNKS};
-use super::{ui, Eye, WorldId};
-use crate::ui::load::Progress;
+use super::{asset_fetch, ui, Eye};
+use crate::ui::load::{tip, Progress};
 
 /// Everything this screen owns, so leaving despawns exactly it.
 #[derive(Component)]
@@ -82,6 +83,14 @@ pub struct Stage;
 #[derive(Component)]
 pub struct Counts;
 
+/// The line under the counters: which visit this is, and how long it has
+/// been up (`crate::ui::load::tip`).
+#[derive(Component)]
+pub struct Tip {
+    visit: u64,
+    shown_s: f32,
+}
+
 /// Read this frame's [`Progress`] off the rings.
 ///
 /// The arithmetic on it is [`crate::ui::load`]'s — pure, and gated in the
@@ -96,6 +105,7 @@ pub fn read(
     ring: &Ring,
     props: &PropRing,
     clutter: &ClutterRing,
+    town: bool,
     pipelines: u32,
 ) -> Progress {
     Progress {
@@ -104,6 +114,7 @@ pub fn read(
         scatter: (props.len(), RING_CHUNKS),
         clutter: (clutter.len(), RING_TILES),
         far: ring.far_ready(),
+        town,
         pipelines,
     }
 }
@@ -130,24 +141,12 @@ const DONE_FRAMES: u32 = 3;
 /// not keep a player on this screen.
 const PIPELINE_STALL_FRAMES: u32 = 300;
 
-/// Short lines under the bar. One is picked by the seed, so a player sees a
-/// different one on a different island. Bracketed keys are rewritten if the
-/// player rebound them (`binds::Binds::relabel`).
-const TIPS: [&str; 6] = [
-    "Hold [G] to open the island map. Right click marks a spot.",
-    "[TAB] opens your inventory, [Q] opens crafting.",
-    "Crouch ([CTRL]) to move quietly. Animals listen for footsteps.",
-    "[O] shows the works the whole server is switching back on.",
-    "Press [T] to chat. [N] invites the player you are looking at to a team.",
-    "A hearth claims the ground around it. Keep it fed.",
-];
-
 pub fn setup(
     mut commands: Commands,
     connecting: NonSend<Connecting>,
     menu: Res<Menu>,
     direct: Option<Res<Direct>>,
-    world: Option<Res<WorldId>>,
+    film: Option<Res<super::film::Film>>,
     binds: Res<super::binds::Binds>,
 ) {
     // The server's listed name when the menu has one for this address, else
@@ -169,7 +168,12 @@ pub fn setup(
     } else {
         format!("ENTERING {}", name.to_uppercase())
     };
-    let tip = TIPS[world.map(|w| w.seed as usize % TIPS.len()).unwrap_or(0)];
+    let visit = crate::ui::locker::unix_now();
+    // A film draws its first shot as soon as the rings fill, and a tool that
+    // had not landed yet would be missing from it.
+    if film.is_none() {
+        asset_fetch::hold();
+    }
 
     let cam = commands
         .spawn((
@@ -250,7 +254,11 @@ pub fn setup(
             ),
             (Counts, ui::label("", 12.0, ui::FAINT)),
             (
-                ui::label(binds.relabel(tip), 14.0, ui::DIM),
+                Tip {
+                    visit,
+                    shown_s: 0.0
+                },
+                ui::label(binds.relabel(tip(visit, 0.0)), 14.0, ui::DIM),
                 Node {
                     margin: UiRect::top(Val::Px(22.0)),
                     ..default()
@@ -259,6 +267,21 @@ pub fn setup(
             ui::label("Esc cancels", 12.0, ui::FAINT),
         ],
     ));
+}
+
+/// Turn the tip over as the wait goes on.
+pub fn tips(
+    time: Res<Time>,
+    binds: Res<super::binds::Binds>,
+    mut tips: Query<(&mut Tip, &mut Text)>,
+) {
+    for (mut t, mut text) in tips.iter_mut() {
+        t.shown_s += time.delta_secs();
+        let line = binds.relabel(tip(t.visit, t.shown_s));
+        if text.0 != line {
+            text.0 = line;
+        }
+    }
 }
 
 /// Drive the bar, and end the screen when the world is actually there.
@@ -281,7 +304,14 @@ pub fn update(
     town: Option<Res<super::town::TownModel>>,
     (mut stall, mut held): (Local<(u32, u32)>, Local<u32>),
 ) {
-    let p = read(eye.placed, &ring, &props, &clutter, backlog.pending());
+    let p = read(
+        eye.placed,
+        &ring,
+        &props,
+        &clutter,
+        town.is_none_or(|t| t.ready()),
+        backlog.pending(),
+    );
 
     if let Ok(mut node) = bar.single_mut() {
         node.width = Val::Percent(p.fraction() * 100.0);
@@ -335,13 +365,10 @@ pub fn update(
         );
     }
 
-    // THE GATE's dressed model too (7 MB): drawn at any distance, so a swap
-    // from its boxes would happen in plain sight.
-    //
     // Held for a few frames, because the pipeline count is the render
     // world's and arrives a frame late: the last ring cell can queue a new
     // pipeline on the same frame the rings read full.
-    if (p.done() || stalled) && town.is_none_or(|t| t.ready()) {
+    if p.done() || stalled {
         *held += 1;
     } else {
         *held = 0;
@@ -368,6 +395,7 @@ pub fn teardown(
     cams: Query<Entity, With<LoadingCam>>,
     capture: Option<Res<super::capture::Capture>>,
 ) {
+    asset_fetch::open();
     for e in roots.iter() {
         if capture.is_some() {
             commands.entity(e).despawn();
@@ -456,6 +484,7 @@ mod tests {
             scatter: (s, RING_CHUNKS),
             clutter: (c, RING_TILES),
             far,
+            town: true,
             pipelines: 0,
         }
     }
@@ -464,11 +493,12 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_is_the_mean_of_three_rings() {
-        // One ring at full cannot carry the bar past a third, which is the
-        // whole reason the mean is taken rather than the max.
-        assert!((p(RING_CHUNKS, 0, 0, true).fraction() - 1.0 / 3.0).abs() < 1e-6);
-        assert_eq!(p(0, 0, 0, false).fraction(), 0.0);
+    fn the_bar_is_the_mean_of_three_rings_and_the_town() {
+        // One ring at full (and the town in) cannot carry the bar past a
+        // half, which is the whole reason the mean is taken rather than the
+        // max.
+        assert_eq!(p(RING_CHUNKS, 0, 0, true).fraction(), 0.5);
+        assert_eq!(p(0, 0, 0, false).fraction(), 0.25);
         assert_eq!(full().fraction(), 1.0);
     }
 
@@ -497,9 +527,10 @@ mod tests {
     #[test]
     fn read_carries_the_placement_answer_through() {
         let (r, pr, c) = (Ring::default(), PropRing::default(), ClutterRing::default());
-        assert!(!read(false, &r, &pr, &c, 0).placed);
-        assert!(read(true, &r, &pr, &c, 0).placed);
-        assert_eq!(read(false, &r, &pr, &c, 0).ground.1, RING_CHUNKS);
-        assert_eq!(read(true, &r, &pr, &c, 7).pipelines, 7);
+        assert!(!read(false, &r, &pr, &c, true, 0).placed);
+        assert!(read(true, &r, &pr, &c, true, 0).placed);
+        assert_eq!(read(false, &r, &pr, &c, true, 0).ground.1, RING_CHUNKS);
+        assert_eq!(read(true, &r, &pr, &c, true, 7).pipelines, 7);
+        assert!(!read(true, &r, &pr, &c, false, 0).town);
     }
 }

@@ -1149,6 +1149,7 @@ impl Plugin for GatesRenderPlugin {
         app.add_systems(OnEnter(Screen::Loading), loading::setup)
             .add_systems(OnExit(Screen::Loading), loading::teardown)
             .add_systems(Update, loading::fade)
+            .add_systems(Update, loading::tips.run_if(in_state(Screen::Loading)))
             .add_systems(
                 Update,
                 (

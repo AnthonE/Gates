@@ -243,6 +243,14 @@ printf "   %d tracked asset files, %s\n" "$count" "$(du -sh "$out/assets" | cut 
 echo "== converting the staged models for the browser (KTX2 -> JPEG/PNG)"
 cargo run -q -p client --features webassets --bin web_assets -- "$out/assets/models"
 
+# The page warms a short list of models while the menu is up (`app.js`, WARM).
+# A renamed one would 404 there in silence, so it fails here.
+warm="$(sed -n '/^const WARM = \[$/,/^\];$/s/^  "\(.*\)",$/\1/p' crates/client-web/web/app.js)"
+[ -n "$warm" ] || { echo "app.js: found no WARM list to check" >&2; exit 1; }
+for f in $warm; do
+  [ -f "$out/assets/$f" ] || { echo "app.js warms assets/$f, which is not staged" >&2; exit 1; }
+done
+
 # **`wasm-opt`, when the box has one.** binaryen is what actually shrinks a
 # Bevy module (findings §16 — the profile knobs bought four percent, the
 # names section was the rest). Not required: a box without it ships the
@@ -304,9 +312,8 @@ raw=$(stat -c%s "$out/client_web_bg.wasm" 2>/dev/null || echo 0)
 gzip -9 -n -c "$out/sound_worklet_bg.wasm" > "$out/sound_worklet_bg.wasm.gz"
 # **Brotli twins, where the box has `brotli`.** Measured 2026-10-21 on the
 # WebGL2 module: 45.9 MB raw, 14.5 MB gzip -9, **10.7 MB brotli -q 11** — a
-# quarter of the download. The origin serves them once its `/games/gates/`
-# block says `brotli_static on;` (ngx_brotli); until then they are inert
-# files beside the `.gz` and nothing changes on the wire.
+# quarter of the download. The origin serves them (`brotli_static`, seen on
+# the live page 2026-12-24).
 if command -v brotli >/dev/null; then
   for f in client_web_bg client_web_gpu_bg sound_worklet_bg; do
     [ -f "$out/$f.wasm" ] || continue
@@ -316,6 +323,9 @@ if command -v brotli >/dev/null; then
 else
   echo "== brotli: not installed, no .br twins (apt install brotli)"
 fi
+# The models too: they are most of what a page downloads.
+echo "== compressing the staged models"
+ci/web_twins.sh "$out/assets/models"
 # The audio pair's hash, AFTER wasm-opt has had its turn at the module: the
 # page asks for `audio.js` and `sound_worklet_bg.wasm` by it (`app.js`,
 # openAudio), for the reason the game modules carry theirs.
