@@ -15,8 +15,8 @@
 //! the stone core; the storey above; the wood grades. The job pauses when
 //! a milestone is done or the pack runs short, and the mind sends it off
 //! for what the next one needs ([`Survey::needs`]). Once the starter
-//! stands come its stations: a workbench on a foundation behind the core,
-//! where `E` takes it, and a furnace on one behind the stair cell, both in
+//! stands come its stations: a furnace on a foundation behind the stair cell,
+//! and a workbench on one behind the core, where `E` takes it, both in
 //! reach of the stand spot, where a station's recipes are crafted. Then code locks on both doors and
 //! the cupboard, armed with its own code ([`LockCode`]), and metal doors in
 //! place of the wooden ones when the fragments are spare.
@@ -84,12 +84,12 @@ pub enum Milestone {
     Stone,
     /// Whatever stone missed, graded to wood; the upper storey graded.
     Wood,
-    /// A workbench behind the core, on a stone foundation of its own: its
-    /// 100 fragments are bought at THE GATE with the first loot runs' junk.
-    Bench,
-    /// A furnace behind the stair cell, on a stone foundation of its own,
-    /// crafted at the bench; ore smelts there.
+    /// A furnace behind the stair cell, on a stone foundation of its own.
+    /// It takes no bench, and the bench's fragments are ore smelted in it:
+    /// bench first, a founder looked three hours for the junk that buys them.
     Furnace,
+    /// A workbench behind the core, on a stone foundation of its own.
+    Bench,
     /// Code locks on both doors and the cupboard, armed with its code; a
     /// metal front door, and the inner one in metal whenever the fragments
     /// are spare.
@@ -122,8 +122,8 @@ impl Milestone {
         Milestone::Upstairs,
         Milestone::Stone,
         Milestone::Wood,
-        Milestone::Bench,
         Milestone::Furnace,
+        Milestone::Bench,
         Milestone::Locks,
         Milestone::MetalTools,
         Milestone::Crossbow,
@@ -142,8 +142,8 @@ impl Milestone {
             Milestone::Doors => "doors_bag_and_box",
             Milestone::Stone => "stone_core",
             Milestone::Upstairs => "upstairs",
-            Milestone::Bench => "workbench",
             Milestone::Furnace => "furnace",
+            Milestone::Bench => "workbench",
             Milestone::Wood => "wood_grades",
             Milestone::Locks => "code_locks",
             Milestone::MetalTools => "metal_tools",
@@ -239,11 +239,11 @@ fn on_plot(plan: &BasePlan, cx: u16, cz: u16) -> bool {
 }
 
 /// What it does after the starter and its stations, in order, as `(op, dx,
-/// dz, level, loc, milestone, optional)`: the first bench on its stone
-/// foundation behind the core (`YARD`), then the furnace on its own behind
-/// the stair cell (`ANNEX`: every plane inside is taken, the floor over the
-/// cupboard is out of a hand's sight from it, and the stair cell's box
-/// leaves no flight to climb there by); the cupboard's lock and code
+/// dz, level, loc, milestone, optional)`: the furnace on its stone foundation
+/// behind the stair cell (`ANNEX`: every plane inside is taken, the floor
+/// over the cupboard is out of a hand's sight from it, and the stair cell's
+/// box leaves no flight to climb there by), then the first bench on its own
+/// behind the core (`YARD`); the cupboard's lock and code
 /// (the doors' are the blueprint's own), the inner door swapped for metal
 /// like the front one, the second bench rung in the first one's place (its
 /// recipes are the first's and more); then the gear,
@@ -274,33 +274,6 @@ const LATER: [(Op, i8, i8, u8, u8, Milestone, bool); 30] = [
     ),
     (
         Op::Piece(Part::Foundation),
-        YARD.0,
-        YARD.1,
-        0,
-        LOC_PLANE,
-        Milestone::Bench,
-        false,
-    ),
-    (
-        Op::Grade(MAT_STONE),
-        YARD.0,
-        YARD.1,
-        0,
-        LOC_PLANE,
-        Milestone::Bench,
-        false,
-    ),
-    (
-        Op::Kit(BENCH_ITEM),
-        YARD.0,
-        YARD.1,
-        0,
-        LOC_PLANE,
-        Milestone::Bench,
-        false,
-    ),
-    (
-        Op::Piece(Part::Foundation),
         ANNEX.0,
         ANNEX.1,
         0,
@@ -324,6 +297,33 @@ const LATER: [(Op, i8, i8, u8, u8, Milestone, bool); 30] = [
         0,
         LOC_PLANE,
         Milestone::Furnace,
+        false,
+    ),
+    (
+        Op::Piece(Part::Foundation),
+        YARD.0,
+        YARD.1,
+        0,
+        LOC_PLANE,
+        Milestone::Bench,
+        false,
+    ),
+    (
+        Op::Grade(MAT_STONE),
+        YARD.0,
+        YARD.1,
+        0,
+        LOC_PLANE,
+        Milestone::Bench,
+        false,
+    ),
+    (
+        Op::Kit(BENCH_ITEM),
+        YARD.0,
+        YARD.1,
+        0,
+        LOC_PLANE,
+        Milestone::Bench,
         false,
     ),
     (
@@ -512,6 +512,8 @@ const VERDICT_TICKS: u32 = 3 * TICK_HZ;
 /// Tries at one op (no answer, or a refusal that may pass later) before it
 /// is given up.
 pub const MAX_FAILS: u8 = 3;
+/// Surveys (one a second) an op given up on is let be.
+pub const GIVE_UP_SURVEYS: u32 = 2 * 60 * 60;
 /// The builder stands this close to its spot in the core.
 pub const STAND_M: f32 = 0.25;
 /// A route to the stand spot ends this close (`Route::to`'s least); the
@@ -2176,7 +2178,11 @@ pub struct Builder {
     /// Refused for want of support: tried again once something else stands.
     deferred: u128,
     /// Tried `MAX_FAILS` times, or out of reach of what this body can do.
+    /// Taken up again after [`GIVE_UP_SURVEYS`]: a week is a long time to do
+    /// without a lock the server once did not answer for.
     given_up: u128,
+    /// Surveys since the first of them.
+    given_for: u32,
     /// Gear nobody on the island can make until a work lights (gunpowder
     /// before THE CRUCIBLE burns, `content/arc.toml`): passed over rather
     /// than waited at, so the gear after it comes on, and taken up again
@@ -2240,6 +2246,7 @@ impl Builder {
             mine: 0,
             deferred: 0,
             given_up: 0,
+            given_for: 0,
             held_back: 0,
             fails: [0; OPS],
             bad: [None; BAD_PLOTS],
@@ -2709,6 +2716,13 @@ impl Builder {
     /// second.
     pub fn survey_now(&mut self, core: &ClientCore, stored: &Ledger) {
         self.stored = *stored;
+        if self.given_up != 0 {
+            self.given_for += 1;
+            if self.given_for >= GIVE_UP_SURVEYS {
+                (self.given_up, self.given_for) = (0, 0);
+                self.fails = [0; OPS];
+            }
+        }
         // Before a plot is chosen the work is the whole blueprint, and its
         // price does not depend on where.
         let plan = self.plan.unwrap_or(BasePlan::new(0, 0, 0));

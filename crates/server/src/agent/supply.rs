@@ -15,7 +15,7 @@
 //! in, [`TeamHome::best_box`], and what the pack lacks comes out, food,
 //! meds and a tool, [`TeamHome::wants`]), then walks back out; stays
 //! ([`Trip::Stay`]: home, to sleep or to hold it); or walks to a station
-//! there to craft at it ([`Trip::Point`]).
+//! there to craft at it ([`Trip::Station`]).
 //!
 //! Where a stack belongs: the box that already holds that item; else one
 //! that holds its kind ([`Group`]: food, meds, tools, arms, wearables,
@@ -69,6 +69,9 @@ pub const BOX_FULL_RETRY_TICKS: u32 = 10 * 60 * TICK_HZ;
 /// A trip that stays (home to sleep or to hold it, or to a station) stops
 /// this near what it walked to.
 pub const STAY_NEAR_M: f32 = 2.0;
+/// ...and one to a station this near it: a craft's reach, and to spare.
+pub const STATION_NEAR_M: f32 =
+    sim_core::craft::STATION_RADIUS_M - crate::agent::build::STATION_SLACK_M - 0.3;
 /// An answer to a press comes within this long.
 const VERDICT_TICKS: u32 = 3 * TICK_HZ;
 
@@ -289,6 +292,26 @@ impl TeamHome {
         }
         s.furnace = self.furnace.map(center);
         s
+    }
+
+    /// A crewmate said what the box at `at` holds.
+    pub fn told(&mut self, at: OpAddr, slots: &[ItemStack]) {
+        if let Some(k) = self.boxes.iter_mut().flatten().find(|k| k.at == at) {
+            k.ledger.told(slots);
+        }
+    }
+
+    /// What the box at `at` held when last seen or said.
+    pub fn ledger_at(&self, at: OpAddr) -> Option<&Ledger> {
+        self.boxes()
+            .find(|k| k.at == at)
+            .map(|k| &k.ledger)
+            .filter(|l| l.known())
+    }
+
+    /// Units of an item in the boxes, as last seen.
+    fn units(&self, item: u16) -> u32 {
+        self.boxes().map(|k| k.ledger.units(item)).sum()
     }
 
     /// The panel open is one of the team's boxes: what it shows is what it
@@ -628,7 +651,9 @@ impl TeamHome {
             .sum::<u32>();
         let keep = stash::loadout(core, book, s.item).max(wanted);
         let spare = carried(core, s.item).saturating_sub(keep);
-        let n = u32::from(s.count).min(spare) as u16;
+        let room = stash::stock_cap(core.catalog.row(usize::from(s.item)).stack_max)
+            .saturating_sub(self.units(s.item));
+        let n = u32::from(s.count).min(spare).min(room) as u16;
         if n == 0 {
             return None;
         }
@@ -712,8 +737,11 @@ pub enum Trip {
     Stock,
     /// Home and stay: to sleep there, or to hold it.
     Stay,
-    /// To this spot in the base (a station), and stay.
+    /// To this spot in the base (its cupboard), and stay.
     Point([f32; 2]),
+    /// Within a craft's reach of the station here, inside or out: a furnace
+    /// on its slab behind the base is never walked up to through the doors.
+    Station([f32; 2]),
 }
 
 /// A trip home as a bug report's trace has it: what it was for, the leg
@@ -875,6 +903,7 @@ impl HomeJob {
                 Trip::Stock => "stock",
                 Trip::Stay => "stay",
                 Trip::Point(_) => "point",
+                Trip::Station(_) => "station",
             },
             leg: match self.leg {
                 Leg::In => "in",
@@ -1073,9 +1102,10 @@ impl HomeJob {
                         None => return self.fail(Why::NotFound, "no_home_box"),
                     },
                     Trip::Point(p) => (p, STAY_NEAR_M),
+                    Trip::Station(p) => (p, STATION_NEAR_M),
                 };
                 let left = (goal[0] - x).hypot(goal[1] - z);
-                if left <= HOP_M {
+                if left <= HOP_M && !matches!(self.trip, Trip::Station(_)) {
                     let mut skip = [None; 2 * MAX_DOORS];
                     skip[..MAX_DOORS].copy_from_slice(&self.passed);
                     skip[MAX_DOORS..].copy_from_slice(&self.tried);
@@ -1091,7 +1121,7 @@ impl HomeJob {
                 // there a raider hacking the far wall is never seen. Near but
                 // walled off is the blocked case, a door to find.
                 let walled = near
-                    && self.trip != Trip::Stock
+                    && !matches!(self.trip, Trip::Stock | Trip::Station(_))
                     && !sim_core::reach::sight(
                         seed,
                         haven,

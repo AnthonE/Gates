@@ -34,7 +34,7 @@ use sim_core::works::{
 };
 
 /// A sale keeps this many lots of what it sells.
-pub const SELL_KEEP_LOTS: u32 = 2;
+pub const SELL_KEEP_LOTS: u32 = 1;
 /// A purchase buys at most this many lots at once, and one of anything
 /// that does not stack.
 pub const BUY_LOTS_MAX: u32 = 5;

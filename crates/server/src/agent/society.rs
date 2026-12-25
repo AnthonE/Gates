@@ -25,6 +25,8 @@ use crate::agent::lock::LockSecret;
 use crate::agent::tracks::{Species, Track};
 use client_core::core::ClientCore;
 use sim_core::bots::OpAddr;
+use sim_core::gather::ItemStack;
+use sim_core::limits::BOX_SLOTS;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// The most players one body counts as its guild beyond its own crew:
@@ -246,8 +248,10 @@ pub fn seat_for(crew_no: u8, seat: [f32; 2]) -> [f32; 2] {
 /// together; where each crew's founder is now, so a crewmate who comes
 /// late walks to them rather than to an empty GATE; and which box is each
 /// crew's, so a crewmate who never saw its founder at it still knows where
-/// home is (walls hide a founder at its box). Lock-free: words written by
-/// one body each, read by the others between frames.
+/// home is (walls hide a founder at its box); what the base's next step is
+/// short of ([`Asks`]), so every hand works for the same step; and what
+/// that box held when one of the crew last had it open. Lock-free: words
+/// written by one body, read by the others between frames.
 #[derive(Debug, Default)]
 pub struct Board {
     seat: AtomicU64,
@@ -258,6 +262,44 @@ pub struct Board {
     /// wallets), so this is how its guild knows it — what a clan member
     /// would say over voice: "that's me, waving".
     members: [AtomicU32; BOARD_POSTS],
+    asks: [[AtomicU64; ASK_ROWS]; MAX_CREWS],
+    /// The step each crew's base is at, one past its place in
+    /// `Milestone::ALL`; 0 before its founder has said.
+    steps: [AtomicU32; MAX_CREWS],
+    /// Each crew's box: its slots, how many it has, and how many times it
+    /// has been said.
+    stock: [[AtomicU64; BOX_SLOTS]; MAX_CREWS],
+    widths: [AtomicU32; MAX_CREWS],
+    said: [AtomicU32; MAX_CREWS],
+}
+
+/// Rows of an ask: what the base's next step is short of, and what that
+/// comes down to in things to gather, hunt and loot.
+pub const ASK_NEEDS: usize = crate::agent::build::NEED_ROWS;
+pub const ASK_ROWS: usize = ASK_NEEDS + crate::agent::plan::RAW_ROWS;
+
+/// What a founder says its base's next step is short of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Asks {
+    pub step: crate::agent::build::Milestone,
+    pub needs: [(u16, u32); ASK_NEEDS],
+    pub raw: [(u16, u32); crate::agent::plan::RAW_ROWS],
+}
+
+impl Asks {
+    /// What a crewmate brings: the things themselves, and their makings.
+    pub fn rows(&self) -> impl Iterator<Item = (u16, u32)> + '_ {
+        self.needs
+            .iter()
+            .chain(&self.raw)
+            .copied()
+            .filter(|r| r.1 > 0)
+    }
+
+    /// `item` is asked for.
+    pub fn wants(&self, item: u16) -> bool {
+        self.rows().any(|r| r.0 == item)
+    }
 }
 
 /// A place as one word: both coordinates' bits, never zero.
@@ -284,7 +326,93 @@ impl Board {
             founders: [const { AtomicU64::new(0) }; MAX_CREWS],
             chests: [const { AtomicU64::new(0) }; MAX_CREWS],
             members: [const { AtomicU32::new(0) }; BOARD_POSTS],
+            asks: [const { [const { AtomicU64::new(0) }; ASK_ROWS] }; MAX_CREWS],
+            steps: [const { AtomicU32::new(0) }; MAX_CREWS],
+            stock: [const { [const { AtomicU64::new(0) }; BOX_SLOTS] }; MAX_CREWS],
+            widths: [const { AtomicU32::new(0) }; MAX_CREWS],
+            said: [const { AtomicU32::new(0) }; MAX_CREWS],
         }
+    }
+
+    /// What crew `crew`'s base is short of, as its founder last said.
+    pub fn asks(&self, crew: u8) -> Option<Asks> {
+        let c = usize::from(crew);
+        let step = self.steps.get(c)?.load(Ordering::Relaxed) as usize;
+        let mut asks = Asks {
+            step: *crate::agent::build::Milestone::ALL.get(step.checked_sub(1)?)?,
+            ..Asks::default()
+        };
+        let rows = asks.needs.iter_mut().chain(asks.raw.iter_mut());
+        for (row, w) in rows.zip(&self.asks[c]) {
+            let w = w.load(Ordering::Relaxed);
+            *row = ((w >> 32) as u16, w as u32);
+        }
+        Some(asks)
+    }
+
+    pub fn set_asks(&self, crew: u8, asks: &Asks) {
+        let c = usize::from(crew);
+        let Some(step) = self.steps.get(c) else {
+            return;
+        };
+        for (&(item, units), w) in asks.needs.iter().chain(&asks.raw).zip(&self.asks[c]) {
+            w.store(
+                (u64::from(item) << 32) | u64::from(units),
+                Ordering::Relaxed,
+            );
+        }
+        let at = crate::agent::build::Milestone::ALL
+            .iter()
+            .position(|m| *m == asks.step)
+            .unwrap_or(0);
+        step.store(at as u32 + 1, Ordering::Relaxed);
+    }
+
+    /// How many times crew `crew`'s box has been said: a number that has
+    /// moved is news.
+    pub fn stock_said(&self, crew: u8) -> u32 {
+        self.said
+            .get(usize::from(crew))
+            .map_or(0, |w| w.load(Ordering::Relaxed))
+    }
+
+    /// What crew `crew`'s box held when one of them last had it open, into
+    /// `out`; how many slots it has.
+    pub fn stock(&self, crew: u8, out: &mut [ItemStack; BOX_SLOTS]) -> usize {
+        let Some(slots) = self.stock.get(usize::from(crew)) else {
+            return 0;
+        };
+        for (s, w) in out.iter_mut().zip(slots) {
+            let w = w.load(Ordering::Relaxed);
+            *s = ItemStack {
+                item: w as u16,
+                count: (w >> 16) as u16,
+                cond: (w >> 32) as u16,
+                skin: (w >> 48) as u16,
+                ..ItemStack::EMPTY
+            };
+        }
+        (self.widths[usize::from(crew)].load(Ordering::Relaxed) as usize).min(BOX_SLOTS)
+    }
+
+    /// Says what the box holds; the count to know it by.
+    pub fn set_stock(&self, crew: u8, slots: &[ItemStack]) -> u32 {
+        let c = usize::from(crew);
+        let Some(row) = self.stock.get(c) else {
+            return 0;
+        };
+        for (i, w) in row.iter().enumerate() {
+            let s = slots.get(i).copied().unwrap_or(ItemStack::EMPTY);
+            w.store(
+                u64::from(s.item)
+                    | (u64::from(s.count) << 16)
+                    | (u64::from(s.cond) << 32)
+                    | (u64::from(s.skin) << 48),
+                Ordering::Relaxed,
+            );
+        }
+        self.widths[c].store(slots.len() as u32, Ordering::Relaxed);
+        self.said[c].fetch_add(1, Ordering::Relaxed).wrapping_add(1)
     }
 
     /// The player id holding `post` (one past [`post_of`]), 0 for none.
@@ -482,7 +610,8 @@ fn find(core: &ClientCore, board: Option<&Board>, kin: &Kin, crew: bool) -> u32 
         .unwrap_or(0)
 }
 
-/// What a crewmate hands its founder (`hand_over`): the raw stuff a base is
+/// What a crewmate hands its founder (`hand_over`) while its founder has not
+/// said what the base is short of ([`Asks`]): the raw stuff a base is
 /// built, kept and smelted from. Handed rather than boxed: a give needs only
 /// a look at the founder, where a box behind the airlock needs the base's
 /// own doors walked, which a founder's fixed walk does and a crewmate's
@@ -490,6 +619,18 @@ fn find(core: &ClientCore, board: Option<&Board>, kin: &Kin, crew: bool) -> u32 
 pub const HAND_ITEMS: [&str; 5] = ["Wood", "Stone", "Metal Ore", "Metal Fragments", "Cloth"];
 /// A crewmate hands over once it carries this many units of them.
 pub const HAND_AT: u32 = 1000;
+
+/// Units of an asked-for thing worth the walk to the founder or its box:
+/// all that is asked, or a walk's worth of it.
+pub fn worth_bringing(name: &str, asked: u32) -> u32 {
+    let load = match name {
+        "Wood" | "Stone" => 1000,
+        "Metal Ore" | "Sulfur Ore" => 300,
+        "Junk" => 40,
+        _ => 100,
+    };
+    asked.clamp(1, load)
+}
 /// It hands over from this close, metres: well inside the give's reach
 /// (`sim_core::assist::ASSIST_REACH_M`).
 pub const HAND_STAND_M: f32 = 1.6;

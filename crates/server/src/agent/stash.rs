@@ -107,6 +107,15 @@ impl Ledger {
         true
     }
 
+    /// A crewmate said what the box holds (`society::Board`).
+    pub fn told(&mut self, slots: &[ItemStack]) {
+        self.slots = Self::EMPTY.slots;
+        let n = slots.len().min(BOX_SLOTS);
+        self.slots[..n].copy_from_slice(&slots[..n]);
+        self.width = n as u8;
+        self.known = n > 0;
+    }
+
     /// The panel has been open at least once.
     pub fn known(&self) -> bool {
         self.known
@@ -137,6 +146,23 @@ impl Ledger {
             }
         }
         n
+    }
+}
+
+/// Stacks of one item the boxes are given room for, a quarter of a small
+/// box: past it the next stack stays in the pack to be sold. A crew's one
+/// box was eighteen slots of stone nobody spent, and 518 supply runs in two
+/// days turned back from it.
+pub const STOCK_STACKS: u32 = 4;
+/// ...and of a thing that does not stack.
+pub const STOCK_SPARES: u32 = 2;
+
+/// Units of an item with this stack size that a base keeps in its boxes.
+pub fn stock_cap(stack_max: u16) -> u32 {
+    if stack_max <= 1 {
+        STOCK_SPARES
+    } else {
+        u32::from(stack_max) * STOCK_STACKS
     }
 }
 
@@ -316,7 +342,13 @@ pub fn plan(
             continue;
         }
         let spare = carried(core, s.item).saturating_sub(billed(s.item).max(keep(s.item)));
-        let n = u32::from(s.count).min(spare) as u16;
+        let held: u32 = boxed
+            .iter()
+            .filter(|b| b.count > 0 && b.item == s.item)
+            .map(|b| u32::from(b.count))
+            .sum();
+        let room = stock_cap(cap(s.item)).saturating_sub(held);
+        let n = u32::from(s.count).min(spare).min(room) as u16;
         if let Some((to, count)) = land(boxed, 0..boxed.len(), *s, n, cap(s.item)) {
             return Some(Transfer::Put {
                 from: i as u8,
