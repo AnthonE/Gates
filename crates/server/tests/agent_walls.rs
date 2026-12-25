@@ -3447,6 +3447,135 @@ fn a_scripted_teammate_invites_who_asks_and_takes_orders() {
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
 
+/// A newcomer stands eight metres off with the bat they woke with: the
+/// agent, an opportunist with a spear, does not fight them. It turns to
+/// them, bobs twice, says one plain line on local chat and goes back to
+/// what it was doing. A blow is still answered.
+#[test]
+fn a_survivor_says_hello_to_a_newcomer_and_fights_only_one_who_strikes() {
+    let mind = Mind::inline(Scripted::default(), MindConfig::default()).unwrap();
+    let opts = server::explorer::SurvivorOpts {
+        neighbour: true,
+        ..Default::default()
+    };
+    let mut h = Harness::with_opts(false, scene(), mind, opts);
+    h.until(5, |_| false);
+    let content = common::content();
+    let bat = common::stack(&content, "item.bat");
+    let spear = h.spear;
+    h.stage(move |p| {
+        p.inv[0] = spear;
+        p.hp = p.hp_max;
+    });
+    h.with_puppet();
+    h.step();
+    // Kept in front of the agent wherever it wanders.
+    let keep = |h: &mut Harness, m: f32| {
+        let (body, yaw) = (h.me().body, h.last_yaw.unwrap_or_default());
+        let (fx, fz) = sim_core::yaw_dir(yaw);
+        let q = sim_core::movement::POS_XZ_Q;
+        let (x, z) = (body.qx as f32 * q + fx * m, body.qz as f32 * q + fz * m);
+        let haven = h.shard.world.haven;
+        h.stage_puppet(move |p| {
+            p.body = sim_core::movement::Body::at(SEED, &haven, x, z);
+            p.inv[0] = bat;
+            p.hp = p.hp_max;
+        });
+    };
+    let said = |h: &Harness| h.puppet_chat.iter().filter(|c| c.0 == ID).count();
+    for _ in 0..60 * TICK_HZ {
+        keep(&mut h, 8.0);
+        h.step();
+        if said(&h) > 0 {
+            break;
+        }
+    }
+    let line = h.puppet_chat.iter().find(|c| c.0 == ID).map(|c| c.2);
+    let line = line.unwrap_or_else(|| panic!("no hello: {}", h.explain()));
+    assert!(server::agent::greet::HELLOS
+        .iter()
+        .any(|l| l.as_bytes() == line.as_bytes()));
+    assert_ne!(h.buttons & sim_core::input::BTN_CROUCH, 0, "it bobbed");
+    for _ in 0..60 * TICK_HZ {
+        keep(&mut h, 4.0);
+        h.step();
+    }
+    assert_eq!(said(&h), 1, "once is enough");
+    assert_eq!(h.bot.combat().stats.engages, 0, "{}", h.explain());
+    // The bat lands on it: now it is a fight.
+    let hits = h.bot.stats.hurts;
+    for _ in 0..20 * TICK_HZ {
+        h.puppet_step(bat);
+        h.step();
+        if h.bot.combat().stats.engages > 0 {
+            break;
+        }
+    }
+    assert!(h.bot.stats.hurts > hits, "the bat never landed");
+    assert_eq!(h.bot.combat().stats.engages, 1, "{}", h.explain());
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// A host with nobody on its team walks to THE GATE and waits. Somebody
+/// bare walks up: it invites them and says which key takes it, once, and
+/// goes on waiting until they take it.
+#[test]
+fn a_host_waits_at_the_gate_and_offers_a_newcomer_its_team() {
+    let haven = sim_core::terrain::haven(SEED);
+    let gate = sim_core::town::kiosk_world(&haven.town, 0).unwrap();
+    let mind = Mind::inline(Scripted::default(), MindConfig::default()).unwrap();
+    let opts = server::explorer::SurvivorOpts {
+        host: true,
+        ..Default::default()
+    };
+    let at = (gate.0 - 30.0, gate.1);
+    let mut h = Harness::with_opts(false, at, mind, opts);
+    h.until(5, |_| false);
+    h.stage(move |p| p.body = sim_core::movement::Body::at(SEED, &haven, at.0, at.1));
+    let off = |h: &Harness| {
+        let q = sim_core::movement::POS_XZ_Q;
+        let b = h.me().body;
+        (b.qx as f32 * q - gate.0).hypot(b.qz as f32 * q - gate.1)
+    };
+    let there = |h: &Harness| off(h) <= server::explorer::MEET_STOP_M + 1.0;
+    for _ in 0..90 * TICK_HZ {
+        if there(&h) {
+            break;
+        }
+        h.step();
+    }
+    assert!(there(&h), "never at THE GATE: {}", h.explain());
+    h.with_puppet();
+    h.step();
+    let heard = |h: &Harness, text: &str| {
+        h.puppet_chat
+            .iter()
+            .filter(|c| c.0 == ID && c.2.as_bytes() == text.as_bytes())
+            .count()
+    };
+    // Beside it.
+    for _ in 0..50 * TICK_HZ {
+        let body = h.me().body;
+        h.stage_puppet(move |p| {
+            p.body = body;
+            p.body.qx += (1.5 / sim_core::movement::POS_XZ_Q) as i32;
+        });
+        h.step();
+    }
+    assert_eq!(heard(&h, server::agent::greet::OFFER), 1, "{}", h.explain());
+    assert_eq!(h.shard.teams.team_of(ID).len(), 1, "a team of its own");
+    assert!(there(&h), "still waiting: {}", h.explain());
+    h.puppet_act(ActionMsg::Team {
+        op: protocol::TEAM_OP_ACCEPT,
+        target: ID,
+    });
+    for _ in 0..3 * TICK_HZ {
+        h.step();
+    }
+    assert_eq!(h.shard.teams.team_of(ID).len(), 2, "the invite was real");
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
 /// The team-chest tests' decision source: yes to a team; a wood run for
 /// the team's chest if it is sent on one (`.1`), else the pack taken there
 /// once it carries wood; else stand and look round. Every answer carries

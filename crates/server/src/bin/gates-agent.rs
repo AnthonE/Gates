@@ -914,6 +914,7 @@ async fn run(options: Options) -> Result<(), String> {
         let mut opts = bodies[i].opts();
         opts.lock = locks[i];
         opts.society = plans[i];
+        opts.neighbour = matches!(bodies[i].source, Source::Scripted);
         if let Some(soc) = plans[i] {
             opts.temperament = soc.role.temperament();
         }

@@ -30,6 +30,7 @@ use crate::agent::cover;
 use crate::agent::defend::{self, DefendJob, DefendStats, LetBe, Ward};
 use crate::agent::doors::{self, Leave, Through};
 use crate::agent::gate::{self, TradeJob, Visit, WorkJob};
+use crate::agent::greet::{self, Greeter, Line};
 use crate::agent::hands::{Hands, Skill};
 use crate::agent::home::{self, BagJob, Do, Home, RecoverJob};
 use crate::agent::intent::{pitch_toward, yaw_toward, Intent, Look};
@@ -135,6 +136,14 @@ pub const JOIN_GOAL_SECS: u32 = 5;
 /// How near a person must stand for `invite`: the human client's reach
 /// for N (`ASSIST_REACH_M`), inside the shard's own 7 m.
 pub const INVITE_REACH_M: f32 = 3.0;
+/// Whoever asks for a team on global chat this near and in sight is asking
+/// this body.
+pub const ASKED_M: f32 = 20.0;
+/// A host waits at THE GATE while its health, food and water stand over
+/// this share of full.
+pub const HOST_FIT_PCT: u32 = 50;
+/// A body struck this recently has more on its mind than a hello.
+const SHAKEN_TICKS: u32 = 10 * TICK_HZ;
 /// A give (`Goal::Give`) is offered while its friend or a teammate stands
 /// this near: the give's own reach (`sim_core::assist::ASSIST_REACH_M`), the
 /// same as an invite's. It runs at most this long, seconds.
@@ -382,6 +391,7 @@ const _: () = assert!(
 pub enum Phase {
     #[default]
     Waiting,
+    Greeting,
     Dead,
     Wounded,
     Sleeping,
@@ -427,6 +437,7 @@ impl Phase {
     pub fn text(self) -> &'static str {
         match self {
             Phase::Waiting => "Getting ready",
+            Phase::Greeting => "Saying hello to a newcomer",
             Phase::Dead => "Dead: answering the respawn screen",
             Phase::Wounded => "Wounded: crawling",
             Phase::Sleeping => "Sleeping",
@@ -697,6 +708,9 @@ pub struct Senses {
     /// Its friend (`--friend`), and where its eyes have them.
     pub friend: crate::mind::FriendSense,
     pub friend_at: Option<[f32; 2]>,
+    /// A host fit to wait at THE GATE, with nobody on its team
+    /// (`agent::greet`).
+    pub hosting: bool,
     /// Its society (`agent::society`), and whether a walk to THE GATE to
     /// bring its crew together is worth offering.
     pub society: crate::mind::SocietySense,
@@ -941,6 +955,13 @@ pub struct SurvivorOpts {
     /// A bred brain for the fight-or-run call (`gates-agent --tactics ga1:…`,
     /// `agent::combat::set_tactics`); `None` keeps the sum's.
     pub tactics: Option<sim_core::genome::Genome>,
+    /// Greets newcomers and answers their questions on global chat
+    /// (`agent::greet`): the scripted policy's, since a mind talks for
+    /// itself.
+    pub neighbour: bool,
+    /// Waits at THE GATE for newcomers while nobody is on its team
+    /// (`host = true` in its character).
+    pub host: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1459,6 +1480,8 @@ pub struct Survivor {
     awaiting: Option<(Pending, u32)>,
     verdict: Option<Verdict>,
     learning: Option<(u16, u16, u16)>,
+    /// What it says to people it does not know (`agent::greet`).
+    greet: Greeter,
     /// Its ears and voice, when it has them (`--voice`, `agent_voice.rs`).
     pub voice: Option<Box<crate::agent_voice::AgentVoice>>,
     /// Bug reports its mind wrote, waiting out the gap (`bugs.rs`).
@@ -1500,6 +1523,7 @@ impl Survivor {
             tracks: Box::new(Tracks::new()),
             last_intent: Intent::IDLE,
             hands: Hands::new(opts.skill),
+            greet: Greeter::new(opts.neighbour, opts.host),
             route: Route::new(),
             frontier: Frontier::new(),
             combat: {
@@ -2395,6 +2419,14 @@ impl Survivor {
                 self.after_fight(core, view, player, tick, now);
             }
             Assess::Calm => {
+                if let Some(intent) = (!logging_off)
+                    .then(|| self.neighbour(core, &body, tick))
+                    .flatten()
+                {
+                    self.pause_goal(tick);
+                    self.stats.phase = Phase::Greeting;
+                    return intent;
+                }
                 let held = self.deferred.is_some() && self.at_checkpoint();
                 if held || self.goal.is_some_and(|a| a.paused.is_some()) {
                     self.after_fight(core, view, player, tick, now);
@@ -3489,6 +3521,8 @@ impl Survivor {
     /// there: the founder waits until a crewmate is in reach of its invite
     /// or the whole crew is on its team; a crewmate walks up to its founder
     /// once it sees them, and is done when the invite comes.
+    ///
+    /// A host's (`agent::greet`) is the wait for a newcomer.
     fn meet(&mut self, core: &mut ClientCore, body: &EntityState, tick: u32) -> Intent {
         if let Some(soc) = self.society {
             let sense = self.senses.society;
@@ -3532,6 +3566,14 @@ impl Survivor {
                     };
                 }
             }
+        } else if self.greet.host() && self.friend.is_none() {
+            // A host waits for whoever comes, until somebody is on its team
+            // or asks it onto theirs.
+            let team = core.team();
+            if team.count > 1 || (team.count == 0 && team.invite != 0) {
+                self.end_goal(tick, Outcome::Done);
+                return Intent::IDLE;
+            }
         } else if self.turn != crate::mind::Turn::Lapsed {
             let f = self.senses.friend;
             if !f.online || f.on_team || f.reachable || f.invited_me {
@@ -3560,6 +3602,125 @@ impl Survivor {
                 Intent::IDLE
             }
         }
+    }
+
+    /// Standing in THE GATE's safe zone?
+    fn in_town(&self, core: &ClientCore) -> bool {
+        let town = core.haven().town;
+        self.tracks
+            .own()
+            .is_some_and(|o| sim_core::town::safe(&town, o.pos[0], o.pos[2]))
+    }
+
+    /// A host (`host = true` in its character): whether it is fit to wait at
+    /// THE GATE now, its offer to a newcomer in reach of an invite there,
+    /// and the team left behind once everybody else on it has gone.
+    fn host_gate(&mut self, core: &ClientCore, team: &protocol::TeamView, tick: u32) {
+        let alone = team.count <= 1;
+        let town = self.in_town(core);
+        // The guns keep the peace inside; outside, nobody dangerous about.
+        let quiet = town
+            || !self
+                .tracks
+                .recent(tick, THREAT_RECALL_SECS * TICK_HZ)
+                .any(|t| t.species != Species::Pig && !t.bare);
+        let fit = |v: u16, max: u16| pct(v, max) >= HOST_FIT_PCT;
+        self.senses.hosting = self.greet.host()
+            && self.friend.is_none()
+            && self.society.is_none()
+            && self.turn == crate::mind::Turn::Loyal
+            && alone
+            && team.invite == 0
+            && quiet
+            && fit(core.hp, core.hp_max)
+            && fit(core.food, core.max_food)
+            && fit(core.water, core.max_water);
+        let company = team
+            .members()
+            .iter()
+            .any(|m| m.id != core.player_id && m.state != protocol::TEAM_ASLEEP);
+        if self.greet.deserted(alone || company, tick)
+            && self.queue(|b| protocol::encode_action_team(protocol::TEAM_OP_LEAVE, 0, b))
+        {
+            // Sent: counted afresh, should the shard not take it.
+            self.greet.deserted(true, tick);
+        }
+        let newcomer = self
+            .invitee
+            .filter(|&id| self.senses.hosting && town && self.greet.may_offer(id, tick))
+            .filter(|&id| self.tracks.get(id).is_some_and(|t| t.bare));
+        if let Some(id) = newcomer.filter(|_| self.say_line.is_none()) {
+            if self.queue(|b| protocol::encode_action_team(protocol::TEAM_OP_INVITE, id, b)) {
+                self.greet.offered(id, tick);
+                self.speak(greet::OFFER, protocol::Channel::Local);
+            }
+        }
+    }
+
+    /// A line of its own, not its mind's: dropped rather than put in the
+    /// place of one waiting to be said.
+    fn speak(&mut self, line: &str, channel: protocol::Channel) {
+        if self.say_line.is_some() {
+            return;
+        }
+        if let Some(line) = protocol::ChatText::sanitize(line.as_bytes()) {
+            self.say_line = Some(line.into());
+            self.say_to = channel;
+        }
+    }
+
+    /// One frame of saying hello to a newcomer (`agent::greet`), when there
+    /// is nothing better to do; and the answer to a question on global chat
+    /// whose turn has come.
+    fn neighbour(&mut self, core: &ClientCore, body: &EntityState, tick: u32) -> Option<Intent> {
+        if let Some(line) = self.greet.answer_due(tick) {
+            self.speak(line, protocol::Channel::Global);
+        }
+        let shaken = self
+            .last_hurt
+            .is_some_and(|(at, _)| tick.wrapping_sub(at) < SHAKEN_TICKS);
+        // Someone it works for is on its team: their orders come first.
+        let taken = core
+            .team()
+            .members()
+            .iter()
+            .any(|m| m.id != core.player_id && !core.is_agent(m.id));
+        let danger = self
+            .tracks
+            .recent(tick, BODY_RECALL_SECS * TICK_HZ)
+            .any(|t| {
+                t.species == Species::Wolf
+                    || (t.species == Species::Player && !t.bare && self.armed_track(t) && {
+                        let fought = |at: Option<u32>| {
+                            at.is_some_and(|a| tick.wrapping_sub(a) < SHAKEN_TICKS)
+                        };
+                        t.aiming_at_me || fought(t.last_swing) || fought(t.last_shot)
+                    })
+            });
+        // A host at its post makes an offer instead.
+        let calm = !shaken
+            && !taken
+            && !danger
+            && !(self.senses.hosting && self.in_town(core))
+            && body.grounded
+            && !self.route.climbing()
+            && self.at_checkpoint()
+            && !self
+                .goal()
+                .is_some_and(|g| urgent(g, true) || g == Goal::GoHome)
+            && u32::from(core.hp) * 3 > u32::from(core.hp_max);
+        let intent = self.greet.frame(
+            &self.tracks,
+            core.player_id,
+            |id| core.is_agent(id),
+            calm,
+            self.society.is_none(),
+            tick,
+        );
+        if let Some(line) = self.greet.take_line() {
+            self.speak(line, protocol::Channel::Local);
+        }
+        intent
     }
 
     /// What it knows of its friend now (`--friend`), for the summary and
@@ -5472,7 +5633,7 @@ impl Survivor {
     /// A piece of home at `at` was struck: whoever is at work on it is no
     /// newcomer, whatever they wear ([`Tracks::grudge`]).
     fn grudge_raiders(&mut self, at: [f32; 2], tick: u32) {
-        let mut raiders = [0u32; tracks::GRUDGE_ROWS];
+        let mut raiders = [0u32; tracks::MARK_ROWS];
         for (out, t) in raiders
             .iter_mut()
             .zip(self.tracks.seen().filter(|t| combat::breaks(t, at, tick)))
@@ -8346,6 +8507,7 @@ impl Survivor {
         self.senses.invitee = self.invitee.is_some();
         self.senses.friend_at = friend_at;
         self.senses.friend = self.friend_sense(core, &team, tick);
+        self.host_gate(core, &team, tick);
         // Someone a give would go to: its friend first, else the nearest
         // teammate, up, awake and in sight within hand reach.
         // Teammates and its friend are spared from `recent`, so all of them.
@@ -8998,12 +9160,30 @@ impl Survivor {
         self.has_mates = core.team().count > 1;
         while let Some((from, channel, text)) = core.pop_chat() {
             let me = from == core.player_id;
+            let agent = core.is_agent(from);
+            let near = !me
+                && self.tracks.own().is_some_and(|o| {
+                    self.tracks.get(from).is_some_and(|t| {
+                        t.visible && (t.pos[0] - o.pos[0]).hypot(t.pos[2] - o.pos[2]) <= ASKED_M
+                    })
+                });
             if me {
                 self.stats.echoed += 1;
             } else {
                 self.stats.heard += 1;
-                self.memory.chat_wake |= !channel.is_global();
+                self.memory.chat_wake |= !channel.is_global()
+                    || (near && !agent && crate::agent::orders::wants_a_team(text.as_bytes()));
             }
+            let turn = greet::turn(core.player_id, core.agents(), from, text.as_bytes());
+            let waiting = self.senses.hosting && self.in_town(core);
+            let said = Line {
+                from,
+                agent: agent || me,
+                channel,
+                text: text.as_bytes(),
+                near,
+            };
+            self.greet.heard(said, waiting, turn, tick);
             // A teammate asking to be healed looks hurt (`sense_hurt_mates`).
             if !me && core.team().has(from) && crate::agent::orders::asks_heal(text.as_bytes()) {
                 self.mark_hurt(from, tick);
@@ -9013,9 +9193,10 @@ impl Survivor {
                 from,
                 name: tag.map_or(protocol::Name::EMPTY, |t| t.name),
                 address: tag.map_or(protocol::Address::GUEST, |t| t.address),
-                agent: core.is_agent(from),
+                agent,
                 channel,
                 me,
+                near,
                 text,
                 voice: false,
                 more: false,
@@ -9481,6 +9662,7 @@ impl BotDriver for Survivor {
         self.haven = Some(*core.island().1.haven);
         self.core = Some(core);
         self.tracks.reset(welcome.seed, welcome.player_id);
+        self.greet.reset();
         self.hands.reset(welcome.seed, welcome.player_id);
         self.route.reset();
         self.frontier.clear();
@@ -9620,6 +9802,7 @@ impl BotDriver for Survivor {
                     agent: core.is_some_and(|c| c.is_agent(from)),
                     channel: protocol::Channel::Local,
                     me: false,
+                    near: true,
                     text,
                     voice: true,
                     more,
@@ -10225,6 +10408,7 @@ pub fn observe(
         }
     }
     s.friend = senses.friend;
+    s.hosting = senses.hosting;
     s.society = senses.society;
     s.turn = senses.turn;
     if let (Some(b), Some([fx, fz])) = (body, senses.friend_at) {
@@ -10514,6 +10698,10 @@ pub fn observe(
     // stray nobody took on, off to play alone.
     let lapsed = senses.turn == crate::mind::Turn::Lapsed;
     if (senses.society_meet || lapsed) && s.gate.is_some() && !senses.hostile_afield {
+        s.offer(Goal::Meet);
+    }
+    // A host's wait there for a newcomer.
+    if senses.hosting && s.gate.is_some() {
         s.offer(Goal::Meet);
     }
     // A home to walk a ring round, and something in hand to meet an

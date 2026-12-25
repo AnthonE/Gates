@@ -96,8 +96,8 @@ pub const HEAR_BEARING_NOISE: u32 = 1820;
 pub const OWN_SHOT_QUIET_TICKS: u32 = TICK_HZ;
 /// A body coming at me at least this fast is closing.
 pub const CLOSING_MPS: f32 = WALK_SPEED * 0.5;
-/// Players a blow is held against at once; past it the oldest is let go.
-pub const GRUDGE_ROWS: usize = 16;
+/// Players a [`Marks`] keeps at once; past it the oldest is let go.
+pub const MARK_ROWS: usize = 16;
 /// How long a blow on me, my team or my base is held against whoever
 /// struck it: until then a bare player is no newcomer ([`Track::bare`]).
 pub const GRUDGE_TICKS: u32 = 3 * 60 * TICK_HZ;
@@ -314,9 +314,9 @@ pub struct Tracks {
     /// else it spares (its friend, its crew and guild): never a threat, a
     /// quarry or a rival, but still a body to keep a swing off.
     friends: [u32; FRIEND_SLOTS],
-    /// Who struck me, my team or my base, and when (id 0 is a free row).
-    /// Kept through my own death: the blow that did it counts.
-    grudges: [(u32, u32); GRUDGE_ROWS],
+    /// Who struck me, my team or my base. Kept through my own death: the
+    /// blow that did it counts.
+    grudges: Marks,
     pub stats: TrackStats,
 }
 
@@ -341,7 +341,7 @@ impl Tracks {
             playout: INTERP_DELAY_TICKS,
             rng: Pcg32::new(0, 0),
             friends: [0; FRIEND_SLOTS],
-            grudges: [(0, 0); GRUDGE_ROWS],
+            grudges: Marks::default(),
             stats: TrackStats::default(),
         }
     }
@@ -354,7 +354,7 @@ impl Tracks {
         self.me = player;
         self.rng = Pcg32::new(seed, u64::from(player));
         self.friends = [0; FRIEND_SLOTS];
-        self.grudges = [(0, 0); GRUDGE_ROWS];
+        self.grudges = Marks::default();
         self.forget();
     }
 
@@ -602,7 +602,7 @@ impl Tracks {
                 t.dead = s.dead;
                 t.sleeping = s.sleeping;
                 t.bare = t.species == Species::Player
-                    && !holds(&self.grudges, t.id, tick)
+                    && !self.grudges.fresh(t.id, tick, GRUDGE_TICKS)
                     && core.worn_of(t.id).items == WornLook::NONE.items
                     && harmless(&core.catalog, t.held);
                 t.crouched = s.crouched;
@@ -757,14 +757,7 @@ impl Tracks {
         if id == 0 || id == self.me || Species::of(id) != Species::Player {
             return;
         }
-        let rows = &self.grudges;
-        let i = rows
-            .iter()
-            .position(|&(who, _)| who == id)
-            .or_else(|| rows.iter().position(|&(who, _)| who == 0))
-            .or_else(|| (0..GRUDGE_ROWS).max_by_key(|&i| tick.wrapping_sub(rows[i].1)))
-            .unwrap_or(0);
-        self.grudges[i] = (id, tick);
+        self.grudges.mark(id, tick);
         if let Some(r) = self.rows.iter_mut().flatten().find(|r| r.track.id == id) {
             r.track.bare = false;
         }
@@ -1008,11 +1001,29 @@ impl Tracks {
     }
 }
 
-/// Is a blow still held against `id`?
-fn holds(grudges: &[(u32, u32); GRUDGE_ROWS], id: u32, tick: u32) -> bool {
-    grudges
-        .iter()
-        .any(|&(who, at)| who == id && who != 0 && tick.wrapping_sub(at) < GRUDGE_TICKS)
+/// Players something is remembered of, and since when: a blow, a hello, an
+/// invite. Id 0 is a free row; a full table forgets the oldest.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Marks([(u32, u32); MARK_ROWS]);
+
+impl Marks {
+    pub fn mark(&mut self, id: u32, tick: u32) {
+        let rows = &self.0;
+        let i = rows
+            .iter()
+            .position(|&(who, _)| who == id)
+            .or_else(|| rows.iter().position(|&(who, _)| who == 0))
+            .or_else(|| (0..MARK_ROWS).max_by_key(|&i| tick.wrapping_sub(rows[i].1)))
+            .unwrap_or(0);
+        self.0[i] = (id, tick);
+    }
+
+    /// Marked less than `within` ticks ago?
+    pub fn fresh(&self, id: u32, tick: u32, within: u32) -> bool {
+        self.0
+            .iter()
+            .any(|&(who, at)| who == id && who != 0 && tick.wrapping_sub(at) < within)
+    }
 }
 
 /// Nothing in hand to be afraid of: empty hands, anything that is no weapon
@@ -1318,22 +1329,23 @@ mod tests {
     /// newest.
     #[test]
     fn a_grudge_lapses_and_the_oldest_makes_room() {
+        let held = |t: &Tracks, id, tick| t.grudges.fresh(id, tick, GRUDGE_TICKS);
         let mut t = Tracks::new();
         t.reset(1, 1);
         t.grudge(1, 5);
-        assert!(!holds(&t.grudges, 1, 5), "never against myself");
+        assert!(!held(&t, 1, 5), "never against myself");
         t.grudge(mob::mob_id(0), 5);
-        assert!(!holds(&t.grudges, mob::mob_id(0), 5), "nor a beast");
+        assert!(!held(&t, mob::mob_id(0), 5), "nor a beast");
         t.grudge(2, 10);
-        assert!(holds(&t.grudges, 2, 9 + GRUDGE_TICKS));
-        assert!(!holds(&t.grudges, 2, 10 + GRUDGE_TICKS));
+        assert!(held(&t, 2, 9 + GRUDGE_TICKS));
+        assert!(!held(&t, 2, 10 + GRUDGE_TICKS));
         t.forget();
-        assert!(holds(&t.grudges, 2, 11), "through my own death");
-        for i in 0..GRUDGE_ROWS as u32 {
+        assert!(held(&t, 2, 11), "through my own death");
+        for i in 0..MARK_ROWS as u32 {
             t.grudge(100 + i, 20 + i);
         }
-        assert!(!holds(&t.grudges, 2, 40));
-        assert!(holds(&t.grudges, 100, 40) && holds(&t.grudges, 99 + GRUDGE_ROWS as u32, 40));
+        assert!(!held(&t, 2, 40));
+        assert!(held(&t, 100, 40) && held(&t, 99 + MARK_ROWS as u32, 40));
     }
 
     /// A seen track standing at `(x, z)`, in sight or not.

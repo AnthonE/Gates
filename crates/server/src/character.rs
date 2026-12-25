@@ -220,6 +220,9 @@ pub struct Character {
     pub traits: Traits,
     pub quirks: Vec<String>,
     pub goal: String,
+    /// With nobody on its team it waits at THE GATE and offers newcomers to
+    /// team up (`agent::greet`).
+    pub host: bool,
 }
 
 impl Character {
@@ -232,6 +235,7 @@ impl Character {
             traits: Traits::MID,
             quirks: Vec::new(),
             goal: String::new(),
+            host: false,
         }
     }
 
@@ -261,6 +265,7 @@ struct Sketch {
     traits: [Option<u8>; 7],
     quirks: Option<Vec<String>>,
     goal: Option<String>,
+    host: Option<bool>,
 }
 
 /// Printable, one line, cut at `max` bytes on a character boundary.
@@ -300,6 +305,12 @@ impl Sketch {
         if let Some(k) = o.get("kind").filter(|k| !k.is_null()) {
             let word = k.as_str().ok_or_else(|| format!("{at}.kind is a string"))?;
             s.kind = Some(Kind::parse(word).unwrap_or(Kind::Other));
+        }
+        if let Some(h) = o.get("host").filter(|h| !h.is_null()) {
+            s.host = Some(
+                h.as_bool()
+                    .ok_or_else(|| format!("{at}.host is true or false"))?,
+            );
         }
         if let Some(t) = o.get("traits").filter(|t| !t.is_null()) {
             let t = t
@@ -349,12 +360,15 @@ impl Sketch {
             traits,
             quirks: self.quirks.clone().or_else(|| under.quirks.clone()),
             goal: self.goal.clone().or_else(|| under.goal.clone()),
+            host: self.host.or(under.host),
         }
     }
 }
 
 /// The keys a character table may hold.
-const CHARACTER_KEYS: [&str; 6] = ["name", "kind", "persona", "traits", "quirks", "goal"];
+const CHARACTER_KEYS: [&str; 7] = [
+    "name", "kind", "persona", "traits", "quirks", "goal", "host",
+];
 
 /// A character file: the culture, and the bodies it names.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -458,6 +472,7 @@ impl Cast {
             traits,
             quirks,
             goal: sketch.goal.unwrap_or_default(),
+            host: sketch.host.unwrap_or_default(),
         }
     }
 }
@@ -486,6 +501,21 @@ mod tests {
         meek.0[Trait::Honesty as usize] = 100;
         assert_eq!(meek.temperament(), Temperament::Passive);
         assert_eq!(meek.knobs().raid, RaidWhen::Never);
+    }
+
+    /// `host` is a key like any other: a culture's, a named body's, and a
+    /// word that is not a yes or a no is refused.
+    #[test]
+    fn a_host_is_named_in_its_character() {
+        let host = |toml: &str, name: &str| {
+            Cast::parse(toml, false).map(|c| c.for_body(name, None, false).host)
+        };
+        assert_eq!(host("host = true", "Flint"), Ok(true));
+        assert_eq!(host("goal = 'x'", "Flint"), Ok(false));
+        let fleet = "host = true\n[members.\"A-2\"]\nhost = false";
+        assert_eq!(host(fleet, "A-1"), Ok(true));
+        assert_eq!(host(fleet, "A-2"), Ok(false));
+        assert!(host("host = 'yes'", "Flint").is_err());
     }
 
     #[test]

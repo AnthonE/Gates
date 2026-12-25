@@ -21,7 +21,8 @@
 //! the stairs between a base's floors ([`floors`]), and the clan it may
 //! belong to: its crew, its job in it and its guild ([`society`]), and the
 //! crew's vending machine ([`shop`]), and what a goal that came to
-//! nothing looked like, for a bug report ([`trace`]).
+//! nothing looked like, for a bug report ([`trace`]). [`greet`] is what it
+//! says to a person it does not know.
 //! `explorer.rs` stays the orchestrator; these modules never drain
 //! `ClientCore`'s event rings — `Survivor::event_with` is the one reader
 //! and hands them facts.
@@ -39,6 +40,7 @@ pub mod doors;
 pub mod far;
 pub mod floors;
 pub mod gate;
+pub mod greet;
 pub mod hands;
 pub mod home;
 pub mod intent;

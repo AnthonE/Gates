@@ -706,7 +706,7 @@ impl Goal {
             Goal::Invite => "Invite the player beside you to your team.".into(),
             Goal::Follow => "Stay with a teammate; fight their attackers.".into(),
             Goal::Meet => {
-                "Walk to THE GATE and wait for your friend there, then team up.".into()
+                "Walk to THE GATE and wait there for your friend, or as its host for a newcomer, then team up.".into()
             }
             Goal::Deliver => "Put the pack in the team's box.".into(),
             Goal::SupplyWood => "Chop wood, then put it in the team's box.".into(),
@@ -1564,6 +1564,9 @@ pub struct HeardLine {
     pub channel: protocol::Channel,
     /// This body's own line, come back from the shard.
     pub me: bool,
+    /// Its eyes had the speaker within [`crate::explorer::ASKED_M`] as they
+    /// said it.
+    pub near: bool,
     pub text: protocol::ChatText,
     /// Said out loud and transcribed (proximity voice, `agent_voice.rs`),
     /// not typed. A transcription can mishear.
@@ -1581,6 +1584,7 @@ impl HeardLine {
         agent: false,
         channel: protocol::Channel::Local,
         me: false,
+        near: false,
         text: protocol::ChatText::EMPTY,
         voice: false,
         more: false,
@@ -2220,6 +2224,9 @@ pub struct Summary {
     pub team: TeamSense,
     /// Its friend (`--friend`), if it has one.
     pub friend: FriendSense,
+    /// It hosts THE GATE (`host = true` in its character), has nobody on its
+    /// team and is fit to wait there for a newcomer.
+    pub hosting: bool,
     /// Its society (`--society`), if it is in one.
     pub society: SocietySense,
     /// A turncoat's standing (`Turn`); `Loyal` for every other body.
@@ -2433,6 +2440,7 @@ impl Summary {
             near_len: 0,
         },
         friend: FriendSense::NONE,
+        hosting: false,
         society: SocietySense::NONE,
         turn: Turn::Loyal,
         home_holds: [(Name::EMPTY, 0); SUMMARY_HOME_HOLDS],
@@ -2806,6 +2814,9 @@ impl Summary {
         // nothing for it.
         if self.society.set {
             v["society"] = self.society.json();
+        }
+        if self.hosting {
+            v["hosting"] = json!(true);
         }
         v
     }
@@ -4026,7 +4037,11 @@ impl Scripted {
                     }
                 }
                 protocol::Channel::Local => self.asked |= orders::asks_to_team(text),
-                protocol::Channel::Global => {}
+                // Where a person's chat starts: asked of the whole island,
+                // it is asked of whoever stands by them.
+                protocol::Channel::Global => {
+                    self.asked |= line.near && orders::wants_a_team(text);
+                }
             }
         }
     }
@@ -4137,6 +4152,10 @@ impl Scripted {
             if s.team.mates == 0 {
                 self.reply("come closer, or press N on me");
             }
+        }
+        // A host with nobody on its team: THE GATE, where newcomers come.
+        if s.hosting && s.offers(Goal::Meet) {
+            return (Goal::Meet, "scripted: waiting at THE GATE for a newcomer");
         }
         // A turncoat whose hearth was taken: it waits to be taken on, and
         // once nobody has, walks to THE GATE to play alone.
@@ -5778,6 +5797,19 @@ mod tests {
             Goal::Explore,
             "an agent asked"
         );
+        // On global chat, where a person's starts, only from beside it.
+        for (near, text, goal) in [
+            (false, "team?", Goal::Explore),
+            (true, "my team got raided", Goal::Explore),
+            (true, "team?", Goal::Invite),
+        ] {
+            s.heard.clear();
+            s.heard.push(HeardLine {
+                near,
+                ..heard(protocol::Channel::Global, text, false)
+            });
+            assert_eq!(scripted.decide(&s).unwrap().goal, goal, "{near} {text}");
+        }
     }
 
     /// Hurt: heal when nobody is about, run only when nearly done, and

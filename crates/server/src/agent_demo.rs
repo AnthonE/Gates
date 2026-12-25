@@ -525,6 +525,8 @@ impl MindArgs {
             society: None,
             code_doors: false,
             tactics: self.tactics,
+            neighbour: false,
+            host: self.character.as_ref().is_some_and(|c| c.host),
         }
     }
 

@@ -230,6 +230,91 @@ pub fn asks_to_team(text: &[u8]) -> bool {
     words(text).any(|w| is(w, &["team", "join", "invite", "squad", "group", "duo"]))
 }
 
+/// A person asking the whole island for a team. Global chat carries talk
+/// of teams that asks for nothing (`my team got raided`), so the word alone
+/// is not enough: a question, a word of asking, or the word by itself.
+pub fn wants_a_team(text: &[u8]) -> bool {
+    asks_to_team(text)
+        && (text.contains(&b'?')
+            || words(text).count() == 1
+            || words(text).any(|w| {
+                is(
+                    w,
+                    &[
+                        "anyone", "anybody", "someone", "want", "wanna", "need", "looking", "lf",
+                        "lfg", "can", "pls", "please",
+                    ],
+                )
+            }))
+}
+
+/// What a question on global chat is about ([`asks`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Asks {
+    Wood,
+    Stone,
+    Cloth,
+    Bag,
+    Door,
+    Food,
+    Water,
+    Gate,
+    Base,
+}
+
+/// A newcomer's question: how, where or what, and one of the things the
+/// first hour is made of. A line with no question mark is one only when it
+/// opens with the asking (`where is stone`, `hey how do i get wood`):
+/// `thats how i lost my base` asks nothing. The first thing named is what
+/// it is about, and a sleeping bag outranks what it is made of.
+pub fn asks(text: &[u8]) -> Option<Asks> {
+    const ASKING: [&str; 9] = [
+        "how", "hows", "where", "wheres", "what", "whats", "how2", "whr", "wat",
+    ];
+    const OPENERS: [&str; 10] = [
+        "hey", "hi", "hello", "yo", "so", "ok", "but", "guys", "anyone", "uh",
+    ];
+    let asking = |w: &[u8]| is(w, &ASKING);
+    let mut said = words(text).filter(|w| !is(w, &OPENERS));
+    let opens = said.next().is_some_and(asking);
+    if !opens && !(text.contains(&b'?') && words(text).any(asking)) {
+        return None;
+    }
+    // `what a base` is praise.
+    let praise = words(text)
+        .zip(words(text).skip(1))
+        .any(|(a, b)| is(a, &["what"]) && is(b, &["a", "an"]));
+    if praise {
+        return None;
+    }
+    let mut about = None;
+    for w in words(text) {
+        let a = if is(w, &["bag", "bags"]) {
+            return Some(Asks::Bag);
+        } else if is(w, &["wood", "logs"]) {
+            Asks::Wood
+        } else if is(w, &["stone", "stones"]) {
+            Asks::Stone
+        } else if is(w, &["cloth", "hemp"]) {
+            Asks::Cloth
+        } else if is(w, &["door", "doors"]) {
+            Asks::Door
+        } else if is(w, &["food", "eat"]) {
+            Asks::Food
+        } else if is(w, &["water", "drink"]) {
+            Asks::Water
+        } else if is(w, &["gate"]) {
+            Asks::Gate
+        } else if is(w, &["base"]) {
+            Asks::Base
+        } else {
+            continue;
+        };
+        about = about.or(Some(a));
+    }
+    about
+}
+
 /// A teammate asking to be healed (`heal me`, `need a bandage`, `I'm
 /// hurt`): no order, but one of the signs that offers `heal:m<k>` for them
 /// (`explorer`'s `sense_hurt_mates`), since the shard sends nobody's hp
@@ -394,6 +479,54 @@ mod tests {
         assert!(asks_to_team(b"can I JOIN you"));
         assert!(!asks_to_team(b"teammate"));
         assert!(!asks_to_team(b"hello"));
+    }
+
+    #[test]
+    fn a_team_is_asked_of_the_island_not_talked_about() {
+        for yes in [
+            "team?",
+            "team",
+            "anyone wanna team",
+            "looking for a group",
+            "can I join someone",
+        ] {
+            assert!(wants_a_team(yes.as_bytes()), "{yes}");
+        }
+        for no in [
+            "my team got raided",
+            "we join up at dawn",
+            "any teammates?",
+            "steam?",
+        ] {
+            assert!(!wants_a_team(no.as_bytes()), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_newcomers_question_is_told_from_talk() {
+        for (text, want) in [
+            ("where is stone", Some(Asks::Stone)),
+            ("hey how do i get wood", Some(Asks::Wood)),
+            ("i need cloth, where?", Some(Asks::Cloth)),
+            ("how do I make a sleeping bag from cloth", Some(Asks::Bag)),
+            ("WHERE'S THE GATE?", Some(Asks::Gate)),
+            ("what do i eat", Some(Asks::Food)),
+            ("how to drink water", Some(Asks::Water)),
+            ("whats a good base", Some(Asks::Base)),
+            ("how do i lock a door", Some(Asks::Door)),
+            // Talk, and words that only hold one of ours.
+            ("thats how i lost my base", None),
+            ("what a base!", None),
+            ("got wood", None),
+            ("where is everyone", None),
+            ("where is brimstone", None),
+            ("how do i get driftwood", None),
+            ("somehow my door broke", None),
+            ("where is the underwater lab", None),
+            ("where can i investigate", None),
+        ] {
+            assert_eq!(asks(text.as_bytes()), want, "{text}");
+        }
     }
 
     #[test]

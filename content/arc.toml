@@ -263,7 +263,7 @@ at = [3.0, 0.0, -27.0]
 [[speaker.topic]]
 title = "WHO ARE YOU"
 lines = [
-    { text = "I keep the gate. Some days I think it keeps me. You woke on the sand like the rest of us. It would not take you either." },
+    { text = "I keep the gate. You woke on the sand like the rest of us. Wood, then stone, then a door with a lock on it, before dark. Nobody draws a weapon in here, and once you have been, you can wake here." },
 ]
 
 [[speaker.topic]]
@@ -319,6 +319,13 @@ id = "speaker.trader"
 name = "THE TRADER"
 site = "town"
 at = [0.0, 0.0, 35.0]
+
+# First, so it is what [E] on him asks.
+[[speaker.topic]]
+title = "WHERE DO I START"
+lines = [
+    { text = "Trees, then rocks, then cloth off the tall green plant. Sleep on a bag you made. Put a lock on the door. After that, come back with something worth buying." },
+]
 
 [[speaker.topic]]
 title = "GUNS"
