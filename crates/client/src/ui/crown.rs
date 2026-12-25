@@ -32,6 +32,9 @@ const OVER_S: f32 = LEAD_S + 15.0;
 pub const TAKEN_WITHIN_S: f32 = 8.0;
 /// Seconds the bodies it took are seen rising from outside.
 const BODIES_SEEN_S: f32 = 12.0;
+/// The card comes up this long after the hour, and stays this long.
+const CARD_FROM_S: f32 = 1.5;
+const CARD_S: f32 = 6.0;
 /// Long over.
 const LONG_AGO_S: f32 = 1e6;
 
@@ -339,23 +342,42 @@ impl Show {
         self.t < BODIES_SEEN_S
     }
 
+    /// When this player was last kept from the card by the death screen, in
+    /// seconds after the hour, from what it `was`. One who saw it out before
+    /// they died is not shown it again.
+    pub fn kept(&self, was: f32, dead: bool) -> f32 {
+        if dead && self.t < was.max(CARD_FROM_S) + CARD_S {
+            self.t
+        } else {
+            was.min(self.t)
+        }
+    }
+
     /// The card, and the seconds since it came up: to a player it took
-    /// (`aboard`), once the white clears.
-    pub fn card(&self, aboard: bool) -> Option<(f32, &'static str, &'static str)> {
-        let (from, title, under) = match (self.phase, self.ends) {
-            (Finale::Went, true) if aboard => (2.0, "IT TOOK YOU", ""),
-            (Finale::Went, true) => (1.5, "IT WENT WITHOUT YOU", "THE ISLAND ENDS IN A MINUTE"),
-            (Finale::Went, false) => (1.5, "IT WENT", ""),
-            (Finale::Failed, true) => (
-                1.5,
+    /// (`aboard`), once the white clears; to one who was dead ([`Self::kept`]),
+    /// once they are up, if the island still has the time.
+    pub fn card(&self, aboard: bool, kept: f32) -> Option<(f32, &'static str, &'static str)> {
+        let from = kept.max(if aboard { 2.0 } else { CARD_FROM_S });
+        // Past that the banner's own count is the one to read.
+        let minute = LEAD_S - from >= 45.0;
+        let (title, under) = match (self.phase, self.ends) {
+            (Finale::Went, true) if aboard => ("IT TOOK YOU", ""),
+            (Finale::Went, true) if minute => {
+                ("IT WENT WITHOUT YOU", "THE ISLAND ENDS IN A MINUTE")
+            }
+            (Finale::Went, true) => ("IT WENT WITHOUT YOU", ""),
+            (Finale::Went, false) => ("IT WENT", ""),
+            (Finale::Failed, true) if minute => (
                 "NOTHING WENT",
                 "IT WAS NOT FED  \u{b7}  THE ISLAND ENDS IN A MINUTE",
             ),
-            (Finale::Failed, false) => (1.5, "NOTHING WENT", "IT WAS NOT FED"),
+            (Finale::Failed, _) => ("NOTHING WENT", "IT WAS NOT FED"),
             _ => return None,
         };
-        (from..from + 6.0)
-            .contains(&self.t)
-            .then_some((self.t - from, title, under))
+        (from + CARD_S <= LEAD_S && (from..from + CARD_S).contains(&self.t)).then_some((
+            self.t - from,
+            title,
+            under,
+        ))
     }
 }

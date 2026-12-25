@@ -68,6 +68,9 @@ pub struct Crown {
     /// It took this player.
     me: bool,
     took: Vec<u32>,
+    /// How long the death screen kept the card from this player
+    /// (`Show::kept`).
+    kept: f32,
 }
 
 impl Crown {
@@ -104,6 +107,9 @@ impl Crown {
                 }
                 s
             });
+        if let Some(s) = self.show {
+            self.kept = s.kept(self.kept, core.dead);
+        }
         let Some(s) = self.show.filter(|s| s.holds()) else {
             self.looked = None;
             self.me = false;
@@ -128,8 +134,15 @@ impl Crown {
             self.took.clear();
             self.me = since <= show::TAKEN_WITHIN_S && crate::ui::arc::aboard(core);
         }
+        let mut rs = client_core::interp::RemoteState::default();
+        // One killed up there wakes elsewhere under the same id, and one whose
+        // client does not hold it still can walk off: either is a player on
+        // the island again, and is drawn. One out of range keeps its place.
+        self.took.retain(|&id| {
+            !core.interp.sample(id, core.render_tick(), &mut rs)
+                || (!rs.dead && sim_core::monument::on_crown(z, rs.x, rs.y, rs.z))
+        });
         if bodies && since <= show::TAKEN_WITHIN_S {
-            let mut rs = client_core::interp::RemoteState::default();
             for id in core.interp.ids() {
                 if id != core.player_id
                     && sim_core::mob::slot_of_id(id).is_none()
@@ -148,6 +161,14 @@ impl Crown {
     /// Whether it took this player.
     pub fn aboard(&self) -> bool {
         self.me
+    }
+
+    /// The card this player is owed now (`Show::card`), none over the death
+    /// screen.
+    pub fn card(&self, core: &ClientCore) -> Option<(f32, &'static str, &'static str)> {
+        self.show
+            .filter(|_| !core.dead)?
+            .card(self.aboard(), self.kept)
     }
 }
 
@@ -644,16 +665,24 @@ mod tests {
         core.predict.body.qy = q(z.floor_y + up, POS_Y_Q);
         core.predict.body.qz = q(z.z, POS_XZ_Q);
         for (id, up) in [(7, 25.0), (8, 0.0)] {
-            let e = protocol::EntityState {
-                id,
-                qx: q(z.x + 2.0, POS_XZ_Q),
-                qy: q(z.floor_y + up, POS_Y_Q),
-                qz: q(z.z, POS_XZ_Q),
-                ..Default::default()
-            };
-            core.interp.push(HOUR as u32, &e);
+            push(&mut core, id, up, 0, false);
         }
         core
+    }
+
+    /// The server's word for body `id`, `up` metres over the floor, `ticks`
+    /// after the hour.
+    fn push(core: &mut ClientCore, id: u32, up: f32, ticks: u32, dead: bool) {
+        let z = core.haven().ziggurat;
+        let e = protocol::EntityState {
+            id,
+            qx: ((z.x + 2.0) / POS_XZ_Q) as i32,
+            qy: ((z.floor_y + up) / POS_Y_Q) as i32,
+            qz: (z.z / POS_XZ_Q) as i32,
+            dead,
+            ..Default::default()
+        };
+        core.interp.push(HOUR as u32 + ticks, &e);
     }
 
     fn after(core: &mut ClientCore, crown: &mut Crown, t: f64) {
@@ -706,6 +735,60 @@ mod tests {
         let mut crown = Crown::default();
         crown.read(&core);
         assert!(crown.show.is_some() && crown.ride().is_none() && crown.lift(7).is_none());
+    }
+
+    /// A body it took is the crown's only while it lies there alive: killed
+    /// and awake again, or walked off, it is a player anyone can see.
+    #[test]
+    fn a_taken_body_that_leaves_the_pad_is_seen_again() {
+        for killed in [true, false] {
+            let mut core = island(0.0, 0.0);
+            let mut crown = Crown::default();
+            crown.read(&core);
+            push(&mut core, 7, 25.0, 5 * TICK_HZ, false);
+            after(&mut core, &mut crown, 6.0);
+            assert!(crown.lift(7).is_some(), "still up there");
+            if killed {
+                push(&mut core, 7, 25.0, 7 * TICK_HZ, true);
+                after(&mut core, &mut crown, 8.0);
+                assert_eq!(crown.lift(7), None, "dead on the pad");
+            }
+            push(&mut core, 7, 0.0, 9 * TICK_HZ, false);
+            for t in [10.0, 13.0, 74.0] {
+                after(&mut core, &mut crown, t);
+                assert_eq!(crown.lift(7), None, "{t} s, killed: {killed}");
+            }
+            // Back up there: it went without them.
+            push(&mut core, 7, 25.0, 75 * TICK_HZ, false);
+            after(&mut core, &mut crown, 76.0);
+            assert_eq!(crown.lift(7), None);
+        }
+    }
+
+    /// The death screen covers the card, so the card waits for it.
+    #[test]
+    fn a_player_dead_at_the_hour_is_told_when_they_wake() {
+        let mut core = island(0.0, -3.0);
+        let mut crown = Crown::default();
+        let title = |c: &Crown, core: &ClientCore| c.card(core).map(|c| c.1);
+        core.dead = true;
+        for i in -30..100 {
+            after(&mut core, &mut crown, i as f64 / 10.0);
+            assert_eq!(title(&crown, &core), None);
+        }
+        core.dead = false;
+        for t in [10.0, 15.0] {
+            after(&mut core, &mut crown, t);
+            assert_eq!(title(&crown, &core), Some("IT WENT WITHOUT YOU"), "{t}");
+        }
+        after(&mut core, &mut crown, 16.5);
+        assert_eq!(title(&crown, &core), None);
+        // Said once: dying after it does not bring it back.
+        core.dead = true;
+        after(&mut core, &mut crown, 20.0);
+        core.dead = false;
+        after(&mut core, &mut crown, 21.0);
+        assert_eq!(title(&crown, &core), None);
     }
 
     /// A strip grows from the stairs, turns both corners and closes at the

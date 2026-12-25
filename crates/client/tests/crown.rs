@@ -193,12 +193,20 @@ fn the_sky_and_the_card_know_whether_the_island_ends() {
     assert!(at(&went, 74.9).verdigris() > 0.99);
     assert!(at(&dark, 43.0).verdigris() > 0.99);
     assert_eq!(at(&dark, 120.0).verdigris(), 0.0);
-    let title = |a: &ArcView, t, aboard| at(a, t).card(aboard).map(|c| c.1);
+    let title = |a: &ArcView, t, aboard| at(a, t).card(aboard, 0.0).map(|c| c.1);
     assert_eq!(title(&went, 3.0, true), Some("IT TOOK YOU"));
     assert_eq!(title(&went, 3.0, false), Some("IT WENT WITHOUT YOU"));
     assert_eq!(title(&dark, 3.0, true), Some("NOTHING WENT"));
     assert_eq!(title(&went, 12.0, true), None);
     assert_eq!(title(&arc(WORK_COUNTDOWN, 100), -3.0, true), None);
+    // Late, to a player who was dead: it says a minute only while there is
+    // one, and nothing at the very end or long after.
+    let under = |a: &ArcView, up: f32| at(a, up as f64 + 1.0).card(false, up).map(|c| c.2);
+    for a in [&went, &dark] {
+        assert!(under(a, 10.0).unwrap().contains("ENDS IN A MINUTE"));
+        assert!(!under(a, 50.0).unwrap().contains("ENDS"));
+        assert_eq!((under(a, 72.0), under(a, 3_600.0)), (None, None));
+    }
 
     for a in [went, dark] {
         let mut a = a;
@@ -207,8 +215,8 @@ fn the_sky_and_the_card_know_whether_the_island_ends() {
             let s = at(&a, t as f64);
             assert_eq!(s.verdigris(), 0.0);
             assert!(!s.holds(), "nobody is taken");
-            assert!(s.card(true).is_none_or(|c| !c.1.contains("YOU")));
-            assert!(s.card(true).is_none_or(|c| !c.2.contains("ENDS")));
+            assert!(s.card(true, 0.0).is_none_or(|c| !c.1.contains("YOU")));
+            assert!(s.card(true, 0.0).is_none_or(|c| !c.2.contains("ENDS")));
         }
     }
 }

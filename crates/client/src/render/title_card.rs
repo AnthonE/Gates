@@ -134,10 +134,7 @@ pub fn card(
     if core.dead {
         st.was_in = None;
     }
-    let ending = crown
-        .as_ref()
-        .and_then(|c| c.show?.card(c.aboard()))
-        .filter(|_| !core.dead);
+    let ending = crown.as_ref().and_then(|c| c.card(core));
     if ending.is_some() != st.ending {
         st.ending = ending.is_some();
         for (e, _) in &roots {
