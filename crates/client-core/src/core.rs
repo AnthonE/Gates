@@ -3240,6 +3240,7 @@ impl ClientCore {
                 ceiling_len,
                 boost_knob,
                 boost_pct,
+                convoy_every,
             } => {
                 self.arc.count = total.min(sim_core::limits::MAX_WORKS as u8);
                 if let Some(w) = self.arc.works.get_mut(index as usize) {
@@ -3253,6 +3254,7 @@ impl ClientCore {
                     w.ceiling_len = ceiling_len;
                     w.boost_knob = boost_knob;
                     w.boost_pct = boost_pct;
+                    w.convoy_every = convoy_every;
                 }
                 self.arc.gen = self.arc.gen.wrapping_add(1);
             }

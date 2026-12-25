@@ -77,10 +77,11 @@ pub const WORK_EV_REKINDLED: u32 = 5;
 /// its fallback hour started it.
 pub const WORK_EV_COUNTDOWN: u32 = 6;
 /// Its convoy (`convoy.rs`): `c` is [`CONVOY_OUT`] when a column sets out
-/// for it, [`CONVOY_IN`] when the last of a column came in with its load.
+/// for it, over the low byte the road it is on (`convoy::point`), or
+/// [`CONVOY_IN`] when the last of a column came in with its load.
 pub const WORK_EV_CONVOY: u32 = 7;
 pub const WORK_EV_MAX: u32 = WORK_EV_CONVOY;
-/// `EV_WORK.c` under [`WORK_EV_CONVOY`].
+/// `EV_WORK.c` under [`WORK_EV_CONVOY`], its low byte.
 pub const CONVOY_OUT: u32 = 0;
 pub const CONVOY_IN: u32 = 1;
 /// No work is fed by convoys.
@@ -880,8 +881,7 @@ pub fn act(
                 inv_take(&mut p.inv, input.item, take);
                 w.got[i] += take;
                 events.push(EV_GAVE, p.id, (input.item as u32) << 16 | k as u32, take);
-                let share = (take as u64 * 10_000 / input.need.max(1) as u64).max(1);
-                points = points.saturating_add(share as u32);
+                points = points.saturating_add(share(take, input.need));
             }
             if points == 0 {
                 return refuse(events, REFUSE_A_NOTHING);
@@ -923,24 +923,27 @@ pub fn act(
 /// A convoy's carrier came in at work `k` (`convoy.rs`) with `load`: every
 /// stack of it the quota still wants goes on the work, as a deposit does,
 /// and the one that meets the quota starts its countdown (or lights it).
-/// Nobody is credited: no player put it in. Only while the work takes
-/// deposits; returns whether any of the load was taken.
+/// The credit is split among `escorts`, who saw it in, as if each had put
+/// their part in themselves; with none it is nobody's. Only while the work
+/// takes deposits.
 pub fn deliver(
     wc: &WorksContent,
     works: &mut Works,
     k: usize,
     load: &[crate::gather::ItemStack],
+    escorts: &[u32],
     tick: u64,
     events: &mut EventQueue,
-) -> bool {
+) {
     let Some(def) = wc.get(k).copied() else {
-        return false;
+        return;
     };
     let w = &mut works.w[k];
     if w.state != WORK_OPEN {
-        return false;
+        return;
     }
-    let mut took = false;
+    let mut points = 0u32;
+    let hands = escorts.len() as u32;
     for (i, input) in def.inputs.iter().enumerate().take(def.n_inputs as usize) {
         let have: u32 = load
             .iter()
@@ -948,16 +951,35 @@ pub fn deliver(
             .map(|s| s.count as u32)
             .sum();
         let take = have.min(input.need.saturating_sub(w.got[i]));
-        if take > 0 {
-            w.got[i] += take;
-            took = true;
+        if take == 0 {
+            continue;
+        }
+        w.got[i] += take;
+        points = points.saturating_add(share(take, input.need));
+        for (e, &id) in escorts.iter().enumerate() {
+            // The odd units go to the first of them.
+            let part = take / hands + u32::from((e as u32) < take % hands);
+            if part > 0 {
+                events.push(EV_GAVE, id, (input.item as u32) << 16 | k as u32, part);
+            }
         }
     }
-    if took && def.met(&w.got) {
+    if points == 0 {
+        return;
+    }
+    for &id in escorts {
+        w.credit(id, (points / hands).max(1));
+    }
+    if def.met(&w.got) {
         pay_off(&def, w, k, tick, 0, events);
         works.refresh(wc);
     }
-    took
+}
+
+/// What putting `take` toward a line of `need` is worth on the ledger, basis
+/// points of the line, never nothing.
+fn share(take: u32, need: u32) -> u32 {
+    (take as u64 * 10_000 / need.max(1) as u64).max(1) as u32
 }
 
 /// `p` puts up to `max` of the coin they carry through the exchange at work

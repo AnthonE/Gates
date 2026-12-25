@@ -1459,7 +1459,11 @@ pub use voice::{
 /// this one number.
 ///
 /// `SUB_WORK_DEF` carries one bit after `countdown`: the island ends
-/// `works::LAST_LEAD_TICKS` after this work's hour (`WorkDef::ends`).
+/// `works::LAST_LEAD_TICKS` after this work's hour (`WorkDef::ends`). It ends
+/// with a bit and, set, the 32-bit ticks between the convoys that feed it.
+///
+/// A convoy's `SUB_WORK` says which road over the low byte of its `by`
+/// (`sim_core::convoy::point`).
 ///
 /// `SUB_BEACON` (116) carries one of the island's announced things
 /// (`WireBeacon`, `sim_core::beacon`), and a bag's look admits

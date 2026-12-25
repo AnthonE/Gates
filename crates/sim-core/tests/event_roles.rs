@@ -6462,6 +6462,42 @@ fn a_work_names_itself_what_happened_and_who() {
     assert_eq!(w.works.w[0].points_of(BUILDER), 20_000, "two whole lines");
 }
 
+/// A convoy's `EV_WORK`: `c` is what it did, and over the low byte which
+/// way out of town its road runs, never a player; and its load's `EV_GAVE`
+/// is the one who walked it in, theirs as if they had put it in.
+#[test]
+fn a_convoy_names_its_road_and_pays_who_walked_it_in() {
+    use sim_core::convoy;
+    use sim_core::mob::CARRIER_SLOT0;
+    use sim_core::works::{WorksContent, CONVOY_IN, CONVOY_OUT, WORK_EV_CONVOY, WORK_OPEN};
+    let mut w = World::new(SEED);
+    w.mob = sim_core::mob::MobContent::probe_fixture();
+    w.works_def = WorksContent::probe_fixture();
+    w.works_def.defs[0].inputs[0].need = 900;
+    w.works_def.defs[0].inputs[1].need = 900;
+    w.works_def.defs[0].fallback_at = 1 << 40;
+    (w.works_def.convoy_work, w.works_def.convoy_carriers) = (0, 1);
+    w.works_def.convoy_every = 100_000;
+    w.works.w[0].state = WORK_OPEN;
+    w.tick(&[Command::Join { id: BUILDER }]);
+    w.tick = 100_000;
+    w.tick(&[]);
+    let ev = only(&w, EV_WORK);
+    let road = w.haven.roads[convoy::road_of(SEED, &w.haven, 1).expect("a town road")];
+    assert_eq!((ev.a, ev.b), (0, WORK_EV_CONVOY));
+    assert_eq!(ev.c, CONVOY_OUT | convoy::road_point(&road) << 8);
+    while count(&w, EV_WORK) == 0 || only(&w, EV_WORK).c & 0xff == CONVOY_OUT {
+        assert!(w.tick < 190_000, "it never came in");
+        w.players[0].body = w.mobs.m[CARRIER_SLOT0].body;
+        w.tick(&[]);
+    }
+    let ev = only(&w, EV_WORK);
+    assert_eq!((ev.a, ev.b, ev.c), (0, WORK_EV_CONVOY, CONVOY_IN));
+    let gave = w.events.entries().iter().filter(|e| e.code == EV_GAVE);
+    let gave: Vec<_> = gave.map(|e| (e.a, e.b, e.c)).collect();
+    assert_eq!(gave, [(BUILDER, 0, 3), (BUILDER, 1 << 16, 1)]);
+}
+
 /// A dry tank relights only on a tenth of a full one: less is refused and
 /// stays in the pack, so one unit cannot switch a ceiling on (and earn the
 /// rekindle) again and again. A tank still burning takes any amount.

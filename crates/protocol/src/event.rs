@@ -2506,6 +2506,9 @@ pub enum EventMsg {
         /// and to what per cent.
         boost_knob: u8,
         boost_pct: u16,
+        /// Ticks between the convoys that feed it (wire v159), 0 for none
+        /// (`sim_core::convoy::next_out`).
+        convoy_every: u32,
     },
     /// Work `index` now (wire v95): `sim_core::works::WORK_*`, its tank, the
     /// first `n` quota lines so far, the receiver's share (basis points of a
@@ -4928,6 +4931,15 @@ pub fn encode_event_work_def(
         }
         w.write(e.knob as u32, BOOST_KNOB_BITS)?;
         w.write(e.pct as u32, BOOST_PCT_BITS)?;
+    }
+    let every = if k == wc.convoy_work as usize && wc.convoy_carriers > 0 {
+        u32::try_from(wc.convoy_every).map_err(|_| WireError::Range)?
+    } else {
+        0
+    };
+    w.write((every > 0) as u32, 1)?;
+    if every > 0 {
+        w.write(every, 32)?;
     }
     Ok(w.finish())
 }
@@ -8137,6 +8149,7 @@ pub fn decode_event(buf: &[u8]) -> Result<EventMsg, WireError> {
             } else {
                 (NO_BOOST, 100)
             };
+            let convoy_every = if r.read(1)? == 1 { r.read(32)? } else { 0 };
             EventMsg::WorkDef {
                 total,
                 index,
@@ -8149,6 +8162,7 @@ pub fn decode_event(buf: &[u8]) -> Result<EventMsg, WireError> {
                 ceiling_len: lens[2],
                 boost_knob,
                 boost_pct,
+                convoy_every,
             }
         }
         SUB_WORK_STATE => {

@@ -68,6 +68,30 @@ pub fn span(hours: u32) -> String {
     }
 }
 
+/// Minutes, rounded up, as "1 h 20 m", "2 h" or "12 m".
+fn hours_minutes(left: f64) -> String {
+    let m = (left / MINUTE).ceil().max(0.0) as u32;
+    match (m / 60, m % 60) {
+        (0, m) => format!("{m} m"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} m"),
+    }
+}
+
+/// When the next convoy for `w` sets out (`sim_core::convoy::next_out`), if
+/// one will: only while it takes deposits, and it stops that a countdown's
+/// length before its own hour.
+pub fn next_convoy(w: &WorkView, now: f64) -> Option<String> {
+    let at = sim_core::convoy::next_out(
+        w.def.opens_at,
+        u64::from(w.convoy_every),
+        now.max(0.0) as u64,
+    )?;
+    let shut = w.def.fallback_at.saturating_sub(w.def.countdown);
+    (w.state == WORK_OPEN && at < shut)
+        .then(|| format!("NEXT CONVOY IN {}", hours_minutes(at as f64 - now)))
+}
+
 /// "in 5 h", then through the last hour "in 41:07", then "now".
 fn until(at: u64, now: f64) -> String {
     let left = at as f64 - now;
@@ -531,18 +555,32 @@ fn finale_line(w: &WorkView, what: u8, who: Option<&str>, aboard: bool) -> Optio
 }
 
 /// A convoy (`sim_core::convoy`) set out for work `index` (`CONVOY_OUT`), or
-/// the last of one came in with its load (`CONVOY_IN`).
+/// the last of one came in with its load (`CONVOY_IN`). One setting out
+/// says which way out of town its road runs, over the low byte.
 pub fn convoy_line(arc: &ArcView, index: u8, by: u32) -> Option<String> {
     let w = arc.works.get(index as usize).filter(|w| w.known)?;
     let name = w.name();
-    Some(match by {
+    Some(match by & 0xff {
         CONVOY_OUT => {
-            format!("A CONVOY IS ON THE ROAD TO {name} — see it in, or take what it carries")
+            let road = POINTS.get((by >> 8) as usize)?;
+            format!("A CONVOY IS ON THE {road} ROAD TO {name} — see it in, or take what it carries")
         }
         CONVOY_IN => format!("THE CONVOY IS IN AT {name}"),
         _ => return None,
     })
 }
+
+/// The compass by eighths, as `sim_core::convoy::point` counts them.
+pub const POINTS: [&str; 8] = [
+    "NORTH",
+    "NORTH-EAST",
+    "EAST",
+    "SOUTH-EAST",
+    "SOUTH",
+    "SOUTH-WEST",
+    "WEST",
+    "NORTH-WEST",
+];
 
 /// What [`event_line`] adds when the Gate opens.
 pub const VAULTS_CLAUSE: &str = " — the landmarks' vaults are unsealed";
