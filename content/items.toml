@@ -2078,3 +2078,16 @@ rarity = "very_rare"
 slot = "hand"
 class = "medical"
 description = "From a sealed door. Closes every wound at once, and leaves green in the blood."
+
+# Rust's supply signal: set off in the hand, it calls a plane to where you
+# stand (`mobs.toml` `[airdrop]`). Only the elite crates and the steel doors
+# hold one.
+[[item]]
+id = "item.signal"
+name = "Signal Can"
+stack = 1
+tier = 2
+rarity = "very_rare"
+slot = "hand"
+class = "tools"
+description = "Purple smoke. A plane drops a crate where you set it off, and the whole island is told."

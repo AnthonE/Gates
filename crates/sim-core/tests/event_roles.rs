@@ -6653,6 +6653,39 @@ fn a_payment_names_the_payer_the_outcome_and_the_tag() {
     assert_eq!((ev.a, ev.b, ev.c), (VICTIM, PAID_NO_BODY, 0x0102));
 }
 
+/// The coffer's two (`beacon::crack`): `EV_ARC_REFUSED` with its own code,
+/// then `EV_ARC_DID` naming who forced it.
+#[test]
+fn the_coffer_names_who_forced_it() {
+    use sim_core::beacon::{COFFER_SPOT, OP_CRACK};
+    use sim_core::works::{REFUSE_A_COFFER, WORK_OPEN};
+    let mut w = World::new(SEED);
+    w.works_def.count = 1;
+    w.works_def.defs[0].act = 2;
+    w.works_def.defs[0].fallback_at = u64::MAX;
+    w.beacon_def.coffer.count = 900;
+    w.tick(&[Command::Join { id: BUILDER }]);
+    let (x, y, z) = sim_core::spot::world(&w.haven, &COFFER_SPOT).expect("a ziggurat");
+    let mut up = Body::at(SEED, hv(SEED), x, z);
+    up.qy = sim_core::movement::quant_y(y);
+    let force = Command::Arc {
+        id: BUILDER,
+        op: OP_CRACK,
+        target: 0,
+        arg: 0,
+    };
+    w.players[0].body = up;
+    w.tick(&[force]);
+    let ev = only(&w, EV_ARC_REFUSED);
+    let c = (OP_CRACK as u32) << 8;
+    assert_eq!((ev.a, ev.b, ev.c), (BUILDER, REFUSE_A_COFFER, c));
+    w.works.w[0].state = WORK_OPEN;
+    w.players[0].body = up;
+    w.tick(&[force]);
+    let ev = only(&w, EV_ARC_DID);
+    assert_eq!((ev.a, ev.b, ev.c), (BUILDER, OP_CRACK as u32, 0));
+}
+
 /// `EV_ARC_DID: a = player, b = op, c = target << 8 | arg` for a word and a
 /// read (which teaches the stone's glyphs), then for each turn of a dial;
 /// and `EV_MECH_SOLVED: a = mechanism, b = solver` on the turn that shows

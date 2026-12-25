@@ -2973,23 +2973,25 @@ fn golden_event(fixture: &[u8], name: &str) {
                 decode_event(fixture).unwrap(),
                 EventMsg::Beacon {
                     index,
-                    beacon: Some(beacon)
+                    beacon: Some(beacon),
+                    cold: 0
                 },
                 "{name}"
             );
-            protocol::encode_event_beacon(index, Some(&beacon), &mut buf).unwrap()
+            protocol::encode_event_beacon(index, Some(&beacon), 0, &mut buf).unwrap()
         }
         "event_beacon_gone.bin" => {
-            let index = protocol::goldens::EVENT_BEACON_GONE;
+            let (index, cold) = protocol::goldens::EVENT_BEACON_GONE;
             assert_eq!(
                 decode_event(fixture).unwrap(),
                 EventMsg::Beacon {
                     index,
-                    beacon: None
+                    beacon: None,
+                    cold
                 },
                 "{name}"
             );
-            protocol::encode_event_beacon(index, None, &mut buf).unwrap()
+            protocol::encode_event_beacon(index, None, cold, &mut buf).unwrap()
         }
         "event_claim.bin" => {
             let (yours, blocked) = protocol::goldens::event_claim();

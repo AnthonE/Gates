@@ -438,15 +438,23 @@ pub const REFUSE_C_NO_WATER: u32 = 3;
 /// Salt water (water pass): the content refuses the sea to the mouth
 /// (`drink_water_salt` zero), or the vessel in hand holds salt — boil it.
 pub const REFUSE_C_SALT: u32 = 4;
+/// A signal (`beacon::call`): somebody's called crate is about already.
+pub const REFUSE_C_BUSY: u32 = 5;
+/// It is not set off in the town.
+pub const REFUSE_C_TOWN: u32 = 6;
+/// Too near something built, or on ground somebody else holds.
+pub const REFUSE_C_SETTLED: u32 = 7;
+/// Ground a crate cannot lie on.
+pub const REFUSE_C_GROUND: u32 = 8;
 /// The highest reason above — `DEATH_BY_MAX`'s posture for this ledger.
-/// The wire field is four bits, so a forged `reason` in 4..=15 fits the
+/// The wire field is four bits, so a forged `reason` past it fits the
 /// width (zero the encoder already refuses); the server refuses the whole
 /// out-of-domain range against this constant at the encode boundary
 /// (`server/core.rs`, NOW.md §5b). A **literal**, unlike `DEATH_BY_MAX`,
 /// because `protocol`'s domain scrape reads this block as text and its
 /// exempt list is a wire-pass edit; `tests/domain_ledger.rs` fails if the
 /// literal stops naming the ledger's top.
-pub const REFUSE_C_MAX: u32 = 4;
+pub const REFUSE_C_MAX: u32 = 8;
 
 /// The deepest a wound gets, in hp it owes: Rust's `bleeding` meter tops
 /// out at 100.

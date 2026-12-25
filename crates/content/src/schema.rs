@@ -1479,6 +1479,35 @@ pub struct Airdrop {
     pub early_container: String,
     pub early_rolls: u32,
     pub until_unlock: String,
+    /// The item that calls one, and how long that crate lies locked.
+    pub signal: String,
+    pub signal_lock_seconds: u32,
+}
+
+/// The ziggurat's coffer (`sim_core::beacon`, `mobs.toml` `[coffer]`).
+/// Optional: without it the one on the summit never opens.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Coffer {
+    /// From forced to open.
+    pub count_minutes: u32,
+    /// From opening until it can be forced again.
+    pub rest_minutes: u32,
+    /// The loot table it pays, `rolls` times over.
+    pub container: String,
+    pub rolls: u32,
+}
+
+/// The falling star (`sim_core::beacon`, `mobs.toml` `[star]`). Optional:
+/// without it none falls.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Star {
+    /// Only while a work holds this.
+    pub unlock: String,
+    /// One night in this many has one.
+    pub one_night_in: u32,
+    pub container: String,
 }
 
 /// Bare tickers only (CLAUDE.md wall 8) — the enum cannot spell `$ELO`.

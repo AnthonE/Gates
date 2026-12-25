@@ -1863,6 +1863,10 @@ pub fn structural(c: &Content) -> Result<(), String> {
         if a.jitter_minutes >= a.every_minutes {
             return Err("airdrop: jitter_minutes must be under every_minutes".into());
         }
+        item_exists(&a.signal, "airdrop: signal")?;
+        if !(10..=600).contains(&a.signal_lock_seconds) {
+            return Err("airdrop: signal_lock_seconds is 10-600".into());
+        }
         if !(10..=600).contains(&a.lock_seconds) || !(1..=120).contains(&a.mark_minutes) {
             return Err("airdrop: lock_seconds is 10-600, mark_minutes 1-120".into());
         }
@@ -1876,6 +1880,27 @@ pub fn structural(c: &Content) -> Result<(), String> {
             if !containers.contains(name) {
                 return Err(format!("airdrop: no loot table fills `{name}`"));
             }
+        }
+    }
+
+    if let Some(k) = &c.coffer {
+        if !(2..=60).contains(&k.count_minutes) || !(1..=1440).contains(&k.rest_minutes) {
+            return Err("coffer: count_minutes is 2-60, rest_minutes 1-1440".into());
+        }
+        if !(1..=8).contains(&k.rolls) {
+            return Err("coffer: rolls is 1-8".into());
+        }
+        if !containers.contains(&k.container) {
+            return Err(format!("coffer: no loot table fills `{}`", k.container));
+        }
+    }
+
+    if let Some(s) = &c.star {
+        if !(1..=100).contains(&s.one_night_in) {
+            return Err("star: one_night_in is 1-100".into());
+        }
+        if !containers.contains(&s.container) {
+            return Err(format!("star: no loot table fills `{}`", s.container));
         }
     }
 

@@ -352,9 +352,10 @@ fn main() {
     write_fixture(goldens::FIXTURES[204], &buf[..len]);
     // An announced thing, and its slot told empty (v159).
     let (index, beacon) = goldens::event_beacon();
-    let len = protocol::encode_event_beacon(index, Some(&beacon), &mut buf).unwrap();
+    let len = protocol::encode_event_beacon(index, Some(&beacon), 0, &mut buf).unwrap();
     write_fixture(goldens::FIXTURES[205], &buf[..len]);
-    let len = protocol::encode_event_beacon(goldens::EVENT_BEACON_GONE, None, &mut buf).unwrap();
+    let (index, cold) = goldens::EVENT_BEACON_GONE;
+    let len = protocol::encode_event_beacon(index, None, cold, &mut buf).unwrap();
     write_fixture(goldens::FIXTURES[206], &buf[..len]);
     // Whose ground you stand on (v159).
     let (yours, blocked) = goldens::event_claim();

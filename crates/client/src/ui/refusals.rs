@@ -184,7 +184,7 @@ pub const DEPLOY: [&str; 32] = [
 /// `EV_CONSUME_REFUSED`. So the sentences are worded to be true of
 /// whichever verb was pressed: only code 1 may name food, only code 3 may
 /// name water, and code 2 — the one both verbs reach — names neither.
-pub const CONSUME: [&str; 5] = [
+pub const CONSUME: [&str; 9] = [
     // Code 0 = "no refusal". Unreachable through `render::feed::drain`,
     // because the refusal ring never carries it, and unreachable through
     // `hud::feedback`, which reads the landed half off `Feed::consumed`.
@@ -195,6 +195,11 @@ pub const CONSUME: [&str; 5] = [
     // The water pass (v131): the sea is not for the mouth, or the vessel
     // in hand holds salt.
     "that's salt water — boil it at a fire first",
+    // A signal's (`beacon::call`): it is still in your hand.
+    "a plane has been called already — wait until its crate is gone",
+    "not inside the town",
+    "too close to a building, or to somebody else's base",
+    "a crate cannot land here — find level, open ground",
 ];
 
 /// `sim_core::gather`'s `REFUSE_G_*: u32` — a gather swing the node
@@ -309,7 +314,7 @@ pub fn casino(code: u8) -> String {
 pub fn arc(code: u8) -> String {
     use sim_core::works::*;
     match code as u32 {
-        REFUSE_A_REACH => "step up to the work".into(),
+        REFUSE_A_REACH => "step up to it".into(),
         REFUSE_A_SEALED => "it is sealed — nothing goes in now".into(),
         // The sim says the same for fuel short of a dry tank's minimum.
         REFUSE_A_NOTHING => {
@@ -321,7 +326,8 @@ pub fn arc(code: u8) -> String {
         REFUSE_A_RESTING => "the lock is resting — somebody opened it a while ago".into(),
         REFUSE_A_SHUT => "the exchange is not lit — nothing leaves the island yet".into(),
         REFUSE_A_CAP => "nothing more can leave with you this wipe".into(),
-        REFUSE_A_COUNTING => "its quota is met — it is counting down".into(),
+        REFUSE_A_COUNTING => "it is already counting down".into(),
+        REFUSE_A_COFFER => "it is shut and cold".into(),
         _ => "it does not answer".into(),
     }
 }

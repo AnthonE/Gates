@@ -412,6 +412,34 @@ container = "supply"
 early_container = "green"
 early_rolls = 2
 until_unlock = "unlock.gunpowder"
+# Set off in the hand, it calls a plane of its own to where its holder stands,
+# and the island is told where. The crate is the scheduled one's, shut for
+# less: whoever called it is already there.
+signal = "item.signal"
+signal_lock_seconds = 60
+
+# ── The coffer on the ziggurat ─────────────────────────────────────────────
+# It stands on the summit all wipe, up five open flights with no card door on
+# the way. From act II anyone may force it: the whole island is told, it
+# counts for `count_minutes` whether or not they stay, and opens for whoever
+# holds the summit. Then it rests. It never counts into the wipe's last day,
+# when THE BROKEN CROWN has the summit (`beacon::coffer_wakes`). It pays the
+# sanctum's crates, two of them, for a fight instead of a red card.
+[coffer]
+count_minutes = 15
+rest_minutes = 60
+container = "elite"
+rolls = 2
+
+# ── The falling star ───────────────────────────────────────────────────────
+# While THE OBSERVATORY burns, one night in `one_night_in` something comes
+# down in the middle of the dark, where a crate might have. It hurts nobody
+# and is anybody's. A night is ten minutes of an eighty-minute day, so that is
+# about six a real day, for as long as somebody feeds the lamps.
+[star]
+unlock = "unlock.starlight"
+one_night_in = 3
+container = "star"
 
 # ---------------------------------------------------------------------------
 

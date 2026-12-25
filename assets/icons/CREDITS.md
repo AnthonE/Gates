@@ -216,10 +216,12 @@ more (`ci/bake_icons.py` fetches from GitHub).
 | `grade_stone.png` | `ci/icons/grade_icons.py` (ours) |
 | `grade_wood.png` | `ci/icons/grade_icons.py` (ours) |
 | `green_keycard.png` | `ci/icons/keycards.py` (ours) |
+| `map_coffer.png` | `ci/icons/map_coffer.svg` (ours) |
 | `map_drop.png` | `ci/icons/map_drop.svg` (ours) |
 | `map_plane.png` | `ci/icons/map_plane.svg` (ours) |
 | `map_player.png` | `ci/icons/map_player.svg` (ours) |
 | `map_shop.png` | `ci/icons/map_shop.svg` (ours) |
+| `map_star.png` | `ci/icons/map_star.svg` (ours) |
 | `red_keycard.png` | `ci/icons/keycards.py` (ours) |
 | `shape_doorway.png` | `ci/icons/shape_doorway.svg` (ours) |
 | `shape_floor.png` | `ci/icons/shape_floor.svg` (ours) |
@@ -251,4 +253,5 @@ more (`ci/bake_icons.py` fetches from GitHub).
 | `berry_seed.png` | `ci/icons/crops.py` (ours) |
 | `humming_blade.png` | `lorc/broadsword`, the longsword's recoloured |
 | `still_helm.png` | `lorc/visored-helm`, the coffee can's recoloured |
+| `signal_can.png` | `ci/icons/signal_can.py` (ours) |
 | `bright_draught.png` | `lorc/standing-potion`, the tonic's recoloured |

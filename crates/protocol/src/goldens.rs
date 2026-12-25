@@ -578,8 +578,8 @@ pub fn event_beacon() -> (u8, crate::WireBeacon) {
     )
 }
 
-/// The slot told empty.
-pub const EVENT_BEACON_GONE: u8 = 3;
+/// A slot told empty, and the tick until which it is cold.
+pub const EVENT_BEACON_GONE: (u8, u32) = (3, 0x0015_9ABC);
 
 /// The sky/clock event: a storm forced mid-fade, the clock pushed to dusk.
 pub fn event_env() -> sim_core::weather::Env {

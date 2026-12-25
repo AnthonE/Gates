@@ -740,7 +740,10 @@ fn container_grid(
         crate::render::audio::scatter_occupant(world, core.cont_handle)
             .map_or(container_title(kind), world_container_title)
     } else if supply_crate(kind, core.cont_handle, core.bags.entries()) {
-        crate::ui::beacon::CRATE_NAME
+        let mut bags = core.bags.entries().iter();
+        bags.find(|b| b.id == core.cont_handle).map_or("", |b| {
+            crate::ui::beacon::name(crate::ui::beacon::slot_of(&core.beacons, b))
+        })
     } else {
         container_title(kind)
     };
@@ -2975,7 +2978,10 @@ fn use_item(
         UseAs::Consume => {
             // A bandage is held and wrapped on (Rust's `MedicalTool`), not
             // used out of the pack.
-            if core.catalog.row(stack.item as usize).use_ticks > 0 {
+            // Nor is a plane called by a stray click on a slot.
+            let signal =
+                crate::ui::hold::held(&core.catalog, stack) == crate::ui::hold::Held::Signal;
+            if signal || core.catalog.row(stack.item as usize).use_ticks > 0 {
                 ui.say("hold it in your hand and left click to use it".to_string());
                 return;
             }

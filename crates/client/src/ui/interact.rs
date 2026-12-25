@@ -187,6 +187,9 @@ pub enum Verb {
     /// nothing: the wire does not say whose a bag is, and nothing is yours
     /// to do there.
     SleepingBag,
+    /// The ziggurat's coffer (`sim_core::beacon`): `lit` while it may be
+    /// forced. By nearness ([`resolve_coffer`]).
+    Coffer,
 }
 
 /// A power part's name, by archetype, for its prompt and the wire tool's.
@@ -269,6 +272,7 @@ impl Verb {
             // own resolver, never scored against a deployable.
             Verb::Heal => 29,
             Verb::SleepingBag => 30,
+            Verb::Coffer => 31,
         }
     }
 
@@ -311,6 +315,7 @@ impl Verb {
             Verb::Switch => "SWITCH",
             Verb::Part => "POWER PART",
             Verb::SleepingBag => "SLEEPING BAG",
+            Verb::Coffer => "COFFER",
         }
     }
 }
@@ -322,8 +327,9 @@ pub struct Pick {
     /// A bag that is a killed animal's carcass names the species
     /// (`WireBag::species`, v84), so the prompt says what is lying there.
     pub species: Option<u8>,
-    /// A bag that is an opened supply crate (`WireBag::is_crate`, v159).
-    pub supply: bool,
+    /// A bag that is an opened crate (`WireBag::is_crate`, v159), and whose:
+    /// its slot (`ui::beacon::slot_of`), a plane's until the caller says.
+    pub supply: Option<usize>,
     /// The archetype of the record this pick resolved, exactly as the
     /// deploy sync named it (`ARCH_BAG` for a bag, which arrives on its
     /// own lane and has no deploy record). Carried so the access verb can
@@ -387,6 +393,8 @@ pub struct Pick {
     /// to take, and a recycler that pays the safe zone's share. Stamped by
     /// the caller, as `lit` is, from [`town_station`].
     pub public: bool,
+    /// Minutes until a `Verb::Coffer` can be forced again, 0 for no known hour.
+    pub mins: u16,
     /// Offers a speaker has that this player can still take
     /// (`ui::offer::open_count`), so the prompt says there is something to
     /// be had. Stamped by the caller, as `lit` is.
@@ -731,7 +739,18 @@ impl Pick {
                     "SWING A BLADE TO BUTCHER"
                 }
             ),
-            Verb::Bag if self.supply => format!("[E] OPEN {}", crate::ui::beacon::CRATE_NAME),
+            Verb::Bag if self.supply == Some(sim_core::beacon::BEACON_STAR) => {
+                "[E] SEARCH THE FALLEN ROCK".to_string()
+            }
+            Verb::Bag if self.supply.is_some() => format!(
+                "[E] OPEN {}",
+                crate::ui::beacon::name(self.supply.unwrap_or_default())
+            ),
+            Verb::Coffer if self.lit => "[E] FORCE THE COFFER".to_string(),
+            Verb::Coffer if self.mins > 0 => {
+                format!("COFFER  ·  SHUT AND COLD FOR {} MIN", self.mins)
+            }
+            Verb::Coffer => "COFFER  ·  SHUT AND COLD".to_string(),
             Verb::Crate if self.occupant == Occupant::Vault as u8 && !self.lit => {
                 VAULT_SEALED_LINE.to_string()
             }
@@ -961,6 +980,34 @@ pub fn resolve_work(
             verb: Verb::Work,
             handle: k as u32,
             d2,
+            ..Pick::default()
+        },
+        None => Pick::default(),
+    }
+}
+
+/// The ziggurat's coffer, or a `None` pick while it counts, stands open or
+/// is out of the sim's own reach.
+pub fn resolve_coffer(
+    [x, y, z]: [f32; 3],
+    haven: &sim_core::terrain::Haven,
+    mark: Option<&protocol::WireBeacon>,
+    cold: u32,
+    tick: f64,
+) -> Pick {
+    use crate::ui::beacon::Coffer;
+    use sim_core::beacon::{COFFER_REACH_M, COFFER_SPOT};
+    if !sim_core::spot::within(haven, &COFFER_SPOT, x, y, z, COFFER_REACH_M) {
+        return Pick::default();
+    }
+    match crate::ui::beacon::coffer(mark, cold, tick) {
+        Some(c) => Pick {
+            verb: Verb::Coffer,
+            lit: c == Coffer::Force,
+            mins: match c {
+                Coffer::Cold(Some(m)) => m,
+                _ => 0,
+            },
             ..Pick::default()
         },
         None => Pick::default(),
@@ -1478,7 +1525,7 @@ impl Best {
         out.aimed = aimed;
         // Only a bag's branch names what it is; any other winner clears it.
         out.species = None;
-        out.supply = false;
+        out.supply = None;
         true
     }
 }
@@ -1681,7 +1728,7 @@ pub fn resolve(
         out.arch = ARCH_BAG;
         out.handle = bag.id;
         out.species = bag.species();
-        out.supply = bag.is_crate();
+        out.supply = bag.is_crate().then_some(sim_core::beacon::BEACON_PLANE);
         out.cx = 0;
         out.cz = 0;
         out.level = 0;

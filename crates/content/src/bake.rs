@@ -76,6 +76,7 @@ pub fn container_index(name: &str) -> Option<usize> {
         "food" => sim_core::loot::LOOT_FOOD,
         "vault" => sim_core::loot::LOOT_VAULT,
         "supply" => sim_core::loot::LOOT_SUPPLY,
+        "star" => sim_core::loot::LOOT_STAR,
         _ => return None,
     })
 }
@@ -3049,19 +3050,41 @@ impl Content {
         })
     }
 
-    /// The supply drop (`[airdrop]`), in ticks, or `BeaconDef::INERT` for a
-    /// set without one. Validate bounded every number.
-    pub fn bake_airdrop(&self) -> Result<sim_core::beacon::BeaconDef, String> {
-        let Some(a) = &self.airdrop else {
-            return Ok(sim_core::beacon::BeaconDef::INERT);
-        };
+    /// The announced things (`[airdrop]`, `[coffer]`, `[star]`), in ticks, each inert
+    /// for a set without its table. Validate bounded every number.
+    pub fn bake_beacons(&self) -> Result<sim_core::beacon::BeaconDef, String> {
         let table = |name: &str| {
             container_index(name)
                 .map(|i| i as u8)
-                .ok_or_else(|| format!("airdrop: no container `{name}`"))
+                .ok_or_else(|| format!("mobs.toml: no container `{name}`"))
         };
         let seconds = |s: u32| s as u64 * TICK_HZ as u64;
+        let mut def = sim_core::beacon::BeaconDef::INERT;
+        if let Some(k) = &self.coffer {
+            def.coffer = sim_core::beacon::CofferDef {
+                count: seconds(k.count_minutes * 60),
+                rest: seconds(k.rest_minutes * 60),
+                container: table(&k.container)?,
+                rolls: k.rolls as u8,
+            };
+        }
+        if let Some(s) = &self.star {
+            def.star = sim_core::beacon::StarDef {
+                nights: s.one_night_in,
+                unlock: self
+                    .unlock_code(&s.unlock)
+                    .ok_or_else(|| format!("star: no work unlocks `{}`", s.unlock))?,
+                container: table(&s.container)?,
+            };
+        }
+        let Some(a) = &self.airdrop else {
+            return Ok(def);
+        };
         Ok(sim_core::beacon::BeaconDef {
+            signal: self
+                .item_index(&a.signal)
+                .ok_or_else(|| format!("airdrop: `{}` is not an item", a.signal))?,
+            signal_lock: seconds(a.signal_lock_seconds),
             first: seconds(a.first_minutes * 60),
             every: seconds(a.every_minutes * 60),
             jitter: seconds(a.jitter_minutes * 60),
@@ -3077,7 +3100,7 @@ impl Content {
                     a.until_unlock
                 )
             })?,
-            near: None,
+            ..def
         })
     }
 

@@ -1977,10 +1977,13 @@ impl Default for SkinCatalog {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EventMsg {
     /// Announced slot `index` as it stands, or `None` when it is over
-    /// (`SUB_BEACON`).
+    /// (`SUB_BEACON`). `cold` is an idle coffer's
+    /// (`sim_core::beacon::coffer_cold`): the tick it can next be forced, 0
+    /// for now and for every other slot.
     Beacon {
         index: u8,
         beacon: Option<WireBeacon>,
+        cold: u32,
     },
     /// The world's stored sky and clock (`SUB_ENV`). `fade_end` crosses as
     /// the low 32 bits of the tick, the snapshot header's own width.
@@ -5311,9 +5314,10 @@ pub struct WireBeacon {
 }
 
 impl WireBeacon {
-    /// The sim's record narrowed, or `None` for an empty slot.
+    /// The sim's record narrowed, or `None` for an empty slot or a coffer at
+    /// rest.
     pub fn of(b: &sim_core::beacon::Beacon) -> Option<Self> {
-        b.live().then_some(Self {
+        b.told().then_some(Self {
             at: b.at as u32,
             opens_at: b.opens_at as u32,
             qx: b.qx,
@@ -6321,11 +6325,12 @@ pub fn encode_event_env(env: &sim_core::weather::Env, buf: &mut [u8]) -> Result<
     Ok(w.finish())
 }
 
-/// Announced slot `index` — see `EventMsg::Beacon`. Refuses a record the
-/// decoder would refuse.
+/// Announced slot `index` — see `EventMsg::Beacon`; `cold` crosses only with
+/// an empty one. Refuses a record the decoder would refuse.
 pub fn encode_event_beacon(
     index: u8,
     beacon: Option<&WireBeacon>,
+    cold: u32,
     buf: &mut [u8],
 ) -> Result<usize, WireError> {
     if index as usize >= sim_core::limits::MAX_BEACONS || beacon.is_some_and(|b| !b.beacon().sane())
@@ -6343,6 +6348,11 @@ pub fn encode_event_beacon(
         w.write(b.qz as u32, POS_XZ_BITS)?;
         w.write(b.yaw as u32, 8)?;
         w.write_bit(b.open)?;
+    } else {
+        w.write_bit(cold != 0)?;
+        if cold != 0 {
+            w.write(cold, 32)?;
+        }
     }
     Ok(w.finish())
 }
@@ -9008,6 +9018,7 @@ pub fn decode_event(buf: &[u8]) -> Result<EventMsg, WireError> {
         }
         SUB_BEACON => {
             let index = r.read(BEACON_INDEX_BITS)? as u8;
+            let mut cold = 0;
             let beacon = if r.read_bit()? {
                 let b = WireBeacon {
                     at: r.read(32)?,
@@ -9023,12 +9034,22 @@ pub fn decode_event(buf: &[u8]) -> Result<EventMsg, WireError> {
                 }
                 Some(b)
             } else {
+                if r.read_bit()? {
+                    cold = r.read(32)?;
+                    if cold == 0 {
+                        return Err(WireError::Malformed);
+                    }
+                }
                 None
             };
             if index as usize >= sim_core::limits::MAX_BEACONS {
                 return Err(WireError::Malformed);
             }
-            EventMsg::Beacon { index, beacon }
+            EventMsg::Beacon {
+                index,
+                beacon,
+                cold,
+            }
         }
         SUB_ASSIST => {
             let helper = r.read(32)?;
@@ -12052,10 +12073,10 @@ mod wire_domains {
             // and this module reads the constant itself — not the scrape —
             // wherever it bounds the field.
             exempt: &["MAX"],
-            min_members: 4,
+            min_members: 8,
             bits: REFUSE_C_BITS,
-            // 4 at v137: `REFUSE_C_SALT` (the water pass).
-            live_max: 4,
+            // 8 at v159: a signal's four (`beacon::call`).
+            live_max: 8,
         },
         Domain {
             what: "casino refusal",

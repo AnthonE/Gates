@@ -90,7 +90,7 @@ pub fn looks(
 /// (`ci/finish_icons.py`: a render of the model, or the silhouette painted)
 /// and draw untinted; everything else is a white glyph the draw tints —
 /// see [`is_glyph`].
-pub const STEMS: [&str; 231] = [
+pub const STEMS: [&str; 234] = [
     // the shape wheel
     "metal_window_bars",
     "garage_door",
@@ -170,6 +170,7 @@ pub const STEMS: [&str; 231] = [
     "humming_blade",
     "still_helm",
     "bright_draught",
+    "signal_can",
     "tank_top",
     "beancan_grenade",
     "barbed_wooden_barricade",
@@ -346,6 +347,10 @@ pub const STEMS: [&str; 231] = [
     "map_heli",
     // A supply drop on the map and the compass, and the plane bringing it.
     "map_drop",
+    // The ziggurat's coffer, while it counts and stands open.
+    "map_coffer",
+    // Where something fell, until it is emptied.
+    "map_star",
     "map_plane",
     // The panels' own marks, drawn over or beside an item picture: the
     // padlock on a recipe or tech node not yet learned, the favourite star,

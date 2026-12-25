@@ -8879,11 +8879,16 @@ impl ShardCore {
         // What the island has been told of (`sim_core::beacon`), a slot when
         // it differs: a joiner hears of a crate already down.
         for index in 0..sim_core::limits::MAX_BEACONS {
-            let now = protocol::WireBeacon::of(&self.world.beacons.b[index]);
+            let b = protocol::WireBeacon::of(&self.world.beacons.b[index]);
+            let cold = match b {
+                None if index == sim_core::beacon::BEACON_COFFER => self.world.coffer_cold(),
+                _ => 0,
+            };
+            let now = (b, cold);
             if self.clients[slot].last_beacons[index] == Some(now) {
                 continue;
             }
-            match protocol::encode_event_beacon(index as u8, now.as_ref(), &mut self.ev_buf) {
+            match protocol::encode_event_beacon(index as u8, b.as_ref(), cold, &mut self.ev_buf) {
                 Ok(len) => {
                     if send(Lane::Event, slot, &self.ev_buf[..len]) {
                         self.clients[slot].last_beacons[index] = Some(now);

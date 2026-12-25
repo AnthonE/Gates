@@ -810,6 +810,8 @@ pub fn setup(
                 // The announced things: each slot's crate and its plane,
                 // [`beacons`]' to place and show.
                 for i in 0..sim_core::limits::MAX_BEACONS {
+                    let (stem, [r, g, b]) = crate::ui::beacon::icon(i);
+                    let ink = Color::srgb(r, g, b);
                     let mut mark = frame.spawn((
                         BeaconMark(i),
                         Node {
@@ -821,10 +823,10 @@ pub fn setup(
                         },
                         Visibility::Hidden,
                     ));
-                    if let Some(h) = icons.and_then(|i| i.glyph("map_drop")) {
-                        mark.insert(ImageNode::new(h).with_color(HELI_INK));
+                    if let Some(h) = icons.and_then(|i| i.glyph(stem)) {
+                        mark.insert(ImageNode::new(h).with_color(ink));
                     } else {
-                        mark.insert(BackgroundColor(HELI_INK));
+                        mark.insert(BackgroundColor(ink));
                     }
                     mark.with_children(|mark| {
                         mark.spawn((
@@ -1387,7 +1389,9 @@ pub fn beacons(
         vis.set_if_neq(Visibility::Inherited);
     };
     for (m, mut node, mut vis) in &mut marks {
-        let at = core.beacons[m.0].as_ref().map(|b| {
+        let b = core.beacons[m.0].as_ref();
+        let b = b.filter(|b| crate::ui::beacon::marked(m.0, b, tick));
+        let at = b.map(|b| {
             let (x, _, z) = b.beacon().pos();
             (x, z)
         });
@@ -1396,14 +1400,14 @@ pub fn beacons(
     for (t, mut text) in &mut texts {
         let want = core.beacons[t.0]
             .as_ref()
-            .map_or(String::new(), |b| crate::ui::beacon::status(b, tick));
+            .map_or(String::new(), |b| crate::ui::beacon::status(t.0, b, tick));
         if text.0 != want {
             text.0 = want;
         }
     }
     for (p, mut node, mut vis, mut turn) in &mut planes {
         let b = core.beacons[p.0].as_ref();
-        let at = b.and_then(|b| sim_core::beacon::plane_at(&b.beacon(), tick));
+        let at = b.and_then(|b| sim_core::beacon::plane_at(p.0, &b.beacon(), tick));
         show(&mut node, &mut vis, at.map(|(x, _, z)| (x, z)));
         if let (Some(b), Some(_)) = (b, at) {
             let (dx, dz) = sim_core::yaw_dir((b.yaw as u16) << 8);

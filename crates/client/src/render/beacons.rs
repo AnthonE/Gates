@@ -16,7 +16,7 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use client_core::core::ClientCore;
 use protocol::WireBeacon;
-use sim_core::beacon::{crate_y, lands_at, plane_at};
+use sim_core::beacon::{by_air, crate_y, lands_at, plane_at, BEACON_SIGNAL};
 use sim_core::limits::{MAX_BEACONS, TICK_HZ};
 use sim_core::movement::POS_XZ_Q;
 use std::f32::consts::TAU;
@@ -80,6 +80,11 @@ const SMOKE_GROWS_MAX: f32 = 3.0;
 /// Past this the column is a hair on the haze and is not thrown.
 const SMOKE_FAR_M: f32 = 2_200.0;
 
+/// A crate's own smoke, dark: it is looked for against the sky, and pale
+/// smoke is a cloud there. And a signal's, until what it called is down.
+pub(super) const GREY: Vec3 = Vec3::new(1.0, 1.0, 1.02);
+const PURPLE: Vec3 = Vec3::new(2.0, 0.45, 4.2);
+
 /// The words over the crate are shown inside this.
 const WORDS_M: f32 = 60.0;
 /// The lock's tick is asked for inside this (its cue carries 70 m).
@@ -97,8 +102,8 @@ pub fn plane_near(core: &ClientCore, eye: Vec3) -> Option<Vec3> {
     let tick = core.server_tick_est();
     core.beacons
         .iter()
-        .flatten()
-        .filter_map(|b| plane_at(&b.beacon(), tick))
+        .enumerate()
+        .filter_map(|(i, b)| plane_at(i, &b.as_ref()?.beacon(), tick))
         .map(|(x, y, z)| Vec3::new(x, y, z))
         .min_by(|a, b| a.distance_squared(eye).total_cmp(&b.distance_squared(eye)))
 }
@@ -147,6 +152,24 @@ struct Live {
 #[derive(Resource, Default)]
 pub struct Drawn {
     slots: [Option<Live>; MAX_BEACONS],
+}
+
+/// An opened crate's bag as `structures` draws it.
+#[derive(Component)]
+pub struct Opened(pub protocol::WireBag);
+
+/// Hide the crate of a bag that lies in the coffer or in a fallen star: they
+/// stand there already (`coffer.rs`, `star.rs`). Asked each frame, because a
+/// joiner can hear of the bag before the mark over it.
+pub fn within(net: NonSend<Net>, mut crates: Query<(&Opened, &mut Visibility)>) {
+    for (o, mut vis) in &mut crates {
+        let own = by_air(words::slot_of(&net.session.core.beacons, &o.0));
+        vis.set_if_neq(if own {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
 }
 
 /// The words over slot `0`'s crate.
@@ -557,7 +580,8 @@ pub fn stream(
     let core = &net.session.core;
     let tick = core.server_tick_est();
     for (i, slot) in drawn.slots.iter_mut().enumerate() {
-        let b = core.beacons[i].as_ref();
+        // What no plane brings has its own file (`coffer.rs`, `star.rs`).
+        let b = core.beacons[i].as_ref().filter(|_| by_air(i));
         // Gone, replaced, or its entities taken by a world teardown.
         let stale = slot.as_ref().is_some_and(|l| {
             b.is_none_or(|b| b.at != l.at) || commands.get_entity(l.root).is_err()
@@ -596,7 +620,7 @@ pub fn stream(
         // The plane, and its lights: two quick flashes at the wingtips every
         // second and a quarter, a steady red on the tail.
         let (dx, dz) = sim_core::yaw_dir((b.yaw as u16) << 8);
-        let plane = plane_at(&rec, tick).map(|(x, y, z)| Vec3::new(x, y, z));
+        let plane = plane_at(i, &rec, tick).map(|(x, y, z)| Vec3::new(x, y, z));
         set(
             l.plane,
             plane.map(|p| {
@@ -621,12 +645,12 @@ pub fn stream(
 
         // The crate and its canopy.
         let (x, _, z) = rec.pos();
-        let stage = words::stage(b, tick);
+        let stage = words::stage(i, b, tick);
         let feet = crate_y(&rec, tick).map(|y| Vec3::new(x, y.max(l.ground), z));
         let down = matches!(stage, Stage::Locked | Stage::Open);
         let feet = feet.map(|f| if down { f.with_y(l.ground) } else { f });
         let since_drop = ((tick - b.at as f64) / TICK_HZ as f64) as f32;
-        let since_land = ((tick - lands_at(&rec) as f64) / TICK_HZ as f64) as f32;
+        let since_land = ((tick - lands_at(i, &rec) as f64) / TICK_HZ as f64) as f32;
         // It swings under the canopy, wider as it starts, turning slowly, and
         // steadies onto the facing it lies at in the last second and a half.
         let swing = if down {
@@ -733,7 +757,9 @@ pub fn stream(
         }
 
         // The smoke it stands under, leaning on the wind.
-        if down && dist < SMOKE_FAR_M {
+        // The can that called it burns until it is down.
+        let burns = i == BEACON_SIGNAL && !down;
+        if (down || burns) && dist < SMOKE_FAR_M {
             let rate = if stage == Stage::Open {
                 PUFFS_OPEN
             } else {
@@ -744,18 +770,25 @@ pub fn stream(
                 l.owed -= 1.0;
                 l.puffs = l.puffs.wrapping_add(1);
                 let big = (dist / SMOKE_GROWS_M).clamp(1.0, SMOKE_GROWS_MAX);
-                puff(&mut fx, l.puffs, at + Vec3::Y * 0.6, &weather, big);
+                let (up, ink) = if burns { (0.2, PURPLE) } else { (0.6, GREY) };
+                puff(&mut fx, l.puffs, at + Vec3::Y * up, &weather, big, ink);
             }
         }
     }
 }
 
-/// One puff of the column, `big` times its size.
-fn puff(fx: &mut Fx, n: u32, at: Vec3, weather: &super::weather::WeatherNow, big: f32) {
+/// One puff of the column, `big` times its size, in `ink`.
+pub(super) fn puff(
+    fx: &mut Fx,
+    n: u32,
+    at: Vec3,
+    weather: &super::weather::WeatherNow,
+    big: f32,
+    ink: Vec3,
+) {
     let side = |k| roll(n, k) * 2.0 - 1.0;
     let lean = weather.wind_dir * (0.6 + 2.6 * weather.wind);
-    // Dark: it is looked for against the sky, and pale smoke is a cloud there.
-    let grey = 0.09 + 0.05 * roll(n, 4);
+    let c = ink * (0.09 + 0.05 * roll(n, 4));
     let life = PUFF_S * (0.8 + 0.35 * roll(n, 0));
     fx.soft.spawn(Particle {
         left: life,
@@ -769,8 +802,8 @@ fn puff(fx: &mut Fx, n: u32, at: Vec3, weather: &super::weather::WeatherNow, big
         .into(),
         size0: big,
         size1: 10.0 * big,
-        c0: [grey, grey, grey * 1.02, 0.95],
-        c1: [grey * 1.8, grey * 1.8, grey * 1.85, 0.0],
+        c0: [c.x, c.y, c.z, 0.95],
+        c1: [c.x * 1.8, c.y * 1.8, c.z * 1.8, 0.0],
         roll: roll(n, 5) * TAU,
         spin: side(6) * 0.18,
         cell: atlas::SMOKE + (n % 2) as u8,
@@ -792,16 +825,18 @@ pub fn crate_words(
     let cam = cam.single().ok();
     for (w, mut node, mut text, mut vis) in &mut nodes {
         let place = core.beacons[w.0].as_ref().and_then(|b| {
-            let l = drawn.as_ref()?.slots[w.0].as_ref()?;
-            let (x, _, z) = b.beacon().pos();
-            let at = Vec3::new(x, l.ground + 1.7, z);
-            if core.dead || words::stage(b, tick) != Stage::Locked || at.distance(eye.pos) > WORDS_M
+            let (x, y, z) = b.beacon().pos();
+            let l = drawn.as_ref()?.slots[w.0].as_ref();
+            let at = Vec3::new(x, l.map_or(y, |l| l.ground) + 1.7, z);
+            if core.dead
+                || words::stage(w.0, b, tick) != Stage::Locked
+                || at.distance(eye.pos) > WORDS_M
             {
                 return None;
             }
             let (camera, xf) = cam?;
             let at = super::render_scale::on_screen(camera, xf, at)?;
-            Some((at, words::status(b, tick)))
+            Some((at, words::status(w.0, b, tick)))
         });
         match place {
             Some((px, line)) => {

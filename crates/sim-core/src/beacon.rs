@@ -3,6 +3,20 @@
 //! lets a crate go under a canopy. It lies locked for a couple of minutes
 //! where the whole island can see it, then opens for whoever is there.
 //!
+//! **A called plane** is the same flight to a player's feet ([`call`]): the
+//! signal in their hand is spent, and the island is told where, not who.
+//!
+//! **The coffer** stands on the ziggurat's summit all wipe ([`COFFER_SPOT`]).
+//! Anyone up there may force it ([`crack`]): the island is told, it opens a
+//! quarter of an hour later for whoever is still standing, then rests
+//! ([`SPENT`]). It is dead in act I and on the wipe's last day, when the
+//! crown has the summit ([`coffer_wakes`]).
+//!
+//! **A falling star** comes down some nights while a work holds
+//! [`StarDef::unlock`] ([`star_falls`]), where a plane might have dropped a
+//! crate. Its record goes out [`STAR_LEAD`] before it lands, for the streak
+//! (`client::render::star`); it hurts nobody and is open from the first.
+//!
 //! **Nothing flies or falls as an entity.** The plane and the falling crate
 //! are closed forms of a [`Beacon`] and the tick ([`plane_at`], [`crate_y`]),
 //! as a thrown stack is (`grounditem::toss_at`), so the wire carries one
@@ -21,20 +35,57 @@ use crate::backpack::{BackpackContent, Backpacks, SUPPLY_OWNER};
 use crate::build::{Pieces, BUILD_CELL_M};
 use crate::collide::ColIndex;
 use crate::deploy::Deploys;
-use crate::gather::{cell_key, GatherContent, ItemStack};
+use crate::gather::{cell_key, GatherContent, ItemStack, NO_ITEM};
 use crate::grounditem;
-use crate::limits::{INV_SLOTS, MAX_BEACONS, TICK_HZ};
+use crate::limits::{DAY_PHASE_TICKS, DAY_PORTION, DAY_TICKS, INV_SLOTS, MAX_BEACONS, TICK_HZ};
 use crate::loot::LootContent;
-use crate::movement::{POS_XZ_Q, POS_Y_Q};
+use crate::movement::{self, POS_XZ_Q, POS_Y_Q};
 use crate::occupy::Occupants;
 use crate::rng::{cell_hash, salted};
+use crate::spot::{self, Spot};
+use crate::survival::{REFUSE_C_BUSY, REFUSE_C_GROUND, REFUSE_C_SETTLED, REFUSE_C_TOWN};
 use crate::terrain::{self, Haven, BEACH_MAX_H, ISLAND_SIZE};
-use crate::works;
-use crate::world::{EventQueue, Player};
+use crate::works::{self, WorkDef};
+use crate::world::{EventQueue, Player, EV_ARC_DID, EV_ARC_REFUSED, EV_CONSUME_REFUSED};
 use crate::yaw_lut::yaw_dir;
 
 /// The scheduled supply drop's slot.
 pub const BEACON_PLANE: usize = 0;
+/// A plane somebody called.
+pub const BEACON_SIGNAL: usize = 1;
+/// The ziggurat's coffer's.
+pub const BEACON_COFFER: usize = 2;
+/// A fallen star's.
+pub const BEACON_STAR: usize = 3;
+/// How long before a star lands its record is out, ticks.
+pub const STAR_LEAD: u64 = 10 * TICK_HZ as u64;
+
+/// Whether slot `i`'s thing is let go from a plane. The rest begin where
+/// they lie, at [`Beacon::at`].
+pub const fn by_air(i: usize) -> bool {
+    i == BEACON_PLANE || i == BEACON_SIGNAL
+}
+
+/// Where the coffer stands: the front corner of the summit no broken block
+/// takes, off the stairs and clear of the crown's terminal in the middle.
+pub const COFFER_SPOT: Spot = Spot {
+    site: spot::SITE_ZIGGURAT,
+    nth: 0,
+    x_cm: 600,
+    y_cm: 2500,
+    z_cm: -600,
+};
+/// How near it is forced from.
+pub const COFFER_REACH_M: f32 = 2.5;
+/// The act it can first be forced in.
+pub const COFFER_ACT: u8 = 2;
+/// `Command::Arc` op: force the coffer. `target` and `arg` are not read.
+pub const OP_CRACK: u8 = 6;
+/// [`Beacon::bag`] of a coffer that was emptied and rests: its slot stays
+/// taken, and all anybody is told is how long for ([`coffer_cold`]).
+pub const SPENT: u32 = u32::MAX;
+/// [`coffer_cold`] with no hour to it: too early in the wipe, or its last day.
+pub const COFFER_SHUT: u32 = u32::MAX;
 
 /// The plane's speed and height. The height is over every summit measured
 /// (178 m on 60 seeds), so it never flies through one.
@@ -69,10 +120,13 @@ const CH_DROP: u32 = 2200;
 const CH_DROP_X: u32 = 2201;
 const CH_DROP_Z: u32 = 2202;
 const CH_DROP_YAW: u32 = 2203;
+const CH_STAR: u32 = 2204;
 /// The timetable's channel of the world's salt (`rng::salted`).
 const CH_DROP_KEY: u64 = 0x6169_7264_726f_705f;
+/// The stars' own.
+const CH_STAR_KEY: u64 = 0x6661_6c6c_696e_675f;
 
-/// The baked `[airdrop]` table (`content::bake_airdrop`), in ticks.
+/// The baked `[airdrop]` table (`content::bake_beacons`), in ticks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BeaconDef {
     /// The first plane, from tick 0, plus its own jitter.
@@ -95,6 +149,34 @@ pub struct BeaconDef {
     pub until_unlock: u8,
     /// Dev only (`shard.toml` `dev_airdrop_s`): land beside this point.
     pub near: Option<(f32, f32)>,
+    /// What calls a plane, `NO_ITEM` for nothing, and how long the crate it
+    /// brings lies shut.
+    pub signal: u16,
+    pub signal_lock: u64,
+    pub coffer: CofferDef,
+    pub star: StarDef,
+}
+
+/// The baked `[star]` table.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StarDef {
+    /// One night in this many has one. 0: none ever.
+    pub nights: u32,
+    /// Only while this is held (`works::holds`).
+    pub unlock: u8,
+    pub container: u8,
+}
+
+/// The baked `[coffer]` table, in ticks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CofferDef {
+    /// From forced to open. 0: this shard's never opens.
+    pub count: u64,
+    /// From opening until it can be forced again.
+    pub rest: u64,
+    /// What it pays, `rolls` of the table at once.
+    pub container: u8,
+    pub rolls: u8,
 }
 
 impl BeaconDef {
@@ -110,6 +192,19 @@ impl BeaconDef {
         early_rolls: 0,
         until_unlock: works::NO_UNLOCK,
         near: None,
+        signal: NO_ITEM,
+        signal_lock: 0,
+        coffer: CofferDef {
+            count: 0,
+            rest: 0,
+            container: 0,
+            rolls: 0,
+        },
+        star: StarDef {
+            nights: 0,
+            unlock: works::NO_UNLOCK,
+            container: 0,
+        },
     };
 }
 
@@ -123,7 +218,7 @@ pub struct Beacon {
     pub qy: i32,
     pub qz: i32,
     pub yaw: u8,
-    /// The bag it opened into, 0 while it is shut.
+    /// The bag it opened into, 0 while it is shut, [`SPENT`] at rest.
     pub bag: u32,
 }
 
@@ -133,6 +228,11 @@ pub const BEACON_BYTES: usize = 8 + 8 + 4 * 3 + 1 + 4;
 impl Beacon {
     pub fn live(&self) -> bool {
         self.at != 0
+    }
+
+    /// Whether the island hears of it: a coffer at rest is only a clock.
+    pub fn told(&self) -> bool {
+        self.live() && self.bag != SPENT
     }
 
     /// Where it lies, metres.
@@ -194,8 +294,11 @@ pub struct Beacons {
     pub b: [Beacon; MAX_BEACONS],
 }
 
-/// The tick the crate touches down.
-pub fn lands_at(b: &Beacon) -> u64 {
+/// The tick slot `i`'s thing is where it lies: a crate's touching down.
+pub fn lands_at(i: usize, b: &Beacon) -> u64 {
+    if !by_air(i) {
+        return b.at;
+    }
     let drop_q = (PLANE_ALT_Q - b.qy).max(0) as u64;
     b.at + (drop_q * TICK_HZ as u64).div_ceil(FALL_Q)
 }
@@ -217,11 +320,11 @@ fn span(x: f32, z: f32, yaw: u8) -> (f32, f32) {
     (back + PLANE_OUT_M, ahead + PLANE_OUT_M)
 }
 
-/// Where the plane is at `tick` (fractions welcome, for a client's clock):
+/// Where slot `i`'s plane is at `tick` (fractions welcome, for a client's clock):
 /// (x, y, z). It is over the landing point at `at`. `None` while it is not
 /// in the air.
-pub fn plane_at(b: &Beacon, tick: f64) -> Option<(f32, f32, f32)> {
-    if !b.live() {
+pub fn plane_at(i: usize, b: &Beacon, tick: f64) -> Option<(f32, f32, f32)> {
+    if !b.live() || !by_air(i) {
         return None;
     }
     let (x, _, z) = b.pos();
@@ -265,6 +368,25 @@ pub fn departs(def: &BeaconDef, seed: u64, salt: u64, tick: u64) -> Option<u64> 
     (since % def.every == late).then_some(n)
 }
 
+/// The night whose star is [`STAR_LEAD`] from landing at `day`, a tick of
+/// the day clock (`weather::day_tick`): one draw a night, its moment in the
+/// night's middle half.
+pub fn star_falls(def: &StarDef, seed: u64, salt: u64, day: u64) -> Option<u64> {
+    if def.nights == 0 {
+        return None;
+    }
+    let t = day + DAY_PHASE_TICKS;
+    let (n, into) = (t / DAY_TICKS, t % DAY_TICKS);
+    let dusk = (DAY_PORTION * DAY_TICKS as f32) as u64;
+    let night = DAY_TICKS - dusk;
+    if into < dusk {
+        return None;
+    }
+    let h = cell_hash(salted(seed, salt, CH_STAR_KEY), n as i32, 0, CH_STAR);
+    let lands = dusk + night / 4 + (h >> 32) % (night / 2);
+    (h.is_multiple_of(def.nights as u64) && into + STAR_LEAD == lands).then_some(n)
+}
+
 /// Whether the island itself lets a crate land here: dry, level, no higher
 /// than the wire carries, and off every authored site.
 pub fn ground_takes(seed: u64, haven: &Haven, x: f32, z: f32) -> bool {
@@ -276,14 +398,106 @@ pub fn ground_takes(seed: u64, haven: &Haven, x: f32, z: f32) -> bool {
         && !terrain::build_reserved(haven, x, z, SITE_KEEP_M)
 }
 
-/// Whether anybody has built, or claimed ground, too near to (`x`, `z`).
-fn settled(pieces: &Pieces, deploys: &Deploys, x: f32, z: f32) -> bool {
+/// Whether anything is built within [`BUILT_KEEP`] cells of (`x`, `z`).
+fn built_near(pieces: &Pieces, x: f32, z: f32) -> bool {
     let (cx, cz) = ((x / BUILD_CELL_M) as i32, (z / BUILD_CELL_M) as i32);
-    let near = (cx - BUILT_KEEP..=cx + BUILT_KEEP).any(|i| {
+    (cx - BUILT_KEEP..=cx + BUILT_KEEP).any(|i| {
         (cz - BUILT_KEEP..=cz + BUILT_KEEP)
             .any(|j| i >= 0 && j >= 0 && crate::claim::built(pieces, i as u16, j as u16))
-    });
-    near || crate::claim::any_claim(pieces, deploys, x, z)
+    })
+}
+
+/// Whether anybody has built, or claimed ground, too near to (`x`, `z`).
+fn settled(pieces: &Pieces, deploys: &Deploys, x: f32, z: f32) -> bool {
+    built_near(pieces, x, z) || crate::claim::any_claim(pieces, deploys, x, z)
+}
+
+/// A plane that sets out at `tick` for (`qx`, `qy`, `qz`) along `yaw`, its
+/// crate to lie shut for `lock`.
+fn sent(tick: u64, (qx, qy, qz): (i32, i32, i32), yaw: u8, lock: u64) -> Beacon {
+    let (back, _) = span(qx as f32 * POS_XZ_Q, qz as f32 * POS_XZ_Q, yaw);
+    let mut b = Beacon {
+        at: tick + (back / PLANE_MPS * TICK_HZ as f32) as u64 + 1,
+        qx,
+        qy,
+        qz,
+        yaw,
+        ..Beacon::default()
+    };
+    b.opens_at = lands_at(BEACON_PLANE, &b) + lock;
+    b
+}
+
+/// Set off the signal in `p`'s slot `inv`, at their feet: a plane sets out
+/// for there. Refused, and kept, while another called crate is about, in the
+/// town, by anything built or on ground somebody else holds, and where a
+/// crate cannot lie (`survival::REFUSE_C_*`).
+#[allow(clippy::too_many_arguments)]
+pub fn call(
+    seed: u64,
+    salt: u64,
+    haven: &Haven,
+    tick: u64,
+    def: &BeaconDef,
+    p: &mut Player,
+    inv: usize,
+    pieces: &Pieces,
+    deploys: &Deploys,
+    occ: &mut Occupants,
+    slot: &mut Beacon,
+    events: &mut EventQueue,
+) {
+    let (x, feet, z) = (
+        p.body.qx as f32 * POS_XZ_Q,
+        p.body.qy as f32 * POS_Y_Q,
+        p.body.qz as f32 * POS_XZ_Q,
+    );
+    let ground = if slot.live() {
+        Err(REFUSE_C_BUSY)
+    } else if crate::town::safe(&haven.town, x, z) {
+        Err(REFUSE_C_TOWN)
+    } else if built_near(pieces, x, z) || crate::claim::foreign_claim(pieces, deploys, x, z, p.id) {
+        Err(REFUSE_C_SETTLED)
+    } else if ground_takes(seed, haven, x, z) {
+        grounditem::rest_at(seed, haven, pieces.cols(), occ, x, feet + 0.5, z)
+            .ok_or(REFUSE_C_GROUND)
+    } else {
+        Err(REFUSE_C_GROUND)
+    };
+    let yaw = cell_hash(key(seed, salt), tick as i32, p.id as i32, CH_DROP_YAW) as u8;
+    match ground.map(|at| sent(tick, at, yaw, def.signal_lock)) {
+        Ok(b) if b.sane() => {
+            *slot = b;
+            p.inv[inv].count -= 1;
+            if p.inv[inv].count == 0 {
+                p.inv[inv] = ItemStack::default();
+            }
+        }
+        Ok(_) => events.push(EV_CONSUME_REFUSED, p.id, REFUSE_C_GROUND, 0),
+        Err(why) => events.push(EV_CONSUME_REFUSED, p.id, why, 0),
+    }
+}
+
+/// Slot `i`'s thing at (`x`, `z`), let go at `at`: `shard.toml`'s
+/// `dev_signal_s` and `dev_star_s`, which ask nothing of the ground.
+pub fn staged(
+    seed: u64,
+    haven: &Haven,
+    def: &BeaconDef,
+    i: usize,
+    at: u64,
+    x: f32,
+    z: f32,
+) -> Beacon {
+    let mut b = Beacon {
+        at: at.max(1),
+        qx: movement::quant_xz(x),
+        qy: movement::quant_y(terrain::ground(seed, haven, x, z)),
+        qz: movement::quant_xz(z),
+        ..Beacon::default()
+    };
+    b.opens_at = lands_at(i, &b) + if by_air(i) { def.signal_lock } else { 0 };
+    b
 }
 
 /// Where plane `n` lets its crate go, body quanta, or `None` when no draw
@@ -325,7 +539,7 @@ fn landing(
 
 /// One tick of the slots: send a plane on its minute, open what is due, and
 /// clear what is spent. `secret` is `World::secret_seed`, which the loot is
-/// rolled on.
+/// rolled on, and `day` the day clock's tick.
 #[allow(clippy::too_many_arguments)]
 pub fn step(
     seed: u64,
@@ -333,6 +547,7 @@ pub fn step(
     secret: u64,
     haven: &Haven,
     tick: u64,
+    day: u64,
     def: &BeaconDef,
     loot: &LootContent,
     gather: &GatherContent,
@@ -351,62 +566,169 @@ pub fn step(
         let slot = &mut beacons.b[BEACON_PLANE];
         if !slot.live() && players.iter().filter(awake).count() >= def.min_awake as usize {
             let key = key(seed, salt);
-            if let Some((qx, qy, qz)) = landing(seed, haven, def, key, n, pieces, deploys, occ) {
+            if let Some(at) = landing(seed, haven, def, key, n, pieces, deploys, occ) {
                 let yaw = cell_hash(key, n as i32, 0, CH_DROP_YAW) as u8;
-                let (back, _) = span(qx as f32 * POS_XZ_Q, qz as f32 * POS_XZ_Q, yaw);
-                let mut b = Beacon {
-                    at: tick + (back / PLANE_MPS * TICK_HZ as f32) as u64 + 1,
-                    qx,
-                    qy,
-                    qz,
-                    yaw,
-                    ..Beacon::default()
-                };
-                b.opens_at = lands_at(&b) + def.lock;
-                *slot = b;
+                *slot = sent(tick, at, yaw, def.lock);
             }
         }
     }
-    for b in beacons.b.iter_mut().filter(|b| b.live()) {
+    let star = &mut beacons.b[BEACON_STAR];
+    if !star.live() && works::holds(unlocks, def.star.unlock) {
+        if let Some(n) = star_falls(&def.star, seed, salt, day) {
+            let key = salted(seed, salt, CH_STAR_KEY);
+            if let Some((qx, qy, qz)) = landing(seed, haven, def, key, n, pieces, deploys, occ) {
+                *star = Beacon {
+                    at: tick + STAR_LEAD,
+                    opens_at: tick + STAR_LEAD,
+                    qx,
+                    qy,
+                    qz,
+                    yaw: cell_hash(key, n as i32, 0, CH_DROP_YAW) as u8,
+                    bag: 0,
+                };
+            }
+        }
+    }
+    let early = !works::holds(unlocks, def.until_unlock);
+    for (i, b) in beacons.b.iter_mut().enumerate().filter(|(_, b)| b.live()) {
+        let sweep = tick.is_multiple_of(SWEEP_TICKS);
+        if b.bag == SPENT {
+            if sweep && tick >= b.opens_at + def.coffer.rest {
+                *b = Beacon::default();
+            }
+            continue;
+        }
+        let pays = match i {
+            BEACON_COFFER => (def.coffer.container, def.coffer.rolls),
+            BEACON_STAR => (def.star.container, 1),
+            _ if early => (def.early_container, def.early_rolls),
+            _ => (def.container, 1),
+        };
         if b.bag == 0 && tick >= b.opens_at {
             open(
-                seed, secret, haven, tick, def, loot, gather, bc, unlocks, pieces, occ, b, bags,
-                events,
+                seed, secret, haven, tick, pays, loot, gather, bc, pieces, occ, b, bags, events,
             );
         }
-        let spent = tick.is_multiple_of(SWEEP_TICKS)
-            && b.bag != 0
-            && (tick >= b.opens_at + def.keep || bags.find(b.bag).is_none());
-        if spent {
-            *b = Beacon::default();
+        if !sweep || b.bag == 0 {
+            continue;
+        }
+        // The coffer's mark and a star's stay while their bags do: a client
+        // knows whose a bag is by the mark over it.
+        let stale = by_air(i) && tick >= b.opens_at + def.keep;
+        if stale || bags.find(b.bag).is_none() {
+            if i == BEACON_COFFER {
+                b.bag = SPENT;
+            } else {
+                *b = Beacon::default();
+            }
         }
     }
 }
 
-/// Stand the crate's loot up as a bag anyone may take from, or empty the
-/// slot if the tables pay nothing.
+/// Whether the coffer may count from tick `from` to tick `to`: once act II
+/// has begun, and not into the last day of `finale` (`works::ACT_FINALE`),
+/// when the crown has the summit.
+fn coffer_wakes(act: u8, finale: Option<&WorkDef>, from: u64, to: u64) -> bool {
+    act >= COFFER_ACT
+        && finale.is_none_or(|d| to < d.opens_at || (from >= d.fallback_at && !d.ends))
+}
+
+/// The tick an idle coffer can next be forced, [`COFFER_SHUT`] when none is
+/// known, or 0 while [`crack`] would take: what a client's prompt goes by.
+pub fn coffer_cold(
+    def: &CofferDef,
+    act: u8,
+    finale: Option<&WorkDef>,
+    slot: &Beacon,
+    tick: u64,
+) -> u32 {
+    let from = if slot.bag == SPENT {
+        tick.max(slot.opens_at + def.rest)
+    } else {
+        tick
+    };
+    if def.count == 0 || !coffer_wakes(act, finale, from, from + def.count) {
+        COFFER_SHUT
+    } else if from > tick {
+        from as u32
+    } else {
+        0
+    }
+}
+
+/// The coffer forced at `tick`, to open `count` ticks on. `None` on an
+/// island with no ziggurat.
+pub fn coffer(haven: &Haven, tick: u64, count: u64) -> Option<Beacon> {
+    let (x, y, z) = spot::world(haven, &COFFER_SPOT)?;
+    let at = tick.max(1);
+    let b = Beacon {
+        at,
+        opens_at: at + count,
+        qx: movement::quant_xz(x),
+        qy: movement::quant_y(y),
+        qz: movement::quant_xz(z),
+        ..Beacon::default()
+    };
+    b.sane().then_some(b)
+}
+
+/// Force the coffer ([`OP_CRACK`]): from its tick the whole island has
+/// `count` ticks to come and stop `p`, who need not stay. Refusals are
+/// `works::REFUSE_A_*`.
+#[allow(clippy::too_many_arguments)]
+pub fn crack(
+    def: &CofferDef,
+    haven: &Haven,
+    tick: u64,
+    act: u8,
+    finale: Option<&WorkDef>,
+    p: &Player,
+    slot: &mut Beacon,
+    events: &mut EventQueue,
+) {
+    let mut refuse = |code: u32| events.push(EV_ARC_REFUSED, p.id, code, (OP_CRACK as u32) << 8);
+    if def.count == 0 || p.sleeping {
+        return refuse(works::REFUSE_A_KIND);
+    }
+    let (px, feet, pz) = (
+        p.body.qx as f32 * POS_XZ_Q,
+        p.body.qy as f32 * POS_Y_Q,
+        p.body.qz as f32 * POS_XZ_Q,
+    );
+    if !spot::within(haven, &COFFER_SPOT, px, feet, pz, COFFER_REACH_M) {
+        return refuse(works::REFUSE_A_REACH);
+    }
+    if slot.told() {
+        return refuse(works::REFUSE_A_COUNTING);
+    }
+    if slot.live() || !coffer_wakes(act, finale, tick, tick + def.count) {
+        return refuse(works::REFUSE_A_COFFER);
+    }
+    let Some(b) = coffer(haven, tick, def.count) else {
+        return refuse(works::REFUSE_A_KIND);
+    };
+    *slot = b;
+    events.push(EV_ARC_DID, p.id, OP_CRACK as u32, 0);
+}
+
+/// Stand its loot up as a bag anyone may take from, `rolls` of `table`, or
+/// empty the slot if the tables pay nothing.
 #[allow(clippy::too_many_arguments)]
 fn open(
     seed: u64,
     secret: u64,
     haven: &Haven,
     tick: u64,
-    def: &BeaconDef,
+    (table, rolls): (u8, u8),
     loot: &LootContent,
     gather: &GatherContent,
     bc: &BackpackContent,
-    unlocks: u32,
     pieces: &Pieces,
     occ: &mut Occupants,
     b: &mut Beacon,
     bags: &mut Backpacks,
     events: &mut EventQueue,
 ) {
-    let (table, rolls) = if works::holds(unlocks, def.until_unlock) {
-        (def.container, 1)
-    } else {
-        (def.early_container, def.early_rolls)
-    };
     let (x, y, z) = b.pos();
     let cell = cell_key(
         (x / terrain::CELL_SIZE) as u16,
@@ -445,5 +767,46 @@ mod tests {
         // A hearth claims further out than its walls stand.
         deploys.push_hearth_for_test(100, 100, 0, 1);
         assert!(settled(&pieces, &deploys, at(100), z));
+    }
+
+    /// A crate cannot be called home: four cells of clear ground round it.
+    #[test]
+    fn a_signal_is_refused_beside_walls() {
+        use crate::world::{Command, World};
+        let mut w = World::new(20_260_731);
+        w.gather = GatherContent::probe_fixture();
+        w.beacon_def.signal = 2;
+        w.tick(&[Command::Join { id: 1 }]);
+        let (seed, haven) = (w.seed, w.haven);
+        let (cx, cz) = (100..1_300u16)
+            .map(|i| (i, i))
+            .find(|&(i, _)| {
+                let p = (i as f32 + 0.5) * BUILD_CELL_M;
+                ground_takes(seed, &haven, p, p)
+            })
+            .expect("ground on the diagonal");
+        let at = |c: u16| (c as f32 + 0.5) * BUILD_CELL_M;
+        let bc = crate::build::BuildContent::probe_fixture();
+        let set_off = |w: &mut World| {
+            w.players[0].body = crate::movement::Body::at(seed, &haven, at(cx), at(cz));
+            w.players[0].inv[0] = ItemStack {
+                item: 2,
+                count: 1,
+                ..ItemStack::EMPTY
+            };
+            w.tick(&[Command::Consume { id: 1, slot: 0 }]);
+            let mut ev = w.events.entries().iter();
+            let no = ev.find(|e| e.code == EV_CONSUME_REFUSED).map(|e| e.b);
+            assert_eq!(w.players[0].inv[0].count == 1, no.is_some());
+            w.beacons = Beacons::default();
+            no
+        };
+        assert_eq!(set_off(&mut w), None);
+        w.pieces
+            .insert_for_test(cx + 5, cz, 0, crate::build::LOC_PLANE, 0, &bc);
+        assert_eq!(set_off(&mut w), None, "five cells off");
+        w.pieces
+            .insert_for_test(cx + 4, cz, 0, crate::build::LOC_PLANE, 0, &bc);
+        assert_eq!(set_off(&mut w), Some(REFUSE_C_SETTLED));
     }
 }

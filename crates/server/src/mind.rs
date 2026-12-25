@@ -973,6 +973,7 @@ fn arc_refusal(code: u8) -> &'static str {
         REFUSE_A_COUNTING => {
             "the server refused it: the work's quota is met and it is counting down"
         }
+        REFUSE_A_COFFER => "the server refused it: the coffer is shut and cold",
         _ => "the server refused it, with a code this build does not know",
     }
 }

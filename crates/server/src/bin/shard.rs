@@ -207,6 +207,12 @@ async fn main() {
              shard, never a public one"
         );
     }
+    if cfg.dev_beacons_s.iter().any(|s| s.is_some()) {
+        println!(
+            "⚠ dev_signal_s / dev_coffer_s / dev_star_s: an announced thing is staged at boot — a DEV shard, \
+             never a public one"
+        );
+    }
     if cfg.dev_works_lit {
         println!(
             "⚠ dev_works_lit: every work opens and lights on the first sweep — the arc's \

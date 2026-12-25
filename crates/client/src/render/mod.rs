@@ -200,6 +200,8 @@ pub mod achievement;
 /// The pig and the wolf as skinned fel models, tiered by the wipe.
 pub mod beacons;
 pub mod beasts;
+/// The black coffer on the ziggurat (`sim-core/src/beacon.rs`).
+pub mod coffer;
 /// The attack helicopter's drawing (`sim-core/src/heli.rs`): the roster's
 /// last slot, taken from `mobs` and drawn as a gunship.
 pub mod heli;
@@ -214,6 +216,8 @@ pub mod moon;
 /// screen, and by targets that have no screens at all. See the module docs.
 pub mod screen;
 pub mod sentry;
+/// The falling star and the rock it leaves (`sim-core/src/beacon.rs`).
+pub mod star;
 /// THE GATE's name on screen as you cross into its safe zone.
 pub mod title_card;
 pub mod town_signs;
@@ -961,7 +965,7 @@ impl Plugin for GatesRenderPlugin {
                 (
                     mobs::load,
                     heli::load,
-                    beacons::load,
+                    (beacons::load, coffer::load, star::load),
                     sentry::load,
                     worn::load,
                     crows::load,
@@ -2042,7 +2046,10 @@ impl Plugin for GatesRenderPlugin {
                         mobs::stream,
                         heli::stream,
                         beacons::stream,
+                        coffer::stream,
+                        star::stream,
                         beacons::crate_words.after(beacons::stream),
+                        beacons::within,
                         sentry::stream.after(feed::drain),
                     ),
                     // The legs read the gait `mobs::stream` just advanced.

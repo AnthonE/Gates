@@ -919,7 +919,7 @@ pub const EV_WORK: u8 = 55;
 pub const EV_ARC_REFUSED: u8 = 56;
 
 /// EV_ARC_DID: a = player id, b = the op (`lore::OP_TALK`, `lore::OP_READ`,
-/// `mech::OP_TURN`), c = target << 8 | arg. Own-fact: the server answers a
+/// `mech::OP_TURN`, `beacon::OP_CRACK`), c = target << 8 | arg. Own-fact: the server answers a
 /// word or a read with its text (`lore.rs`); a turn moves the dials the
 /// mechanism drip carries.
 pub const EV_ARC_DID: u8 = 57;
@@ -4945,6 +4945,17 @@ impl World {
         }
     }
 
+    /// When the ziggurat's coffer can next be forced (`beacon::coffer_cold`).
+    pub fn coffer_cold(&self) -> u32 {
+        crate::beacon::coffer_cold(
+            &self.beacon_def.coffer,
+            self.works.act(&self.works_def),
+            self.works_def.finale().map(|(_, d)| d),
+            &self.beacons.b[crate::beacon::BEACON_COFFER],
+            self.tick,
+        )
+    }
+
     /// The seed with the arc's secret folded in (`mech::ArcState::salt`,
     /// drawn by the server and never sent): the key for every draw a player
     /// could otherwise time from the public seed and the tick it chose — a
@@ -7828,6 +7839,16 @@ impl World {
                             arg,
                             &mut self.events,
                         ),
+                        crate::beacon::OP_CRACK => crate::beacon::crack(
+                            &self.beacon_def.coffer,
+                            &self.haven,
+                            self.tick,
+                            self.works.act(&self.works_def),
+                            self.works_def.finale().map(|(_, d)| d),
+                            &self.players[slot],
+                            &mut self.beacons.b[crate::beacon::BEACON_COFFER],
+                            &mut self.events,
+                        ),
                         _ => crate::works::act(
                             &self.works_def,
                             &mut self.works,
@@ -7877,7 +7898,28 @@ impl World {
                         .get(inv as usize)
                         .filter(|s| s.count > 0)
                         .map_or(NO_ITEM, |s| s.item);
-                    if !survival::begin_use(
+                    if eaten != NO_ITEM && eaten == self.beacon_def.signal {
+                        crate::beacon::call(
+                            self.seed,
+                            self.arc.salt,
+                            &self.haven,
+                            tick,
+                            &self.beacon_def,
+                            &mut self.players[slot],
+                            inv as usize,
+                            &self.pieces,
+                            &self.deploys,
+                            &mut crate::occupy::Occupants {
+                                doors: self.card_door_bits,
+                                table: &self.scatter,
+                                haven: &self.haven,
+                                harvested: &self.slot_lives,
+                                cache: &mut self.slot_cache,
+                            },
+                            &mut self.beacons.b[crate::beacon::BEACON_SIGNAL],
+                            &mut self.events,
+                        );
+                    } else if !survival::begin_use(
                         &self.survival,
                         inv as usize,
                         &mut self.players[slot],
@@ -9699,6 +9741,7 @@ impl World {
             secret,
             &self.haven,
             tick,
+            day_tick,
             &self.beacon_def,
             &self.loot,
             &self.gather,

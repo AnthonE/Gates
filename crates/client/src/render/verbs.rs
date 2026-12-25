@@ -598,6 +598,20 @@ pub fn resolve(
             aimed.0 = swipe;
         }
     }
+    // The ziggurat's coffer, the same way, and whose crate an opened one is.
+    if aimed.0.is_none() {
+        let mark = core.beacons[sim_core::beacon::BEACON_COFFER].as_ref();
+        let tick = core.server_tick_est();
+        let coffer = interact::resolve_coffer([x, y, z], core.haven(), mark, core.coffer_cold, tick);
+        if coffer.verb != interact::Verb::None {
+            aimed.0 = coffer;
+        }
+    }
+    if aimed.0.supply.is_some() {
+        let id = aimed.0.handle;
+        let bag = core.bags.entries().iter().find(|b| b.id == id);
+        aimed.0.supply = bag.map(|b| crate::ui::beacon::slot_of(&core.beacons, b));
+    }
     // A work's terminal (`ARC.md` F1), the same way.
     if aimed.0.is_none() {
         let work = interact::resolve_work(x, y, z, core.haven(), &core.arc);
@@ -998,7 +1012,9 @@ pub fn keys(
         );
         if matches!(
             click,
-            crate::ui::hold::Click::Eat | crate::ui::hold::Click::Read
+            crate::ui::hold::Click::Eat
+                | crate::ui::hold::Click::Read
+                | crate::ui::hold::Click::Signal
         ) {
             use_slot(&net, &mut toast, &mut bite, now, net.sel);
         }
@@ -1500,6 +1516,14 @@ fn use_aimed(
             send(net, toast, "turn", |buf| {
                 protocol::encode_action_arc(sim_core::mech::OP_TURN, mech, dial, buf)
             });
+        }
+        // The coffer is forced at a press; a cold one sends nothing.
+        Verb::Coffer => {
+            if pick.lit {
+                send(net, toast, "force the coffer", |buf| {
+                    protocol::encode_action_arc(sim_core::beacon::OP_CRACK, 0, 0, buf)
+                });
+            }
         }
         // A work's terminal opens its panel and sends nothing; DEPOSIT and
         // FUEL send (`panels::arc::clicks`).

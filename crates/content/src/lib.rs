@@ -149,6 +149,8 @@ struct MobsFile {
     heli: Option<schema::Heli>,
     #[serde(default)]
     airdrop: Option<schema::Airdrop>,
+    coffer: Option<schema::Coffer>,
+    star: Option<schema::Star>,
     #[serde(default)]
     butcher: Option<schema::Butcher>,
     #[serde(default)]
@@ -227,6 +229,10 @@ pub struct Content {
     pub heli: Option<schema::Heli>,
     /// The supply drop (`mobs.toml` `[airdrop]`), or none on this shard.
     pub airdrop: Option<schema::Airdrop>,
+    /// The ziggurat's coffer (`mobs.toml` `[coffer]`), or none that opens.
+    pub coffer: Option<schema::Coffer>,
+    /// The falling star (`mobs.toml` `[star]`), or none.
+    pub star: Option<schema::Star>,
     /// What each tool pays from a carcass (`mobs.toml` `[butcher]`), or
     /// none: nothing butchers and `E` is the only way in.
     pub butcher: Option<schema::Butcher>,
@@ -352,6 +358,8 @@ impl Content {
             mobs: mobs.mob,
             heli: mobs.heli,
             airdrop: mobs.airdrop,
+            coffer: mobs.coffer,
+            star: mobs.star,
             butcher: mobs.butcher,
             guard: mobs.guard,
             fel_tiers: mobs.fel_tier,

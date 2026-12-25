@@ -3339,6 +3339,7 @@ pub fn stream(
             _ if bag.is_crate() => commands
                 .spawn((
                     super::WorldEntity,
+                    super::beacons::Opened(*bag),
                     Mesh3d(kit.supply_mesh.clone()),
                     MeshMaterial3d(kit.supply_mat.clone()),
                     Transform::from_translation(feet + Vec3::Y * super::beacons::CRATE_HALF_H)
