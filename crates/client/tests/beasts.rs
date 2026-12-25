@@ -103,6 +103,15 @@ fn the_load_sits_on_the_stag_and_the_eyes_in_the_wolf() {
     assert!(off < stray::EYE_R_M * 2.0, "{off} m off the skull");
     let off = near(dwellers::EAR_AT);
     assert!(off < 0.04, "an ear {off} m off the skull");
+    // A corner that is no number takes the whole mesh off the screen.
+    let [stone, glow] = dwellers::plate_meshes();
+    for mesh in [dwellers::ear_mesh(), stone, glow] {
+        let at = mesh
+            .attribute(bevy::prelude::Mesh::ATTRIBUTE_POSITION)
+            .and_then(|a| a.as_float3())
+            .expect("positions");
+        assert!(at.iter().flatten().all(|v| v.is_finite()));
+    }
     let pig = vertices(BEAST_GLB[FEL_PIG][guise::TIER]);
     for [z0, z1, y0, y1] in dwellers::PLATES {
         for (z, y) in [(z0, y0), (z1, y1)] {

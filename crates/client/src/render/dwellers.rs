@@ -58,7 +58,8 @@ pub fn ear_mesh() -> Mesh {
     let (mut pos, mut col, mut idx) = (Vec::new(), Vec::new(), Vec::new());
     for i in 0..=N {
         let t = i as f32 / N as f32;
-        let half = EAR_HALF_M * ((0.12 + 0.88 * t) * std::f32::consts::PI).sin().powf(0.7);
+        let round = ((0.12 + 0.88 * t) * std::f32::consts::PI).sin().max(0.0);
+        let half = EAR_HALF_M * round.powf(0.7);
         for j in 0..=U {
             let u = j as f32 / U as f32 * 2.0 - 1.0;
             // Cupped: its edges stand forward of its spine, less at the tip.
@@ -244,6 +245,8 @@ pub const PLATES: [[f32; 4]; 4] = [
 /// they lap like shingles.
 const PLATE_M: f32 = 0.034;
 const LIFT_M: f32 = 0.05;
+/// How far off the hide the line between two plates lies.
+const GLOW_M: f32 = 0.03;
 const STONE: u32 = 0x2b2d33;
 
 /// Half the back's section at a plate's end, from the ridge down the flank:
@@ -298,17 +301,18 @@ pub fn plate_meshes() -> [Mesh; 2] {
                 slab(&mut stone, q, PLATE_M);
             }
         }
-        // The line behind each plate's raised edge, over the back and down.
-        let (z, y) = (p[1] - 0.004, p[3]);
+        // The line in the gap before the next plate, over the back and down.
+        let Some(next) = PLATES.get(i + 1) else { break };
+        let (z0, z1) = (p[1] - 0.03, next[0] + 0.03);
         for side in [-1.0f32, 1.0] {
             for r in 0..2 {
                 let mut q = [
-                    at(r, side, z, y, 0.012),
-                    at(r, side, z, y, PLATE_M + LIFT_M * 0.45),
-                    at(r + 1, side, z, y, PLATE_M + LIFT_M * 0.45),
-                    at(r + 1, side, z, y, 0.012),
+                    at(r, side, z0, p[3], GLOW_M),
+                    at(r, side, z1, next[2], GLOW_M),
+                    at(r + 1, side, z1, next[2], GLOW_M),
+                    at(r + 1, side, z0, p[3], GLOW_M),
                 ];
-                if side > 0.0 {
+                if side < 0.0 {
                     q.reverse();
                 }
                 glow.tri(q[0], q[1], q[2], white, None, 0.0);

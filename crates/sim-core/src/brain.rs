@@ -2075,6 +2075,14 @@ fn roam_point(ctx: &mut Ctx, slot: usize, def: &MobDef, mob: &Mob) -> Option<(f3
         if (px - hx) * (px - hx) + (pz - hz) * (pz - hz) > lim * lim {
             continue;
         }
+        // A lab's dweller wanders its rooms and its stair, never out of the
+        // door.
+        let lab = slot
+            .checked_sub(crate::mob::LAB_SLOT0)
+            .and_then(crate::lab::dweller);
+        if lab.is_some_and(|d| !crate::lab::over(&ctx.ground.haven.marks, d.0, px, pz)) {
+            continue;
+        }
         // Nothing wanders into the town.
         if crate::town::reserves(&ctx.ground.haven.town, px, pz, 0.0) {
             continue;

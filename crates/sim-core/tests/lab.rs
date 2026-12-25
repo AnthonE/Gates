@@ -773,6 +773,30 @@ fn a_lab_refills_once_it_is_empty() {
     assert!(up_with(1, true));
 }
 
+/// A lurcher roams its lab and never out of the door of it, though its leash
+/// is long enough to.
+#[test]
+fn a_lurcher_never_roams_out_of_its_lab() {
+    for (k, n) in [(1, 0), (2, 3)] {
+        let (mut w, m, slot) = alone_with(k, n);
+        assert_eq!(w.mobs.m[slot].kind, mob::MOB_LURCHER);
+        let home = LABS[k].dwell[n];
+        let mut far = 0.0f32;
+        for t in 0..400 * TICK_HZ {
+            // On the surface over it: near enough to keep it awake, unheard.
+            hold(&mut w, &m, (0.0, 0.1, 6.0), 0, 0);
+            let (x, y, z) = local(&m, &w.mobs.m[slot].body);
+            assert!(
+                LABS[k].over_pit(x, z, 0.0),
+                "lab {k}: out at ({x:.1}, {y:.1}, {z:.1}), {:?} at {t}",
+                w.mobs.m[slot].state
+            );
+            far = far.max(off(&w, &m, slot, (home.0, home.1, home.2)));
+        }
+        assert!(far > 6.0, "lab {k}: it never roamed: {far:.1} m");
+    }
+}
+
 /// The warden keeps close: left at the foot of the far stair it walks back
 /// to its room, and on its rounds it never passes its own row's leash.
 #[test]
