@@ -245,7 +245,13 @@ pub struct Nav {
     /// island's surface. Each cell has one height, so a keep's court over a
     /// lab and the room under it are never in one search.
     below: Option<f32>,
-    /// Where a search down there really starts and ends (its cells and
+    /// The caller knows its goals are down a lab, not on the lid over it
+    /// (a dweller, whose home is there; a teammate seen down there).
+    pub down: bool,
+    /// A lab's walls stand in this search's window (its blockhouse, on the
+    /// surface): its legs are kept clear of them.
+    walls: bool,
+    /// Where such a search really starts and ends (its cells and
     /// points): a leg to or from either is looked at from the point.
     ends: [((i32, i32), (f32, f32)); 2],
 }
@@ -276,6 +282,8 @@ impl Nav {
             plans: 0,
             deck: None,
             below: None,
+            down: false,
+            walls: false,
             ends: [((-1, -1), (0.0, 0.0)); 2],
         }
     }
@@ -368,7 +376,7 @@ impl Nav {
         let reached_as = if clipped { Plan::Toward } else { Plan::Direct };
         if si == gi {
             write_path(out, &[(gcx, gcz)], goal_q, stop_cm, clipped);
-            out.tight = self.below.is_some();
+            out.tight = self.walls;
             return reached_as;
         }
 
@@ -376,9 +384,8 @@ impl Nav {
         // along the wall with under half a quantum of sideways to it never
         // comes off it.
         let mid = (centre(scx), centre(scz));
-        let hugging = self.below.is_some()
-            && boxed(gr, x, z, y, BRUSH_M)
-            && !boxed(gr, mid.0, mid.1, y, BRUSH_M);
+        let hugging =
+            self.walls && boxed(gr, x, z, y, BRUSH_M) && !boxed(gr, mid.0, mid.1, y, BRUSH_M);
         if hugging {
             self.ends[0].1 = mid;
         }
@@ -387,7 +394,7 @@ impl Nav {
         self.pull_left = PULL_EDGE_BUDGET;
         if !hugging && self.line(gr, scx, scz, gcx, gcz) {
             write_path(out, &[(gcx, gcz)], goal_q, stop_cm, clipped);
-            out.tight = self.below.is_some();
+            out.tight = self.walls;
             return reached_as;
         }
 
@@ -419,7 +426,7 @@ impl Nav {
             (movement_q(centre(cx)), movement_q(centre(cz)))
         };
         write_path(out, &corners[..k], q, stop_cm, !whole || clipped);
-        out.tight = self.below.is_some();
+        out.tight = self.walls;
         match (whole, clipped, exhausted) {
             (true, false, _) => Plan::Found,
             (true, true, _) => Plan::Toward,
@@ -468,12 +475,22 @@ impl Nav {
 
     /// Whether a search from feet at (`x`, `y`, `z`) to (`gx`, `gz`) walks
     /// under a lab's lid: from a room or a stair it does, and from the
-    /// surface only down a stair it is sent to.
+    /// surface only to a goal it knows is there ([`Nav::down`]) or down a
+    /// stair it is sent to.
     fn side(&mut self, gr: &Ground, x: f32, y: f32, z: f32, gx: f32, gz: f32) {
         let marks = &gr.haven.marks;
-        let under = crate::lab::layer(marks, x, y, z) != crate::lab::OPEN
-            || crate::lab::stair_at(marks, gx, gz);
+        let under =
+            self.down || crate::lab::inside(marks, x, y, z) || crate::lab::stair_at(marks, gx, gz);
         self.below = under.then_some(y);
+        self.walls = under
+            || marks.iter().any(|m| {
+                let r = NAV_WIN as f32 * 0.5 + crate::landmark::LANDMARK_R_M;
+                let (dx, dz) = (m.x - centre(self.ox), m.z - centre(self.oz));
+                m.live
+                    && m.lab != 0
+                    && crate::fmath::fabs(dx - NAV_WIN as f32 * 0.5) < r
+                    && crate::fmath::fabs(dz - NAV_WIN as f32 * 0.5) < r
+            });
         self.ends = [
             ((cell_of(x), cell_of(z)), (x, z)),
             ((cell_of(gx), cell_of(gz)), (gx, gz)),
@@ -632,9 +649,9 @@ impl Nav {
         if !climb {
             return false;
         }
-        // Down in a lab, turned to its host's bearing, a wall's corner can
-        // stand between two open cells.
-        if self.below.is_some() {
+        // By a lab's walls, turned to its host's bearing, a corner can stand
+        // between two open cells.
+        if self.walls {
             let (a, b) = (self.point(acx, acz), self.point(bcx, bcz));
             let y = ya.max(yb);
             // From where the body stands it may already touch one: the first
@@ -694,9 +711,9 @@ impl Nav {
                 return false;
             }
         }
-        // The cells are open; down in a lab the line between them may still
+        // The cells are open; by a lab's walls the line between them may still
         // cut a corner, so it is walked as the body will walk it.
-        self.below.is_none() || self.clear_of_walls(gr, acx, acz, bcx, bcz)
+        !self.walls || self.clear_of_walls(gr, acx, acz, bcx, bcz)
     }
 
     /// Whether a body walking straight from one cell's centre to another's
@@ -926,16 +943,17 @@ const LINE_SAMPLE_M: f32 = 0.3;
 /// and a heading's 1/256 turn drift.
 const BRUSH_M: f32 = 0.08;
 
-/// Whether a lab's walls stop a body at (`x`, `z`) standing on whatever is
-/// under it at or below `y` (a flight's treads between two cells), `brush`
-/// wider than it is.
-fn boxed(gr: &Ground, x: f32, z: f32, y: f32, brush: f32) -> bool {
+/// Whether a lab's walls, or anything standing by them, stop a body at (`x`,
+/// `z`) standing on whatever is under it at or below `y` (a flight's treads
+/// between two cells): the walls `brush` wider than it is.
+fn boxed(gr: &mut Ground, x: f32, z: f32, y: f32, brush: f32) -> bool {
     use collide::{CAPSULE_HEIGHT_M, CAPSULE_RADIUS_M};
     let (marks, doors) = (&gr.haven.marks, gr.occ.doors);
     let floor = crate::lab::ground(marks, doors, x, z, y, CAPSULE_RADIUS_M);
     let feet = if floor > y - MAX_DROP_M { floor } else { y };
     let r = CAPSULE_RADIUS_M + brush;
     crate::lab::blocks(marks, doors, x, z, feet, r, CAPSULE_HEIGHT_M)
+        || gr.occ.blocks(gr.seed, x, z, feet)
 }
 
 /// Probe one nav cell: can a capsule stand at its centre, and at what

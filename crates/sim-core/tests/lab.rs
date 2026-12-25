@@ -318,7 +318,8 @@ fn every_room_is_walked_to_from_the_island_and_back_at_any_bearing() {
                 sc.haven.marks[i].yaw = yaw as u8;
                 let m = sc.haven.marks[i];
                 let (dx, dz) = lab.door;
-                let foot = (dx, FLOOR_Y, dz + 11.3);
+                // Low on the flight, the last of it under the blockhouse alone.
+                let foot = (dx, -6.9, dz + 10.0);
                 let mut targets: Vec<(String, (f32, f32, f32), f32)> = Vec::new();
                 for (i, d) in lab.dwell.iter().enumerate() {
                     targets.push((format!("home {i}"), (d.0, d.1, d.2), 0.6));
@@ -438,20 +439,63 @@ fn the_ground_over_a_lab_is_walked_as_it_was() {
             let lab = &LABS[k];
             let main = lab.pits[1].r;
             let mid = ((main[0] + main[2]) * 0.5, (main[1] + main[3]) * 0.5);
-            // From outside the gate or the open side to near the middle of the lid.
-            let from = match lab.host {
-                landmark::LandmarkKind::Ruin => (-2.0, -13.5),
-                _ => (10.0, -20.0),
-            };
-            let (sx, sz) = landmark::to_world(&m, from.0, from.1);
-            let mut b = Body::at(seed, &h, sx, sz);
+            // From outside the gate or the open side, and from in front of
+            // the blockhouse and beside it, to near the middle of the lid;
+            // for a keep, from the court over the stair's foot too.
+            let (dx, dz) = lab.door;
+            let mut from = vec![(dx, dz - 1.5), (dx - 2.7, dz - 2.0), (dx + 2.3, dz - 3.5)];
             let goal = match lab.host {
-                landmark::LandmarkKind::Ruin => (0.0, 0.06, 0.0),
-                _ => (mid.0 + 1.0, 0.02, -7.0),
+                landmark::LandmarkKind::Ruin => {
+                    from.extend([(-2.0, -13.5), (2.6, -8.0), (5.0, -8.2)]);
+                    (0.0, 0.06, 0.0)
+                }
+                _ => {
+                    from.push((10.0, -20.0));
+                    (mid.0 + 1.0, 0.02, -7.0)
+                }
             };
-            let r = go(seed, &mut sc, &mut nav, 0, &m, &mut b, goal, 1.5);
-            assert!(r.is_ok(), "seed {seed} lab {k}: {r:?}");
+            for (lx, lz) in from {
+                for doors in [0, LAB_DOOR_BIT] {
+                    let (sx, sz) = landmark::to_world(&m, lx, lz);
+                    let mut b = Body::at(seed, &h, sx, sz);
+                    if lab.over_pit(lx, lz, 0.0) {
+                        b.qy = sim_core::movement::quant_y(m.y + 0.06);
+                    }
+                    let r = go(seed, &mut sc, &mut nav, doors, &m, &mut b, goal, 1.5);
+                    assert!(
+                        r.is_ok(),
+                        "seed {seed} lab {k} from ({lx}, {lz}), doors {doors}: {r:?}"
+                    );
+                }
+            }
         }
+    }
+}
+
+/// A dweller that came out after someone goes home down the stair, not to the
+/// court over its room.
+#[test]
+fn a_dweller_outside_walks_home_down_the_stair() {
+    let mut sc = Scratch::live(SHIPPED);
+    let h = sc.haven;
+    let mut nav = Nav::new();
+    nav.down = true;
+    for (k, m) in labs(&h) {
+        let (lab, home) = (&LABS[k], LABS[k].dwell[0]);
+        let (sx, sz) = landmark::to_world(&m, lab.door.0 + 1.0, lab.door.1 - 4.0);
+        let mut b = Body::at(SHIPPED, &h, sx, sz);
+        let to = (home.0, home.1, home.2);
+        let r = go(
+            SHIPPED,
+            &mut sc,
+            &mut nav,
+            LAB_DOOR_BIT,
+            &m,
+            &mut b,
+            to,
+            0.6,
+        );
+        assert!(r.is_ok(), "lab {k}: {r:?}");
     }
 }
 

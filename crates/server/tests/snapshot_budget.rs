@@ -1176,12 +1176,14 @@ fn a_body_down_a_lab_is_not_sent_to_the_island_over_it() {
         b
     };
     let (court, hall) = (body(-2.0, 0.06, -4.0), body(2.0, lab::FLOOR_Y, -4.0));
+    // The strip of court by the blockhouse's back wall, over the stair's foot.
+    let strip = body(5.0, 0.06, -8.2);
     let stair = body(lab::LABS[0].door.0, -7.0, lab::LABS[0].door.1 + 9.0);
     let dweller = mob::LAB_SLOT0;
-    let mut sees = |lower: sim_core::movement::Body| {
+    let mut sees = |upper: sim_core::movement::Body, lower: sim_core::movement::Body| {
         for _ in 0..4 {
             for p in core.world.players.iter_mut().filter(|p| p.active) {
-                p.body = if p.id == id_of(0) { court } else { lower };
+                p.body = if p.id == id_of(0) { upper } else { lower };
             }
             let d = &mut core.world.mobs.m[dweller];
             (d.alive, d.body) = (true, hall);
@@ -1192,17 +1194,19 @@ fn a_body_down_a_lab_is_not_sent_to_the_island_over_it() {
     };
     let beast = mob::mob_id(dweller);
 
-    let (up, down, _) = sees(hall);
-    assert!(!up.contains(&id_of(1)), "sent to the court through the lid");
-    assert!(!up.contains(&beast), "the dweller sent to the court");
-    assert!(!down.contains(&id_of(0)), "the court sent to the hall");
-    assert!(down.contains(&beast), "nothing is sent in the hall");
+    for over in [court, strip] {
+        let (up, down, _) = sees(over, hall);
+        assert!(!up.contains(&id_of(1)), "sent to the court through the lid");
+        assert!(!up.contains(&beast), "the dweller sent to the court");
+        assert!(!down.contains(&id_of(0)), "the court sent to the hall");
+        assert!(down.contains(&beast), "nothing is sent in the hall");
+    }
 
-    let (up, down, _) = sees(stair);
+    let (up, down, _) = sees(court, stair);
     assert!(up.contains(&id_of(1)) && down.contains(&id_of(0)));
     assert!(down.contains(&beast), "the stair does not see the hall");
 
-    let (up, _, owed) = sees(hall);
+    let (up, _, owed) = sees(court, hall);
     assert!(!up.contains(&id_of(1)));
     assert!(owed, "gone from the set and never removed");
 }

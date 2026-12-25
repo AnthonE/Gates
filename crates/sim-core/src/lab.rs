@@ -142,10 +142,16 @@ pub const STEPS: usize = 16;
 const STAIR_AT: f32 = 3.0;
 /// Parts in [`shaft`].
 const SHAFT: usize = 13 + STEPS;
-/// The stair's pit from the door, and the blockhouse round it with the
-/// walk up to its door: `[x0, z0, x1, z1]` from the door's middle.
+/// `[x0, z0, x1, z1]` from the door's middle: the stair's pit; the landing
+/// and the flight, as far as the blockhouse stands over them; the walk up to
+/// the doorway; and the pit with the stair's foot in the rooms.
 const SHAFT_PIT: [f32; 4] = [-2.7, 1.5, 2.8, 11.5];
-const SHAFT_SEEN: [f32; 4] = [-4.2, -5.0, 4.3, 13.0];
+const SHAFT_IN: [f32; 4] = [-1.3, 0.0, 1.3, SHAFT_END];
+const SHAFT_WALK_UP: [f32; 4] = [-1.3, -5.0, 1.3, 0.0];
+const SHAFT_DOWN: [f32; 4] = [-2.7, 0.0, 2.8, 13.0];
+/// Where the blockhouse ends: past it, what lies over the stair's foot is
+/// the host's floor or the lab's lid.
+const SHAFT_END: f32 = 10.2;
 
 /// The blockhouse and the stair under it, from an outer door whose middle
 /// is at (`x`, `z`), its walls down to `pit`: sixteen treads, 0.5 m risers on
@@ -593,6 +599,20 @@ impl Lab {
     /// eases back to the wild past each side: a host's ground falls away up
     /// to `FOOTING_M` round it (`landmark::try_site`), and this keeps that a
     /// walk.
+    /// Whether local (`lx`, `lz`) is in `r`, given from the outer door.
+    #[inline]
+    fn by_door(&self, r: [f32; 4], lx: f32, lz: f32) -> bool {
+        in_rect(r, lx - self.door.0, lz - self.door.1, 0.0)
+    }
+
+    /// Whether a body at local (`lx`, `lz`), its feet `y` over the base, is
+    /// inside the blockhouse or on the stair under it.
+    fn in_shaft(&self, lx: f32, y: f32, lz: f32) -> bool {
+        let down = (lz - self.door.1 - STAIR_AT).max(0.0);
+        self.by_door(SHAFT_IN, lx, lz) && y < 2.1 - down
+            || y < BELOW_Y && self.by_door(SHAFT_DOWN, lx, lz)
+    }
+
     const fn apron(&self) -> [f32; 4] {
         [
             self.door.0 - 4.2,
@@ -604,6 +624,8 @@ impl Lab {
 }
 
 const APRON_BAND_M: f32 = 8.0;
+/// Under this over a pit, a body is down in the lab, not on its lid.
+const BELOW_Y: f32 = -3.0;
 /// How far past a pit's edge nothing grows and no rock face is drawn: the
 /// dent and the 5×5 stencil the faces read round it.
 const SWEEP_PAD_M: f32 = 2.5;
@@ -849,8 +871,8 @@ pub fn roofed(marks: &[Landmark], x: f32, z: f32, feet: f32) -> bool {
 /// Where a point is as far as sight and hearing go ([`layer`]): the open
 /// island…
 pub const OPEN: u8 = 0;
-/// …a lab's rooms (odd), or its stair and the ground at its door (even),
-/// which see both ways.
+/// …a lab's rooms (odd), or its stair, its blockhouse and the walk up to
+/// the doorway (even), which see both ways.
 pub const fn under(k: usize) -> u8 {
     1 + 2 * k as u8
 }
@@ -860,19 +882,23 @@ pub fn layer(marks: &[Landmark], x: f32, y: f32, z: f32) -> u8 {
     let Some((m, k, lab, lx, lz)) = at(marks, x, z, 0.0) else {
         return OPEN;
     };
-    let s = [
-        lab.door.0 + SHAFT_SEEN[0],
-        lab.door.1 + SHAFT_SEEN[1],
-        lab.door.0 + SHAFT_SEEN[2],
-        lab.door.1 + SHAFT_SEEN[3],
-    ];
-    if y < m.y + 2.6 && in_rect(s, lx, lz, 0.0) {
+    let y = y - m.y;
+    if lab.in_shaft(lx, y, lz) || y < 2.1 && lab.by_door(SHAFT_WALK_UP, lx, lz) {
         return under(k) + 1;
     }
-    if y < m.y - 3.0 && lab.over_pit(lx, lz, 0.0) {
+    if y < BELOW_Y && lab.over_pit(lx, lz, 0.0) {
         return under(k);
     }
     OPEN
+}
+
+/// Whether a body with its feet at (`x`, `y`, `z`) is in a lab, or in the
+/// blockhouse over its stair: where a route is walked under the lid.
+pub fn inside(marks: &[Landmark], x: f32, y: f32, z: f32) -> bool {
+    at(marks, x, z, 0.0).is_some_and(|(m, _, lab, lx, lz)| {
+        let y = y - m.y;
+        lab.in_shaft(lx, y, lz) || y < BELOW_Y && lab.over_pit(lx, lz, 0.0)
+    })
 }
 
 /// How far down a lab a point is, 0 on the open island to 1 in the rooms:
@@ -907,8 +933,8 @@ pub enum Cut {
 /// the ground.
 pub fn cut(marks: &[Landmark], x: f32, z: f32, below: bool, ref_y: f32) -> Option<Cut> {
     let (m, _, lab, lx, lz) = at(marks, x, z, 0.0)?;
-    let stair = in_rect(lab.pits[0].r, lx, lz, 0.0);
     if !below {
+        let stair = in_rect(lab.pits[0].r, lx, lz, 0.0) && lz < lab.door.1 + SHAFT_END;
         // The dent a cell's four corners read round an edge is lid too.
         return if stair {
             Some(Cut::Solid)
@@ -916,18 +942,7 @@ pub fn cut(marks: &[Landmark], x: f32, z: f32, below: bool, ref_y: f32) -> Optio
             lab.over_pit(lx, lz, 1.0).then_some(Cut::Lid(m.y))
         };
     }
-    let in_blockhouse = in_rect(
-        [
-            lab.door.0 - 1.3,
-            lab.door.1,
-            lab.door.0 + 1.3,
-            lab.door.1 + STAIR_AT,
-        ],
-        lx,
-        lz,
-        0.0,
-    );
-    if !in_blockhouse && !lab.over_pit(lx, lz, 0.0) {
+    if !lab.by_door(SHAFT_IN, lx, lz) && !lab.over_pit(lx, lz, 0.0) {
         return None;
     }
     let mut best: Option<(f32, f32)> = None;
@@ -949,23 +964,10 @@ pub fn cut(marks: &[Landmark], x: f32, z: f32, below: bool, ref_y: f32) -> Optio
     Some(best.map_or(Cut::Solid, |b| Cut::Floor(b.1)))
 }
 
-/// Whether local (`x`, `z`) of the world is over a lab's stair: a goal a
-/// surface route goes down to.
+/// Whether (`x`, `z`) is in a lab's blockhouse: a goal a surface route goes
+/// in, and down, to.
 pub fn stair_at(marks: &[Landmark], x: f32, z: f32) -> bool {
-    at(marks, x, z, 0.0).is_some_and(|(_, _, lab, lx, lz)| {
-        in_rect(lab.pits[0].r, lx, lz, 0.0)
-            || in_rect(
-                [
-                    lab.door.0 - 1.3,
-                    lab.door.1,
-                    lab.door.0 + 1.3,
-                    lab.door.1 + STAIR_AT,
-                ],
-                lx,
-                lz,
-                0.0,
-            )
-    })
+    at(marks, x, z, 0.0).is_some_and(|(_, _, lab, lx, lz)| lab.by_door(SHAFT_IN, lx, lz))
 }
 
 // ── The crates, the dwellers and the doors ─────────────────────────────────

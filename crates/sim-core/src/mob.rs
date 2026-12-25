@@ -1491,7 +1491,9 @@ pub fn step(
                 netted: false,
                 pick: brain::NO_PICK,
             };
+            ctx.nav.down = is_lab_slot(slot);
             brain::think(&mut ctx, slot, &def, mob, bites);
+            ctx.nav.down = false;
             peers[slot] = brain::Peer::of(mob, tick);
         }
         if !mob.awake {
