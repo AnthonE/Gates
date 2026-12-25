@@ -736,7 +736,13 @@ const BENCH_HP: u32 = 80;
 /// deploy can be placed around a standing body, and the escape latch is what
 /// lets them walk out.
 fn benched_world(w: &mut World, structure: u16) -> (u16, u16, f32) {
+    decked_world(w, structure, sim_core::deploy::ARCH_WORKBENCH)
+}
+
+/// [`benched_world`] with row 1 made an `arch`.
+fn decked_world(w: &mut World, structure: u16, arch: u8) -> (u16, u16, f32) {
     let (cx, cz) = walled_world(w, structure);
+    w.deploy.defs[DEPLOY_BENCH as usize].arch = arch;
     // The bench's **own item** is its cost, consumed whole (`place_deploy`
     // — a deployable is not crafted at the spot). Row 1's is item 3, which
     // `walled_world` does not stock: its low slots are the build materials
@@ -1145,4 +1151,149 @@ fn a_shot_from_above_charges_the_upper_bench_not_the_lower() {
         lower.hp as u32, BENCH_HP,
         "the bench a storey below the shot lost hp"
     );
+}
+
+// --- What a body walks over. ------------------------------------------------
+
+/// Every deployable with a footprint and no volume (`deploy::low_h`).
+const LOW: [u8; 8] = [
+    sim_core::deploy::ARCH_BAG,
+    sim_core::deploy::ARCH_FIRE,
+    sim_core::deploy::ARCH_FLOOR_SPIKES,
+    sim_core::deploy::ARCH_RUG,
+    sim_core::deploy::ARCH_SWITCH,
+    sim_core::deploy::ARCH_SPLITTER,
+    sim_core::deploy::ARCH_COMBINER,
+    sim_core::deploy::ARCH_LIGHT,
+];
+
+/// The deployable took `dealt` and the floor it lies on took nothing.
+fn low_took(w: &World, ev: &[SimEvent], dealt: u16, what: &str) {
+    let hit = only(ev, EV_STRUCT_HIT);
+    assert_ne!(
+        hit.b & sim_core::world::STRUCT_DEPLOY_BIT,
+        0,
+        "{what}: the floor took it"
+    );
+    assert_eq!(hit.c >> 16, u32::from(dealt), "{what}: the wrong price");
+    assert_eq!(w.deploys.entries()[0].hp, BENCH_HP as u16 - dealt, "{what}");
+    assert!(
+        w.pieces.entries().iter().all(|p| p.hp as u32 == WALL_HP),
+        "{what}: a piece lost hp too"
+    );
+}
+
+/// **A bag, a trap or a rug can be shot.** An arrow, an instant round and a
+/// flying one each stop on it and take the weapon's body damage, not the
+/// one point of its structure column; and enough of them break it. Until
+/// this only a blast or decay ever removed one.
+#[test]
+fn a_shot_breaks_what_a_body_walks_over() {
+    for arch in LOW {
+        for (slot, flies, dealt) in [
+            (SLOT_BOW, true, 30),
+            (SLOT_GUN, false, 20),
+            (SLOT_GUN, true, 20),
+        ] {
+            let what = format!("arch {arch} slot {slot} flying {flies}");
+            let mut w = Box::new(World::new(SEED));
+            decked_world(&mut w, 1, arch);
+            if slot == SLOT_GUN && flies {
+                w.combat.ammo[ROUND as usize].speed_mmpt = 4_000;
+            }
+            let ev = shoot_down_until(&mut w, slot as u8, EV_STRUCT_HIT);
+            low_took(&w, &ev, dealt, &what);
+            shoot_down_until(&mut w, slot as u8, EV_DEPLOY_REMOVED);
+            assert_eq!(w.deploys.len(), 0, "{what} never broke");
+        }
+    }
+}
+
+/// **And hit with a hatchet**, whose metre of reach is short of the floor a
+/// standing body swings at: on a base's floor, and on the bare ground.
+#[test]
+fn a_swing_breaks_what_a_body_walks_over() {
+    for arch in LOW {
+        for floored in [true, false] {
+            let what = format!("arch {arch} on a floor {floored}");
+            let mut w = Box::new(World::new(SEED));
+            let (cx, cz) = if floored {
+                let (cx, cz, _) = decked_world(&mut w, 1, arch);
+                (cx, cz)
+            } else {
+                armed_shooter(&mut w, 1, 0.0, 0.0)
+            };
+            if !floored {
+                w.deploy.defs[DEPLOY_BENCH as usize].arch = arch;
+                w.players[0].inv[8] = ItemStack {
+                    item: 3,
+                    count: 1,
+                    ..ItemStack::EMPTY
+                };
+                w.tick(&[Command::PlaceDeploy {
+                    id: SHOOTER,
+                    row: DEPLOY_BENCH,
+                    cx,
+                    cz,
+                    level: GROUND,
+                    loc: LOC_PLANE,
+                    pose: sim_core::footprint::Pose::CENTRE,
+                }]);
+                assert_eq!(w.deploys.len(), 1, "{what} did not place");
+            }
+            // The fixture's 12-damage tool at a hatchet's reach.
+            w.combat.melee[1].reach_cm = 95;
+            let ev = shoot_down_until(&mut w, 1, EV_STRUCT_HIT);
+            low_took(&w, &ev, 12, &what);
+            shoot_down_until(&mut w, 1, EV_DEPLOY_REMOVED);
+            assert_eq!(w.deploys.len(), 0, "{what} never broke");
+        }
+    }
+}
+
+/// Beside the bag the floor takes the blow, at its own price.
+#[test]
+fn a_shot_beside_a_bag_leaves_it_whole() {
+    let mut w = Box::new(World::new(SEED));
+    let (_, _, top) = decked_world(&mut w, 1, sim_core::deploy::ARCH_BAG);
+    let hd = sim_core::footprint::half_foot(sim_core::deploy::ARCH_BAG)
+        .expect("free-placed")
+        .1;
+    w.players[0].body.qz += sim_core::movement::quant_xz(hd + 0.3);
+    w.players[0].body.qy = quant_y(top);
+    let ev = shoot_down_until(&mut w, SLOT_BOW as u8, EV_STRUCT_HIT);
+    let hit = only(&ev, EV_STRUCT_HIT);
+    assert_eq!(
+        hit.b & sim_core::world::STRUCT_DEPLOY_BIT,
+        0,
+        "the bag took it"
+    );
+    assert_eq!(hit.c >> 16, 1);
+    assert_eq!(w.deploys.entries()[0].hp as u32, BENCH_HP);
+}
+
+/// A rug lies under a bench: the bench is what the blow meets.
+#[test]
+fn a_bench_on_a_rug_takes_the_blow() {
+    let mut w = Box::new(World::new(SEED));
+    let (cx, cz, _) = decked_world(&mut w, 1, sim_core::deploy::ARCH_RUG);
+    w.deploy.defs[0].arch = sim_core::deploy::ARCH_WORKBENCH;
+    w.players[0].inv[2].count = 50;
+    w.tick(&[Command::PlaceDeploy {
+        id: SHOOTER,
+        row: 0,
+        cx,
+        cz,
+        level: GROUND,
+        loc: LOC_PLANE,
+        pose: sim_core::footprint::Pose::CENTRE,
+    }]);
+    assert_eq!(w.deploys.len(), 2, "the bench did not place");
+    shoot_down_until(&mut w, SLOT_BOW as u8, EV_STRUCT_HIT);
+    assert_eq!(
+        w.deploys.entries()[0].hp as u32,
+        BENCH_HP,
+        "the rug took it"
+    );
+    assert_eq!(w.deploys.entries()[1].hp, w.deploy.defs[0].hp - 1);
 }

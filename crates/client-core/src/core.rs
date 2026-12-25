@@ -1578,8 +1578,8 @@ fn burns(defs: &DeployContent, have: u16, row: u8) -> bool {
         && sim_core::oven::OvenState::arch_heats(defs.defs[row as usize].arch)
 }
 
-/// The archetype of a solid (movement-blocking) deploy row, or `None` —
-/// `is_door`'s twin for the collision index's solid nibbles (deploy
+/// The archetype of a free-placed deploy row (one `deploy::solid_pose`
+/// files in the collision index), or `None` — `is_door`'s twin (deploy
 /// collision v0). Same `have` gate, same consequence: a row that has not
 /// dripped yet blocks nothing, and the defs-arrival handler re-derives.
 /// Until then prediction under-blocks and the server corrects — the
@@ -1589,7 +1589,7 @@ fn solid_arch(defs: &DeployContent, have: u16, row: u8) -> Option<u8> {
         return None;
     }
     let arch = defs.defs[row as usize].arch;
-    sim_core::deploy::solid_vol(arch).map(|_| arch)
+    sim_core::footprint::half_foot(arch).map(|_| arch)
 }
 
 /// What `on_datagram` did with the bytes (the bridge's status code).

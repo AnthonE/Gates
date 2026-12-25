@@ -274,6 +274,25 @@ pub fn solid_vol(arch: u8) -> Option<(f32, f32, f32)> {
     Some((w * 0.5, h, d * 0.5))
 }
 
+/// How tall a deployable a body walks over stands to a swing or a shot,
+/// metres from its floor, or `None` for one that is not walked over: a
+/// solid one is met by its volume ([`solid_vol`]), an insert as its edge.
+///
+/// It stops the blow and nothing else — no body, no ground. The bag, the
+/// fire and the spikes are lower than they draw, so a body lying on one is
+/// still met first; the small parts are the client's `DEPLOY` heights.
+#[inline]
+pub const fn low_h(arch: u8) -> Option<f32> {
+    match arch {
+        ARCH_BAG | ARCH_FIRE | ARCH_FLOOR_SPIKES => Some(0.15),
+        ARCH_RUG => Some(0.02),
+        ARCH_SWITCH => Some(0.3),
+        ARCH_SPLITTER | ARCH_COMBINER => Some(0.2),
+        ARCH_LIGHT => Some(0.15),
+        _ => None,
+    }
+}
+
 const _: () = {
     // Every row that blocks is free-placed on the rectangle it blocks with:
     // `footprint::DEPLOY_FOOT` is the placement table and this is the
@@ -284,6 +303,11 @@ const _: () = {
     while i < DEPLOY_VOL.len() {
         let w = DEPLOY_VOL[i][0];
         let d = DEPLOY_VOL[i][2];
+        // Walked over and free-placed are one question: a row with a footprint
+        // and neither a volume nor a low height could never be broken.
+        assert!(
+            low_h(i as u8).is_some() == (crate::footprint::DEPLOY_FOOT[i][0] > 0.0 && w <= 0.0)
+        );
         if DEPLOY_VOL[i][1] > 0.0 {
             assert!(w == crate::footprint::DEPLOY_FOOT[i][0]);
             assert!(d == crate::footprint::DEPLOY_FOOT[i][1]);
@@ -2616,16 +2640,17 @@ pub fn box_base_y(seed: u64, haven: &terrain::Haven, cols: &ColIndex, b: &BoxRec
     body_base_y(seed, haven, cols, &rec, arch)
 }
 
-/// The collision index's row for a blocking deployable, or `None` for one
-/// that does not block. Its ground is computed here, once, by the same
-/// function on the server and in the client's predictor.
+/// The collision index's row for a free-placed deployable, or `None` for an
+/// edge insert. One a body walks over is filed too: it blocks nothing
+/// (`SolidPose::volume`), but a blow stops on it. Its ground is computed
+/// here, once, by the same function on the server and in the client's
+/// predictor.
 pub fn solid_pose(
     seed: u64,
     haven: &terrain::Haven,
     rec: &DeployRec,
     arch: u8,
 ) -> Option<SolidPose> {
-    solid_vol(arch)?;
     let rect = rec.rect(arch)?;
     Some(SolidPose {
         cx: rec.cx,
@@ -2634,7 +2659,7 @@ pub fn solid_pose(
         loc: rec.loc,
         arch,
         pose: rec.pose,
-        ground_y: ground_base(seed, haven, &rect, true),
+        ground_y: ground_base(seed, haven, &rect, solid_vol(arch).is_some()),
     })
 }
 
@@ -4479,12 +4504,12 @@ fn drop_deploy(
             false,
         );
     }
-    // The blocked volume leaves with the record — the clear half of the
+    // Its row in the collision index leaves with the record — the clear half of the
     // lockstep `place_deploy` set. Here rather than at each caller for
     // `remove_at_address`'s reason one block down: this is the one
-    // removal path, and a solid bit outliving its furnace would wall off
-    // an empty cell forever.
-    if solid_vol(dc.defs[rec.row as usize].arch).is_some() {
+    // removal path, and a row outliving its furnace would wall off an
+    // empty cell forever.
+    if crate::footprint::half_foot(dc.defs[rec.row as usize].arch).is_some() {
         pieces.del_solid(rec.cx, rec.cz, rec.level, rec.loc);
     }
     if lockable(dc.defs[rec.row as usize].arch) {

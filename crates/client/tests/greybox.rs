@@ -426,6 +426,10 @@ fn every_solid_deploy_blocks_what_it_draws() {
                     ),
                     "arch {arch} became walk-over without the doc's excuse list"
                 );
+                // A blow lands on it no higher than it is drawn.
+                if let Some(h) = sim_core::deploy::low_h(arch as u8) {
+                    assert!(h <= drawn.y, "arch {arch} is struck above its model");
+                }
             }
         }
     }

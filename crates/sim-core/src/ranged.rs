@@ -1842,7 +1842,7 @@ fn step_in(
                     chips[n_chips] = Chip {
                         hit: hit.at,
                         deploy: hit.deploy,
-                        structure: a.structure,
+                        structure: hit.bill(a.damage, a.structure),
                         from_x: ox / MM_PER_M,
                         from_z: oz / MM_PER_M,
                         by: a.owner,
@@ -1936,7 +1936,28 @@ pub struct Struck {
     pub at: collide::PieceHit,
     /// `true` <=> the address names a `DeployRec`, not a `PieceRec`.
     pub deploy: bool,
+    /// A deployable a body walks over (`collide::low_deploy_stop`): a bag,
+    /// a fire pit, spikes. It takes a weapon's body damage, not its
+    /// structure column ([`Struck::bill`]).
+    pub low: bool,
 }
+
+impl Struck {
+    /// What one blow takes off it. A wall is priced against raid tools; a
+    /// bedroll or a board of stakes is cloth and sticks, and a hatchet at
+    /// two a swing would need a hundred of them.
+    pub fn bill(&self, damage: u16, structure: u16) -> u16 {
+        if self.low {
+            damage.max(structure)
+        } else {
+            structure
+        }
+    }
+}
+
+/// How far under a floor a blow coming down still lands on what lies there
+/// (`collide::low_deploy_stop`): two samples of the walk.
+const LOW_SUNK_M: f32 = 2.0 * ARROW_STEP_MM as f32 / MM_PER_M;
 
 /// A chip a shot took out of a building piece — found here, applied by
 /// `World`.
@@ -1969,7 +1990,8 @@ pub struct Chip {
     /// a box has no facing, exactly as `charge::detonate` has it (and as
     /// `combat::raid`'s `Target::Deploy` arm had it before the ray).
     pub deploy: bool,
-    /// What to take off it: the firing weapon's `structure` column. Never
+    /// What to take off it: the weapon's `structure` column, or its body
+    /// damage against what a body walks over ([`Struck::bill`]). Never
     /// zero — a weapon with no structure column produces no `Chip` at all,
     /// so this array holds only hits that will be charged.
     pub structure: u16,
@@ -2040,8 +2062,23 @@ pub(crate) fn world_stop(
         // otherwise unchanged — ground, then occupants, then pieces, and
         // the first answer wins — so a shot stops exactly where it did.
         let mut hit = None;
+        // What a body walks over stops the blow too: met in the air above
+        // its floor, or in the floor itself when the step went through it.
+        let low = |sunk| {
+            collide::low_deploy_stop(seed, haven, cols, px, pz, py, probe, sunk).map(|at| Struck {
+                at,
+                deploy: true,
+                low: true,
+            })
+        };
+        let sunk = if sy < 0.0 { LOW_SUNK_M } else { 0.0 };
         let what = if py <= crate::face::surface(occ, seed, haven, px, pz) {
-            Some(SURF_GROUND)
+            hit = low(sunk);
+            Some(if hit.is_some() {
+                SURF_BUILT
+            } else {
+                SURF_GROUND
+            })
         } else if occ.blocks_volume(seed, px, pz, py, probe, probe) {
             Some(SURF_WORLD)
         } else {
@@ -2058,11 +2095,23 @@ pub(crate) fn world_stop(
             // plane answering first is the honest read: at that altitude
             // the slab is what the arrowhead is in.
             hit = collide::shot_hit(seed, haven, cols, prev.0, prev.1, px, pz, py, probe)
-                .map(|(at, deploy)| Struck { at, deploy })
+                .map(|(at, deploy)| Struck {
+                    at,
+                    deploy,
+                    low: false,
+                })
                 .or_else(|| {
-                    collide::deploy_stop(seed, haven, cols, px, pz, py, probe)
-                        .map(|at| Struck { at, deploy: true })
+                    collide::deploy_stop(seed, haven, cols, px, pz, py, probe).map(|at| Struck {
+                        at,
+                        deploy: true,
+                        low: false,
+                    })
                 });
+            hit = match hit {
+                None => low(0.0),
+                Some(h) if !h.deploy => low(sunk).or(hit),
+                solid => solid,
+            };
             hit.map(|_| SURF_BUILT)
         };
         if what.is_some() {
@@ -3112,13 +3161,14 @@ fn hitscan_in(
                     // …and the wall takes it: the first piece any pellet
                     // met, charged once per pellet that met a piece.
                     if let (Some(hit), true) = (built, def.structure > 0) {
+                        let bill = hit.bill(def.damage, def.structure);
                         match chip.as_mut() {
-                            Some(c) => c.structure = c.structure.saturating_add(def.structure),
+                            Some(c) => c.structure = c.structure.saturating_add(bill),
                             None => {
                                 chip = Some(Chip {
                                     hit: hit.at,
                                     deploy: hit.deploy,
-                                    structure: def.structure,
+                                    structure: bill,
                                     from_x: o.0 / MM_PER_M,
                                     from_z: o.2 / MM_PER_M,
                                     by: id,

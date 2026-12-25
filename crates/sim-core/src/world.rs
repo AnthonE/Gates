@@ -9370,7 +9370,7 @@ impl World {
                             let chip = ranged::Chip {
                                 hit: struck.at,
                                 deploy: struck.deploy,
-                                structure: def.structure,
+                                structure: struck.bill(def.damage, def.structure),
                                 from_x: body.qx as f32 * POS_XZ_Q,
                                 from_z: body.qz as f32 * POS_XZ_Q,
                                 by: self.players[i].id,
