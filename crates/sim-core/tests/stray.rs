@@ -156,6 +156,7 @@ fn the_strays_never_pass_their_block() {
         .m
         .iter()
         .enumerate()
+        .filter(|(s, _)| !mob::is_lab_slot(*s))
         .all(|(s, m)| (m.kind == MOB_STRAY) == mob::is_stray_slot(s)));
 }
 

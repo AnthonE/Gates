@@ -98,6 +98,7 @@ pub mod fx;
 /// THE GATE's ruin, alive: hanging fragments, arcs, motes, beacons.
 pub mod gate_fx;
 pub mod guards;
+pub mod guise;
 pub mod keepers;
 // The death screen. Dying used to end the session: `dead` was set and read
 // by nothing, and `ACT_RESPAWN` had no key.
@@ -108,6 +109,7 @@ pub mod death;
 pub mod depot;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dms;
+pub mod dwellers;
 pub mod faces;
 /// Elo Pros friends: read when looked at, marked on nametags and chat.
 pub mod friends;
@@ -1671,8 +1673,17 @@ impl Plugin for GatesRenderPlugin {
                 beasts::build,
                 beasts::bind.after(Stream),
                 beasts::drive.after(beasts::bind),
-                // A stray's black coat and pale eyes, a carrier's load.
-                (stray::darken, stray::face, carrier::load).after(beasts::bind),
+                // The coats of the animals drawn from another's model, a
+                // stray's eyes, a lurcher's ears, a warden's plates, a
+                // carrier's load.
+                (
+                    guise::dress,
+                    stray::face,
+                    dwellers::ears,
+                    dwellers::plates,
+                    carrier::load,
+                )
+                    .after(beasts::bind),
                 // Emitted beside the fires, before the pool is drawn.
                 beasts::fel_fire
                     .after(beasts::bind)
@@ -1754,10 +1765,11 @@ impl Plugin for GatesRenderPlugin {
                 .before(bevy::transform::TransformSystems::Propagate)
                 .run_if(world_running),
         )
-        // A stray's cocked head, in the same window: it goes on over the clip.
+        // A stray's cocked head and a lurcher's listening one, in the same
+        // window: they go on over the clip.
         .add_systems(
             PostUpdate,
-            stray::cock
+            (stray::cock, dwellers::listen)
                 .after(bevy::app::AnimationSystems)
                 .before(bevy::transform::TransformSystems::Propagate)
                 .run_if(world_running),

@@ -83,6 +83,14 @@ pub const BELLOW_PERIOD_S: f32 = 24.0;
 /// for the growl's reason: it is the animal about to reach you.
 pub const CHARGE_SNORT_PERIOD_S: f32 = 1.4;
 
+/// Mean seconds between one lurcher's runs of clicks while it listens, and
+/// once it is after somebody: the quickening is the warning.
+pub const CLICK_PERIOD_S: f32 = 4.0;
+pub const CHASE_CLICK_PERIOD_S: f32 = 0.7;
+/// The warden's grunts: seldom at its rounds, over and over in a fight.
+pub const GRUNT_PERIOD_S: f32 = 11.0;
+pub const CHASE_GRUNT_PERIOD_S: f32 = 3.0;
+
 /// How far an interval may wander from its mean, as a fraction: each draw
 /// lands in `PERIOD × [1−J, 1+J]`, so 4.5–13.5 s for a snort at the defaults.
 ///
@@ -218,6 +226,8 @@ pub fn cue_of(slot: usize, near: bool) -> Cue {
             }
         }
         mob::MOB_STAG | mob::MOB_CARRIER => Cue::Bellow,
+        mob::MOB_LURCHER => Cue::LurcherClick,
+        mob::MOB_WARDEN => Cue::WardenGrunt,
         _ => Cue::Snort,
     }
 }
@@ -226,7 +236,8 @@ pub fn cue_of(slot: usize, near: bool) -> Cue {
 pub fn hurt_of(slot: usize) -> Cue {
     match mob::kind_of(slot) {
         mob::MOB_WOLF | mob::MOB_STRAY => Cue::WolfHurt,
-        mob::MOB_STAG | mob::MOB_CARRIER => Cue::StagHurt,
+        mob::MOB_STAG | mob::MOB_CARRIER | mob::MOB_LURCHER => Cue::StagHurt,
+        mob::MOB_WARDEN => Cue::WardenGrunt,
         _ => Cue::BoarHurt,
     }
 }
@@ -235,7 +246,7 @@ pub fn hurt_of(slot: usize) -> Cue {
 pub fn death_of(slot: usize) -> Cue {
     match mob::kind_of(slot) {
         mob::MOB_WOLF | mob::MOB_STRAY => Cue::WolfDeath,
-        mob::MOB_STAG | mob::MOB_CARRIER => Cue::StagDeath,
+        mob::MOB_STAG | mob::MOB_CARRIER | mob::MOB_LURCHER => Cue::StagDeath,
         _ => Cue::BoarDeath,
     }
 }
@@ -265,6 +276,8 @@ fn interval(slot: usize, cycle: u32, cue: Cue, near: bool) -> f32 {
 pub fn period_of(cue: Cue, near: bool) -> f32 {
     match cue {
         Cue::Snort if near => CHARGE_SNORT_PERIOD_S,
+        Cue::LurcherClick if near => CHASE_CLICK_PERIOD_S,
+        Cue::WardenGrunt if near => CHASE_GRUNT_PERIOD_S,
         _ => period_s(cue),
     }
 }
@@ -273,12 +286,14 @@ pub fn period_of(cue: Cue, near: bool) -> f32 {
 ///
 /// The wildcard arm is the pig, and it is safe by construction rather than by
 /// hope: [`cue_of`] is the only thing that produces a cue here and it returns
-/// exactly four, which `tests/sound.rs` pins.
+/// exactly six, which `tests/sound.rs` pins.
 pub fn period_s(cue: Cue) -> f32 {
     match cue {
         Cue::Howl => HOWL_PERIOD_S,
         Cue::Growl => GROWL_PERIOD_S,
         Cue::Bellow => BELLOW_PERIOD_S,
+        Cue::LurcherClick => CLICK_PERIOD_S,
+        Cue::WardenGrunt => GRUNT_PERIOD_S,
         _ => SNORT_PERIOD_S,
     }
 }

@@ -581,11 +581,19 @@ pub enum Cue {
     /// heard by a film's camera (`film_hears`). Appended, the enum's
     /// append-order rule.
     FleshHitOwn,
+    /// A lurcher (`mob::MOB_LURCHER`): a run of dry clicks, its one call at
+    /// any range, slow while it listens and fast once it has heard somebody.
+    /// Appended, the enum's append-order rule, like the two after it.
+    LurcherClick,
+    /// The warden (`mob::MOB_WARDEN`): a grunt far under a boar's.
+    WardenGrunt,
+    /// …and each of its steps, at its feet.
+    WardenStep,
 }
 
 /// How many cues there are. Kept beside [`Cue::ALL`], which is what fails if
 /// they disagree.
-pub const CUE_COUNT: usize = 155;
+pub const CUE_COUNT: usize = 158;
 
 impl Cue {
     /// Every cue, in discriminant order. The bank is built by walking this,
@@ -749,6 +757,9 @@ impl Cue {
         Cue::RemoteStepSnow,
         Cue::Heartbeat,
         Cue::FleshHitOwn,
+        Cue::LurcherClick,
+        Cue::WardenGrunt,
+        Cue::WardenStep,
     ];
 
     /// May the mixer start this cue? False for the beds, which are voices
@@ -917,7 +928,10 @@ impl Cue {
             | Cue::PlaceMetal
             | Cue::RecyclerStart
             | Cue::RecyclerStop
-            | Cue::KnockMetal => 0.07,
+            | Cue::KnockMetal
+            | Cue::LurcherClick
+            | Cue::WardenGrunt
+            | Cue::WardenStep => 0.07,
             // Your own hands in your own pack: a nudge, like the equip, so a
             // row of moves is not one sound stamped out.
             Cue::InvOpen | Cue::InvClose | Cue::ItemMove | Cue::ItemDrop | Cue::CraftStart => 0.05,
@@ -1432,6 +1446,12 @@ pub const CUES: [CueDef; CUE_COUNT] = [
     // Hurt's rank, which it replaced — a player who cannot hear that they
     // are being hit has lost the round to the mixer.
     row(GAME,  0.0, 0.70,  30, 7, false),  // flesh hit, yours
+    // The labs' two: heard through a wall and a room, from past where either
+    // notices anybody. The clicks at the growl's rank: which way they come
+    // from is what keeps you alive in the dark.
+    row(GAME, 30.0, 0.55, 120, 5, true),   // lurcher
+    row(GAME, 36.0, 0.75, 400, 5, true),   // warden
+    row(GAME, 26.0, 0.65, 150, 4, true),   // warden's step
 ];
 
 /// Your own reload, whichever gun (`Cue::Reload` and the four after it).

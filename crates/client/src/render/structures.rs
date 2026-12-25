@@ -3317,8 +3317,8 @@ pub fn stream(
         // path, and a carcass is a rare event, not a frame's work.
         let fel = bag.species().and_then(|s| {
             let sp = super::beasts::fel_species_of_kind(s)?;
-            let tier = if s == sim_core::mob::MOB_STRAY {
-                super::stray::TIER
+            let tier = if super::guise::Coat::of(s).is_some() {
+                super::guise::TIER
             } else {
                 super::beasts::tier_of(&core.arc)
             };
@@ -3347,12 +3347,8 @@ pub fn stream(
                 .id(),
             Some((mesh, mat)) => {
                 let turn = (bag.id.wrapping_mul(2_654_435_761) >> 8) as f32 / (1u32 << 24) as f32;
-                let stray = bag.species() == Some(sim_core::mob::MOB_STRAY);
-                let scale = if stray {
-                    super::stray::CARCASS_SCALE
-                } else {
-                    Vec3::ONE
-                };
+                let coat = bag.species().and_then(super::guise::Coat::of);
+                let scale = coat.map_or(Vec3::ONE, super::guise::Coat::carcass_scale);
                 let mut e = commands.spawn((
                     super::WorldEntity,
                     Mesh3d(mesh.clone()),
@@ -3362,8 +3358,8 @@ pub fn stream(
                         .with_scale(scale),
                     super::foliage::PressesGrass { len_m: 0.0 },
                 ));
-                if stray {
-                    e.insert(super::stray::Stray);
+                if let Some(coat) = coat {
+                    e.insert((coat, super::dwellers::Dead));
                 } else if bag.species() == Some(sim_core::mob::MOB_CARRIER) {
                     e.insert(super::carrier::Fallen);
                 }

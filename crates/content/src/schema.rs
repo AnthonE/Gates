@@ -1249,6 +1249,10 @@ pub struct Mob {
     /// out, to bed down rather than roam. Only a design with a way into
     /// sleep asks (the boar's; a hunter never beds down).
     pub sleep_pct: u32,
+    /// It hunts by ear alone (`MobDef::ear`): someone standing still or
+    /// crouched is nobody to it. Absent is an animal with eyes.
+    #[serde(default)]
+    pub hunts_by_ear: bool,
     /// How far it hears each kind of noise, metres (`sim-core/src/noise.rs`).
     pub hear_m: Hearing,
     /// A bred brain choosing this species' fights (`sim-core/src/genome.rs`,

@@ -613,6 +613,107 @@ drops = [
 
 # ---------------------------------------------------------------------------
 
+[[mob]]
+id = "mob.lurcher"
+name = "Lurcher"
+
+# **What most of the labs hold** (`sim-core/src/lab.rs` `Lab::dwell`), and
+# nowhere else: never enrolled by density, homed in a lab's room, up only once
+# THE SEVERED GATE opens. It hunts by ear alone (`hunts_by_ear`): stand still
+# and it loses you and comes to your last step, crouch and it never hears you,
+# run and it is on you.
+#
+# Ours, every number, and first cuts. By the time a lab opens the island is in
+# fel tier C, so it meets a player at 120 hp and 35 a bite.
+hp = 80
+walk_pct = 55
+# A sprint only just leaves it behind.
+flee_pct = 95
+# The steps stop and it has lost you a second later.
+flee_seconds = 1
+attack = 25
+attack_range_m = 2
+attack_seconds = 2
+brave_pct = 0
+fel_bite = 80
+# A lab's rooms and its stair. Heard at 8 m, which tier C and the open Gate
+# make 15, and a third as far again from someone running.
+roam_m = 24
+spook_m = 8
+night_spook_m = 8
+# Half an hour, and never while somebody is down there (`mob::step`).
+respawn_seconds = 1800
+per_km2 = 0.0
+habitat = { meadow = 0.0, forest = 0.0, highland = 0.0, desert = 0.0, fel = 0.0, snow = 0.0 }
+# The wolf's model, low and long (`render/lurcher.rs` SCALE).
+body_r_cm = 62
+body_h_cm = 75
+# Unread: it has no eyes.
+sight_deg = 200
+hunts_by_ear = true
+pack_m = 0
+fire_fear_m = 0
+pack_biters = 2
+give_up_tries = 3
+heal_after_seconds = 60
+heal_seconds = 20
+howl_seconds = 20
+orbit_m = 3
+sleep_pct = 0
+# A shot or a blow anywhere in its lab brings it, and nothing from outside one
+# does (`lab::over`).
+hear_m = { gun = 60, bow = 20, strike = 40, blast = 100 }
+drops = [
+  { item = "item.bone_frags", count = 25 },
+]
+
+# ---------------------------------------------------------------------------
+
+[[mob]]
+id = "mob.warden"
+name = "Warden"
+
+# **What keeps the deep lab's inner room** (`lab::LABS`), one on the island.
+# It has eyes and ears like any hunter, takes a magazine or two to put down
+# (750 hp in tier C, 63 a bite), and does not go far: its leash is the room
+# and the hall outside it. Ours, every number, and first cuts.
+hp = 500
+walk_pct = 40
+flee_pct = 75
+flee_seconds = 6
+attack = 45
+# Its bulk: a bite that reaches past its own snout.
+attack_range_m = 3
+attack_seconds = 2
+brave_pct = 0
+fel_bite = 80
+roam_m = 9
+spook_m = 8
+night_spook_m = 8
+respawn_seconds = 3600
+per_km2 = 0.0
+habitat = { meadow = 0.0, forest = 0.0, highland = 0.0, desert = 0.0, fel = 0.0, snow = 0.0 }
+# The pig's model at 1.7 (`render/warden.rs` SCALE).
+body_r_cm = 93
+body_h_cm = 133
+sight_deg = 240
+pack_m = 0
+fire_fear_m = 0
+pack_biters = 2
+give_up_tries = 3
+heal_after_seconds = 60
+heal_seconds = 20
+howl_seconds = 20
+orbit_m = 3
+sleep_pct = 0
+hear_m = { gun = 60, bow = 20, strike = 40, blast = 100 }
+drops = [
+  { item = "item.bone_frags", count = 60 },
+  { item = "item.leather", count = 40 },
+]
+
+# ---------------------------------------------------------------------------
+
 # **Butchering** (`NOW.md` §0m item 1, `reference/ANIMALS.md` §9.5 item 2):
 # a tool swung at a carcass cuts one stack out of it per hit, in the order
 # the species' `drops` list them (meat first), and pays `yield_pct` percent

@@ -768,6 +768,8 @@ fn species_noun(species: u8) -> &'static str {
         sim_core::mob::MOB_STAG => "STAG",
         sim_core::mob::MOB_STRAY => "STRAY",
         sim_core::mob::MOB_CARRIER => "CARRIER",
+        sim_core::mob::MOB_LURCHER => "LURCHER",
+        sim_core::mob::MOB_WARDEN => "WARDEN",
         BODY_SPECIES => "BODY",
         _ => "PIG",
     }
@@ -2257,6 +2259,8 @@ impl SwingPick {
             Some(sim_core::mob::MOB_STAG) => "BUTCHER STAG",
             Some(sim_core::mob::MOB_STRAY) => "BUTCHER STRAY",
             Some(sim_core::mob::MOB_CARRIER) => "BUTCHER CARRIER",
+            Some(sim_core::mob::MOB_LURCHER) => "BUTCHER LURCHER",
+            Some(sim_core::mob::MOB_WARDEN) => "BUTCHER WARDEN",
             Some(BODY_SPECIES) => "BUTCHER BODY",
             Some(_) => "BUTCHER PIG",
             None if self.stump => "CHOP STUMP",
@@ -2539,8 +2543,15 @@ pub fn swing_island(
 /// `melee::mob_cast` reads them off `MobDef`; the prompt reads them here, and
 /// `tests/ui.rs` holds the two equal through the real loader, so a resized
 /// stag goes red there instead of shadowing a tree at the wrong height.
-pub const MOB_SWING_BODY_CM: [(u16, u16); sim_core::mob::MOB_KINDS] =
-    [(55, 78), (60, 85), (55, 130), (60, 94), (55, 130)];
+pub const MOB_SWING_BODY_CM: [(u16, u16); sim_core::mob::MOB_KINDS] = [
+    (55, 78),
+    (60, 85),
+    (55, 130),
+    (60, 94),
+    (55, 130),
+    (62, 75),
+    (93, 133),
+];
 
 /// What a swing from `at` would land on, with everything the sim's cast
 /// weighs (§0ray 2): [`resolve_swing`]'s node, kept only if nothing nearer

@@ -160,6 +160,14 @@ fn beast(killer: u32) -> Option<Beast> {
             name: "Carrier",
             sentence: "a carrier ran you down",
         },
+        mob::MOB_LURCHER => Beast {
+            name: "Lurcher",
+            sentence: "a lurcher heard you",
+        },
+        mob::MOB_WARDEN => Beast {
+            name: "Warden",
+            sentence: "the warden broke you",
+        },
         mob::MOB_HELI => Beast {
             name: "Attack helicopter",
             sentence: "the attack helicopter gunned you down",
@@ -634,6 +642,14 @@ mod tests {
         assert_eq!(
             sentence(&of(find(mob::MOB_STRAY)), &cat, ""),
             "a stray ran you down"
+        );
+        assert_eq!(
+            sentence(&of(find(mob::MOB_LURCHER)), &cat, ""),
+            "a lurcher heard you"
+        );
+        assert_eq!(
+            killed_by(&of(find(mob::MOB_WARDEN)), "", Meters::default()),
+            "Warden"
         );
         assert_eq!(
             sentence(&of(mob::HELI_SLOT), &cat, ""),

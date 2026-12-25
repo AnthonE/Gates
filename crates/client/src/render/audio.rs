@@ -2459,6 +2459,14 @@ pub fn voices(
         let p = t.translation;
         let at = [p.x, p.y + super::mobs::voice_h_of(slot), p.z];
         seen.now.push((animal.0, Vec3::from_array(at)));
+        // The warden's tread, twice a stride, at its feet. There is one on
+        // the island, so one step is all there is to remember.
+        if sim_core::mob::kind_of(slot) == sim_core::mob::MOB_WARDEN && gait.speed > 0.3 {
+            let step = (gait.phase / std::f32::consts::PI) as u8;
+            if std::mem::replace(&mut seen.tread, step) != step {
+                sound.play(Request::at(Cue::WardenStep, [p.x, p.y, p.z]));
+            }
+        }
         // A blow landed on it (`EV_HIT` is the striker's fact, so this is
         // your own): its pain, from it.
         if feed.hit_victims().contains(&animal.0) {
@@ -2534,6 +2542,8 @@ pub struct HerdSeen {
     last: Vec<(u32, Vec3)>,
     missing: Vec<(u32, Vec3, u8)>,
     died: Vec<(u32, Vec3)>,
+    /// Which foot the warden last put down.
+    tread: u8,
 }
 
 impl HerdSeen {
@@ -2544,6 +2554,7 @@ impl HerdSeen {
             last,
             missing,
             died,
+            ..
         } = self;
         died.clear();
         for &(id, at) in last.iter() {

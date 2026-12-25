@@ -449,7 +449,7 @@ const DEEP_WALKS: [Walk; 7] = walks(
     ],
 );
 
-use crate::mob::MOB_STRAY;
+use crate::mob::{MOB_LURCHER, MOB_STRAY, MOB_WARDEN};
 
 /// Every prefab, one of each on an island that has its host.
 pub static LABS: [Lab; MAX_LABS] = [
@@ -472,7 +472,7 @@ pub static LABS: [Lab; MAX_LABS] = [
         dwell: &[
             (-3.5, FLOOR_Y, -4.0, MOB_STRAY),
             (3.5, FLOOR_Y, -3.5, MOB_STRAY),
-            (-3.5, FLOOR_Y, 3.5, MOB_STRAY),
+            (-3.5, FLOOR_Y, 3.5, MOB_LURCHER),
             (3.5, FLOOR_Y, 3.0, MOB_STRAY),
         ],
         lights: &[
@@ -501,11 +501,11 @@ pub static LABS: [Lab; MAX_LABS] = [
             (9.9, FLOOR_Y, -0.3, 0, Occupant::EliteCrate),
         ],
         dwell: &[
-            (-4.5, FLOOR_Y, -0.9, MOB_STRAY),
-            (4.5, FLOOR_Y, -0.9, MOB_STRAY),
-            (-9.5, FLOOR_Y, -11.0, MOB_STRAY),
-            (-2.8, FLOOR_Y, -6.0, MOB_STRAY),
-            (2.8, FLOOR_Y, -6.0, MOB_STRAY),
+            (-4.5, FLOOR_Y, -0.9, MOB_LURCHER),
+            (4.5, FLOOR_Y, -0.9, MOB_LURCHER),
+            (-9.5, FLOOR_Y, -11.0, MOB_LURCHER),
+            (-2.8, FLOOR_Y, -6.0, MOB_LURCHER),
+            (2.8, FLOOR_Y, -6.0, MOB_LURCHER),
         ],
         lights: &[(0.5, -2.0, -18.5, 60), (9.6, -4.9, -0.6, 25)],
         seal: None,
@@ -532,8 +532,8 @@ pub static LABS: [Lab; MAX_LABS] = [
             (-3.5, FLOOR_Y, -4.0, MOB_STRAY),
             (1.5, FLOOR_Y, 3.5, MOB_STRAY),
             (3.0, DEEP_Y, 4.5, MOB_STRAY),
-            (-2.0, DEEP_Y, 1.0, MOB_STRAY),
-            (0.0, DEEP_Y, -4.8, MOB_STRAY),
+            (-2.0, DEEP_Y, 1.0, MOB_LURCHER),
+            (0.0, DEEP_Y, -4.8, MOB_WARDEN),
         ],
         lights: &[
             (5.7, -2.0, -13.0, 100),
@@ -888,6 +888,21 @@ pub const fn under(k: usize) -> u8 {
     1 + 2 * k as u8
 }
 
+/// The lab a [`layer`] is in, stair and all.
+pub const fn lab_of(layer: u8) -> Option<usize> {
+    if layer == OPEN {
+        None
+    } else {
+        Some((layer as usize - 1) / 2)
+    }
+}
+
+/// Whether the point (`x`, `z`) lies over lab `k`'s rooms or its stair: what
+/// makes a noise there one its dwellers hear.
+pub fn over(marks: &[Landmark], k: usize, x: f32, z: f32) -> bool {
+    at(marks, x, z, 0.0).is_some_and(|(_, j, lab, lx, lz)| j == k && lab.over_pit(lx, lz, 0.0))
+}
+
 /// The layer of a body with its feet at (`x`, `y`, `z`).
 pub fn layer(marks: &[Landmark], x: f32, y: f32, z: f32) -> u8 {
     let Some((m, k, lab, lx, lz)) = at(marks, x, z, 0.0) else {
@@ -1038,9 +1053,9 @@ pub const fn dweller(i: usize) -> Option<(usize, usize, u8)> {
 /// one: `Lab::dwell` again, which `tests/lab.rs` holds them to.
 const LAB_DWELLERS: [usize; MAX_LABS] = [4, 5, 5];
 const DWELLER_KINDS: [[u8; 5]; MAX_LABS] = [
-    [MOB_STRAY, MOB_STRAY, MOB_STRAY, MOB_STRAY, MOB_STRAY],
-    [MOB_STRAY, MOB_STRAY, MOB_STRAY, MOB_STRAY, MOB_STRAY],
-    [MOB_STRAY, MOB_STRAY, MOB_STRAY, MOB_STRAY, MOB_STRAY],
+    [MOB_STRAY, MOB_STRAY, MOB_LURCHER, MOB_STRAY, MOB_STRAY],
+    [MOB_LURCHER; 5],
+    [MOB_STRAY, MOB_STRAY, MOB_STRAY, MOB_LURCHER, MOB_WARDEN],
 ];
 
 /// Dweller `i`'s home in world space, feet and all, if its lab is here.

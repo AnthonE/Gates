@@ -649,6 +649,10 @@ fn render_take(cue: Cue, take: u8) -> Vec<f32> {
         // A blow on you: the body's wet hit, by delegation. What makes it
         // yours is its row.
         Cue::FleshHitOwn => render_take(Cue::FleshHit, take),
+        // The labs' two are recordings; their fallbacks, by delegation.
+        Cue::LurcherClick => render_take(Cue::Knock, take),
+        Cue::WardenGrunt => render_take(Cue::Growl, take),
+        Cue::WardenStep => render_take(Cue::ImpactStone, take),
 
         // **The one wildcard arm in this match, and it is gated rather than
         // trusted.** A cue added to the enum and forgotten everywhere else

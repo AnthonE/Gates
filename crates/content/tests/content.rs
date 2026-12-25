@@ -3666,7 +3666,9 @@ fn the_shipped_wolf_hunts_a_narrower_circle_after_dusk() {
 /// fixture with it.
 #[test]
 fn the_brain_numbers_bake_to_what_the_code_had() {
-    use sim_core::mob::{MobContent, MOB_CARRIER, MOB_PIG, MOB_STAG, MOB_STRAY, MOB_WOLF};
+    use sim_core::mob::{
+        MobContent, MOB_CARRIER, MOB_LURCHER, MOB_PIG, MOB_STAG, MOB_STRAY, MOB_WARDEN, MOB_WOLF,
+    };
     let c = Content::load_dir(&content_dir()).expect("shipped content must load");
     let mc = c.bake_mobs().expect("shipped animals must bake");
     let fx = MobContent::probe_fixture();
@@ -3679,6 +3681,7 @@ fn the_brain_numbers_bake_to_what_the_code_had() {
             d.howl_ticks,
             d.orbit_cm,
             d.sleep_pct,
+            d.ear,
             d.hear,
         )
     };
@@ -3689,6 +3692,8 @@ fn the_brain_numbers_bake_to_what_the_code_had() {
         (MOB_STAG, MOB_PIG),
         (MOB_STRAY, MOB_STRAY),
         (MOB_CARRIER, MOB_CARRIER),
+        (MOB_LURCHER, MOB_LURCHER),
+        (MOB_WARDEN, MOB_WARDEN),
     ] {
         assert_eq!(
             brain(mc.def(kind)),

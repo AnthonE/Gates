@@ -100,19 +100,25 @@ pub const MOB_STRAY: u8 = 3;
 /// `convoy::step` walks it down the town's road. Killed, its carcass is its
 /// load. The client draws it with the stag's model.
 pub const MOB_CARRIER: u8 = 4;
+/// The lurcher: what most of a lab's dwellers are ([`LAB_SLOT0`]). It hunts
+/// by ear alone ([`MobDef::ear`]): stand still and it loses you, crouch and
+/// it never hears you.
+pub const MOB_LURCHER: u8 = 5;
+/// The warden: the one that keeps the deep lab's inner room, and stays by it.
+pub const MOB_WARDEN: u8 = 6;
 /// The content species — the rows `content/mobs.toml` bakes.
-pub const MOB_KINDS: usize = 5;
+pub const MOB_KINDS: usize = 7;
 /// The attack helicopter (`heli.rs`), in [`HELI_SLOT`]. **Not a content
 /// species**: past [`MOB_KINDS`], so `MobContent::def` hands back
 /// `MobDef::INERT` for it (no hit volume, no hp, no loot) and nothing here
 /// steps it — the slot is never homed. It rides the roster for the wire's
 /// sake alone.
-pub const MOB_HELI: u8 = 5;
+pub const MOB_HELI: u8 = 7;
 pub use crate::heli::HELI_SLOT;
 /// THE GATE's sentry guns (`sentry.rs`), in the slots just below the heli's.
 /// Not a content species either: the slots are never homed and have no hit
 /// volume, and they ride the roster for the wire's sake alone.
-pub const MOB_SENTRY: u8 = 6;
+pub const MOB_SENTRY: u8 = 8;
 
 /// The first stray's roster slot: [`MAX_STRAYS`] of them, just below the
 /// turrets'. A block at the top of the free roster rather than a stride, so
@@ -127,12 +133,12 @@ pub const fn is_stray_slot(slot: usize) -> bool {
     slot >= STRAY_SLOT0 && slot < crate::turret::TURRET_SLOT0
 }
 
-/// The first of the labs' dwellers (`lab.rs`, [`MAX_LAB_DWELLERS`]): strays
-/// that never roam. Each is homed in a room of one lab (`lab::dweller`),
-/// leashed to it (`lab::LEASH_CM`) and keeps it as a guard keeps its post
-/// (`brain::GUARD`); like every stray it stands up only once THE SEVERED
-/// GATE opens, which is when the labs' doors do. A lab this island has not
-/// got enrols none of its own.
+/// The first of the labs' dwellers (`lab.rs`, [`MAX_LAB_DWELLERS`]). Each is
+/// homed in a room of one lab, which also says its species (`lab::dweller`),
+/// and leashed to it (`lab::LEASH_CM`); like every stray it stands up only
+/// once THE SEVERED GATE opens, which is when the labs' doors do, and never
+/// in front of a looter ([`step`]). A lab this island has not got enrols
+/// none of its own.
 pub const LAB_SLOT0: usize = crate::turret::TURRET_SLOT0 - MAX_LAB_DWELLERS;
 
 /// Whether a roster slot is one of the labs' dwellers.
@@ -543,6 +549,10 @@ pub struct MobDef {
     /// out, to bed down rather than roam (`brain::Cond::Drowsy`). Only a
     /// design with a way into `Sleep` asks.
     pub sleep_pct: u8,
+    /// It hunts by ear alone: only a player on the move and upright is
+    /// noticed, a light means nothing to it, and when the steps stop it goes
+    /// to where it last heard one (`brain::sense`).
+    pub ear: bool,
     /// How far it hears each kind of noise (`noise.rs`).
     pub hear: Hearing,
     /// What the corpse holds: the killing blow stands these rows up as a
@@ -582,6 +592,7 @@ impl MobDef {
         orbit_cm: 0,
         sleep_pct: 0,
         fel_bite: 0,
+        ear: false,
         hear: Hearing::DEAF,
         loot: [ItemStack {
             item: NO_ITEM,
@@ -820,6 +831,7 @@ impl MobContent {
             orbit_cm: 700,
             sleep_pct: 40,
             fel_bite: 0,
+            ear: false,
             hear: Self::FIXTURE_EARS,
             loot: [ItemStack {
                 item: NO_ITEM,
@@ -859,6 +871,7 @@ impl MobContent {
             orbit_cm: 700,
             sleep_pct: 40,
             fel_bite: 0,
+            ear: false,
             hear: Self::FIXTURE_EARS,
             loot: [ItemStack {
                 item: NO_ITEM,
@@ -915,6 +928,45 @@ impl MobContent {
             loot: load,
             ..c.defs[MOB_PIG as usize]
         };
+        // The labs' two: the shipped rows' senses and leashes. They stand up
+        // only behind an open Gate, as the strays do.
+        c.defs[MOB_LURCHER as usize] = MobDef {
+            hp: 80,
+            flee_gait: 120,
+            run_pct: 95,
+            flee_ticks: 30,
+            attack: 25,
+            body_r_cm: 62,
+            body_h_cm: 75,
+            roam_cm: 2_400,
+            spook_cm: 800,
+            night_spook_cm: 800,
+            respawn_ticks: 54_000,
+            per_km2_milli: 0,
+            habitat_pm: [0; terrain::BIOMES],
+            orbit_cm: 300,
+            ear: true,
+            hear: Self::LAB_EARS,
+            ..c.defs[MOB_STRAY as usize]
+        };
+        c.defs[MOB_WARDEN as usize] = MobDef {
+            hp: 500,
+            gait: 50,
+            flee_gait: 95,
+            attack: 45,
+            attack_range_cm: 300,
+            roam_cm: 900,
+            spook_cm: 800,
+            night_spook_cm: 800,
+            respawn_ticks: 108_000,
+            per_km2_milli: 0,
+            habitat_pm: [0; terrain::BIOMES],
+            body_r_cm: 93,
+            body_h_cm: 133,
+            orbit_cm: 300,
+            hear: Self::LAB_EARS,
+            ..c.defs[MOB_STRAY as usize]
+        };
         c
     }
 
@@ -925,6 +977,15 @@ impl MobContent {
         bow_cm: 2_000,
         strike_cm: 6_000,
         blast_cm: 30_000,
+    };
+
+    /// The labs' own two's (`mob.lurcher`, `mob.warden`): any of it, from
+    /// anywhere in one lab.
+    pub const LAB_EARS: Hearing = Hearing {
+        gun_cm: 6_000,
+        bow_cm: 2_000,
+        strike_cm: 4_000,
+        blast_cm: 10_000,
     };
 
     pub fn def(&self, kind: u8) -> MobDef {
@@ -1456,10 +1517,16 @@ pub fn step(
             // Always as the island's animal: the next think turns it. A
             // stray waits behind its sealed door until THE SEVERED GATE
             // opens (`works::gate_open_of`), and from then on comes out of
-            // one whenever its slot is empty.
-            let sealed = mob.kind == MOB_STRAY && !gate_open;
+            // one whenever its slot is empty. The labs' dwellers wait the
+            // same, whatever their species, and never stand up in front of a
+            // looter: a lab refills once it is empty.
+            let sealed = is_stray_slot(slot) && !gate_open;
             if island.hp > 0 && tick >= mob.respawn_at && !day && !sealed {
-                hatch(seed, haven, tick, slot, mob, &island, leader_home);
+                if is_lab_slot(slot) && visited(haven, players, slot) {
+                    mob.respawn_at = tick + HOME_RETRY_TICKS;
+                } else {
+                    hatch(seed, haven, tick, slot, mob, &island, leader_home);
+                }
             }
             continue;
         }
@@ -1589,7 +1656,27 @@ fn run_scale(def: &MobDef, frame: &InputFrame) -> f32 {
     }
 }
 
-/// A failed home draw tries again this many ticks later, with fresh draws.
+/// Whether an awake, living player is in the lab dweller `slot` lives in, or
+/// on its stair.
+fn visited(haven: &Haven, players: &[Player; MAX_PLAYERS], slot: usize) -> bool {
+    let Some((k, ..)) = crate::lab::dweller(slot - LAB_SLOT0) else {
+        return false;
+    };
+    players.iter().any(|p| {
+        p.active && !p.sleeping && !p.dead && {
+            let at = crate::lab::layer(
+                &haven.marks,
+                p.body.qx as f32 * POS_XZ_Q,
+                p.body.qy as f32 * POS_Y_Q,
+                p.body.qz as f32 * POS_XZ_Q,
+            );
+            crate::lab::lab_of(at) == Some(k)
+        }
+    })
+}
+
+/// A failed home draw tries again this many ticks later, with fresh draws,
+/// and so does a dweller whose lab has somebody in it.
 const HOME_RETRY_TICKS: u64 = 30;
 
 /// Stand the animal up at a fresh home, with an empty head: its post for a

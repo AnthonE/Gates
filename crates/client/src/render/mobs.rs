@@ -253,14 +253,17 @@ pub const WOLF_BODY_GLB: &str = "models/mob/wolf_body.glb";
 pub const WOLF_LEG_GLB: &str = "models/mob/wolf_leg.glb";
 pub const STAG_BODY_GLB: &str = "models/mob/stag_body.glb";
 pub const STAG_LEG_GLB: &str = "models/mob/stag_leg.glb";
-/// Killed animals lying on their side, indexed by species. A stray lies as
-/// the wolf it is drawn as, a carrier as the stag.
+/// Killed animals lying on their side, indexed by species. A stray and a
+/// lurcher lie as the wolf they are drawn as, a carrier as the stag, a
+/// warden as the pig.
 pub const CARCASS_GLB: [&str; mob::MOB_KINDS] = [
     "models/mob/pig_carcass.glb",
     "models/mob/wolf_carcass.glb",
     "models/mob/stag_carcass.glb",
     "models/mob/wolf_carcass.glb",
     "models/mob/stag_carcass.glb",
+    "models/mob/wolf_carcass.glb",
+    "models/mob/pig_carcass.glb",
 ];
 /// Every model this file loads — what `tests/packed_maps.rs` censuses.
 pub const MOB_GLBS: [&str; 9] = [
@@ -319,39 +322,50 @@ impl HerdAssets {
     /// this is the thing that makes the rejection free rather than a debt.
     pub fn of(&self, slot: usize) -> &SpeciesAssets {
         match mob::kind_of(slot) {
-            mob::MOB_WOLF | mob::MOB_STRAY => &self.wolf,
+            mob::MOB_WOLF | mob::MOB_STRAY | mob::MOB_LURCHER => &self.wolf,
             mob::MOB_STAG | mob::MOB_CARRIER => &self.stag,
             _ => &self.pig,
         }
     }
 }
 
+/// How much bigger than its model's animal a slot's species stands: the
+/// warden is a pig and a half and more, everything else its own size, near
+/// enough.
+fn size_of_slot(slot: usize) -> f32 {
+    match mob::kind_of(slot) {
+        mob::MOB_WARDEN => super::dwellers::WARDEN_SCALE,
+        _ => 1.0,
+    }
+}
+
 /// The hip height of the species in `slot`, metres — off the same anchor
 /// tables its legs hang from.
 fn hip_of(slot: usize) -> f32 {
-    match mob::kind_of(slot) {
-        mob::MOB_WOLF | mob::MOB_STRAY => WOLF_LEG_ANCHORS[0].0[1],
+    let hip = match mob::kind_of(slot) {
+        mob::MOB_WOLF | mob::MOB_STRAY | mob::MOB_LURCHER => WOLF_LEG_ANCHORS[0].0[1],
         mob::MOB_STAG | mob::MOB_CARRIER => STAG_LEG_ANCHORS[0].0[1],
         _ => LEG_ANCHORS[0].0[1],
-    }
+    };
+    hip * size_of_slot(slot)
 }
 
 /// The hind hips' z, metres (negative: behind the middle) — the point a
 /// lunge or a howl pitches the body about, so the hind feet stay planted.
 fn hind_z_of(slot: usize) -> f32 {
     let anchors = match mob::kind_of(slot) {
-        mob::MOB_WOLF | mob::MOB_STRAY => WOLF_LEG_ANCHORS,
+        mob::MOB_WOLF | mob::MOB_STRAY | mob::MOB_LURCHER => WOLF_LEG_ANCHORS,
         mob::MOB_STAG | mob::MOB_CARRIER => STAG_LEG_ANCHORS,
         _ => LEG_ANCHORS,
     };
-    anchors.iter().map(|a| a.0[2]).fold(0.0, f32::min)
+    anchors.iter().map(|a| a.0[2]).fold(0.0, f32::min) * size_of_slot(slot)
 }
 
 /// The front and hind feet's z, metres — where the slope under the animal
 /// is read ([`ground_tilt`]). The fel models stand on the same stance.
 fn feet_z_of(slot: usize) -> [f32; 2] {
     let anchors = match mob::kind_of(slot) {
-        mob::MOB_WOLF | mob::MOB_STRAY => WOLF_LEG_ANCHORS,
+        mob::MOB_WOLF | mob::MOB_STRAY | mob::MOB_LURCHER => WOLF_LEG_ANCHORS,
         mob::MOB_STAG | mob::MOB_CARRIER => STAG_LEG_ANCHORS,
         _ => LEG_ANCHORS,
     };
@@ -359,15 +373,17 @@ fn feet_z_of(slot: usize) -> [f32; 2] {
         anchors.iter().map(|a| a.0[2]).fold(0.0, f32::max),
         anchors.iter().map(|a| a.0[2]).fold(0.0, f32::min),
     ]
+    .map(|z| z * size_of_slot(slot))
 }
 
 /// The stride speed at which a slot's species reaches full swing.
 pub fn full_mps_of(slot: usize) -> f32 {
-    match mob::kind_of(slot) {
-        mob::MOB_WOLF | mob::MOB_STRAY => WOLF_LEG_FULL_MPS,
+    let mps = match mob::kind_of(slot) {
+        mob::MOB_WOLF | mob::MOB_STRAY | mob::MOB_LURCHER => WOLF_LEG_FULL_MPS,
         mob::MOB_STAG | mob::MOB_CARRIER => STAG_LEG_FULL_MPS,
         _ => PIG_LEG_FULL_MPS,
-    }
+    };
+    mps * size_of_slot(slot)
 }
 
 /// How high above a slot's feet its voice comes from, metres.
@@ -396,20 +412,21 @@ pub fn full_mps_of(slot: usize) -> f32 {
 /// and a snout is where a sound comes from rather than where a hatchet
 /// lands.
 pub fn flank_h_of(slot: usize) -> f32 {
-    match mob::kind_of(slot) {
-        mob::MOB_WOLF | mob::MOB_STRAY => WOLF_BODY[0].0[1],
+    let flank = match mob::kind_of(slot) {
+        mob::MOB_WOLF | mob::MOB_STRAY | mob::MOB_LURCHER => WOLF_BODY[0].0[1],
         mob::MOB_STAG | mob::MOB_CARRIER => STAG_BODY[0].0[1],
         _ => PIG_BODY[0].0[1],
-    }
+    };
+    flank * size_of_slot(slot)
 }
 
 pub fn voice_h_of(slot: usize) -> f32 {
     let stand = match mob::kind_of(slot) {
-        mob::MOB_WOLF | mob::MOB_STRAY => WOLF_H_M,
+        mob::MOB_WOLF | mob::MOB_STRAY | mob::MOB_LURCHER => WOLF_H_M,
         mob::MOB_STAG | mob::MOB_CARRIER => STAG_H_M,
         _ => PIG_H_M,
     };
-    stand * 0.6
+    stand * 0.6 * size_of_slot(slot)
 }
 
 /// The whole animal at rest — body plus all four legs at their anchors,
@@ -589,18 +606,16 @@ pub fn stream(
         if rs.lit && !beasts.want_top {
             beasts.want_top = true;
         }
-        let stray = super::stray::is(slot);
-        beasts.want_plain_wolf |= stray;
-        let tier_eff = if stray {
-            super::stray::TIER
+        let coat = super::guise::Coat::of(mob::kind_of(slot));
+        let tier_eff = if coat.is_some() {
+            if let Some(sp) = super::beasts::fel_species(slot) {
+                beasts.want_plain[sp] = true;
+            }
+            super::guise::TIER
         } else {
             super::beasts::tier_for(tier, rs.lit)
         };
-        let scale = if stray {
-            super::stray::SCALE
-        } else {
-            Vec3::ONE
-        };
+        let scale = coat.map_or(Vec3::ONE, super::guise::Coat::scale);
         let fel = beasts.scene_for(slot, tier_eff);
         // Drawn in the rigid kit because its fel model had not loaded when it
         // came into view, or in a tier it no longer wears — the island
@@ -651,7 +666,7 @@ pub fn stream(
                         // the bite and howl clocks `beasts::drive` reads.
                         let _ = gait.pose(dt);
                         t.translation = pos;
-                        t.rotation = yaw;
+                        t.rotation = yaw * super::dwellers::sway(coat, &gait);
                         continue;
                     }
                     let drop = gait.lie * gait.hip * LIE_DROP + (1.0 - gait.lie) * gait.bob();
@@ -733,12 +748,20 @@ pub fn stream(
     });
 }
 
-/// Say on the root what a stray or a carrier is, for the systems that dress
-/// it (`stray.rs`, `carrier.rs`).
+/// Say on the root what an animal drawn from another's model is, for the
+/// systems that dress it (`guise.rs`, `stray.rs`, `dwellers.rs`,
+/// `carrier.rs`).
 fn mark(commands: &mut Commands, entity: Entity, slot: usize) {
-    match mob::kind_of(slot) {
-        mob::MOB_STRAY => commands.entity(entity).insert(super::stray::Stray),
-        mob::MOB_CARRIER => commands.entity(entity).insert(super::carrier::Carrier),
+    let kind = mob::kind_of(slot);
+    let mut e = commands.entity(entity);
+    if let Some(coat) = super::guise::Coat::of(kind) {
+        e.insert(coat);
+    }
+    match kind {
+        mob::MOB_STRAY => e.insert(super::stray::Stray),
+        mob::MOB_CARRIER => e.insert(super::carrier::Carrier),
+        mob::MOB_LURCHER => e.insert(super::dwellers::Lurcher),
+        mob::MOB_WARDEN => e.insert(super::dwellers::Warden),
         _ => return,
     };
 }

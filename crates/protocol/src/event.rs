@@ -5249,9 +5249,9 @@ pub const BAG_KIND_BODY: u8 = 1 + sim_core::mob::MOB_KINDS as u8;
 /// An opened crate the island was told about (`backpack::SUPPLY_OWNER`,
 /// v159): anyone's, take-only, and no animal.
 pub const BAG_KIND_CRATE: u8 = BAG_KIND_BODY + 1;
-/// The width of [`WireBag::kind`]. A pack, one kind per species, the body
-/// and the crate, which spends the last pattern of the three bits.
-const BAG_KIND_BITS: u32 = 3;
+/// The width of [`WireBag::kind`]: a pack, one kind per species, the body
+/// and the crate.
+const BAG_KIND_BITS: u32 = 4;
 const _: () = assert!(
     (BAG_KIND_CRATE as u32) < (1 << BAG_KIND_BITS),
     "a new species no longer fits BAG_KIND_BITS — widen it, bump PROTO_VER \
@@ -12741,7 +12741,7 @@ mod wire_domains {
             "SENTRY_BITS",
             // A bag's look (v84): `1 + species` over the count `MOB_KINDS`,
             // then the body (v110) and the crate (v159), which a const-assert
-            // beside the width guards; it fills the field.
+            // beside the width guards.
             "BAG_KIND_BITS",
             // An announced slot (v159), bounded by `limits::MAX_BEACONS`,
             // const-asserted beside the width.

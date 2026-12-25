@@ -129,6 +129,19 @@ impl Noises {
     /// `MOB_THINK_TICKS` window, so each hears each noise at most once and
     /// never misses one in range. Ties go to the one it hears furthest.
     pub fn heard(&self, tick: u64, qx: i32, qz: i32, hear: &Hearing) -> Option<Noise> {
+        self.heard_where(tick, qx, qz, hear, |_| true)
+    }
+
+    /// [`Noises::heard`] among the noises that carry to it (a lab's rock
+    /// stops some).
+    pub fn heard_where(
+        &self,
+        tick: u64,
+        qx: i32,
+        qz: i32,
+        hear: &Hearing,
+        carries: impl Fn(&Noise) -> bool,
+    ) -> Option<Noise> {
         let mut best: Option<(Noise, i64)> = None;
         for n in self.ring.iter() {
             let r = hear.range_cm(n.sound);
@@ -137,6 +150,9 @@ impl Noises {
             }
             let (dx, dz) = ((n.qx - qx) as i64 * 3, (n.qz - qz) as i64 * 3);
             if dx * dx + dz * dz > r * r {
+                continue;
+            }
+            if !carries(n) {
                 continue;
             }
             if best.is_none_or(|(b, br)| n.at > b.at || (n.at == b.at && r > br)) {
