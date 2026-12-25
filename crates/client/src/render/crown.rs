@@ -54,7 +54,7 @@ const SPARKS: f32 = 26.0;
 const SPARKS_SEEN_M: f32 = 140.0;
 /// The dust that rolls off the summit as it goes, a second, over its first
 /// half second.
-const DUST: f32 = 160.0;
+const DUST: f32 = 260.0;
 
 /// The finale as this frame has it, and who it took.
 #[derive(Resource, Default)]
@@ -561,9 +561,9 @@ fn throw(fx: &mut Fx, pad: Vec3, s: &Show, dt: f32) {
             life,
             pos: (pad + out * 1.6 + Vec3::Y * up).into(),
             vel: vel.into(),
-            size0: 0.5,
-            size1: 1.9,
-            c0: [tone, tone * 0.9, tone * 0.75, 0.26],
+            size0: 0.7,
+            size1: 2.2,
+            c0: [tone, tone * 0.9, tone * 0.75, 0.13],
             c1: [tone, tone * 0.9, tone * 0.75, 0.0],
             gravity: 0.3,
             drag: 1.3,
