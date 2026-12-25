@@ -10,10 +10,12 @@
 //! runner go, so a farmer never leaves the fields for it and a home is
 //! never left without its founder.
 
+use crate::agent::combat::struck_at;
 use crate::agent::gate;
 use crate::agent::intent::{yaw_toward, Intent, Look};
 use crate::agent::route::Route;
-use crate::agent::tracks::{eye_m, Species, Tracks};
+use crate::agent::tracks::{eye_m, Species, Track, Tracks};
+use crate::agent::wiki::Book;
 use crate::mind::Why;
 use client_core::core::ClientCore;
 use protocol::EntityState;
@@ -186,6 +188,29 @@ pub fn carriers(tracks: &Tracks, tick: u32) -> impl Iterator<Item = [f32; 3]> + 
         .recent(tick, SEEN_TICKS)
         .filter(|t| t.species == Species::CARRIER)
         .map(|t| t.pos)
+}
+
+/// Is this player's fresh blow or shot at a carrier? One that meets somebody
+/// else's body first is at them, and whoever strikes at a raider beside the
+/// beasts may well be walking them in too. A body of my own side in the way
+/// excuses nobody.
+pub fn raids(t: &Track, tracks: &Tracks, book: &Book, tick: u32) -> bool {
+    let off = |p: [f32; 3]| (p[0] - t.pos[0]).hypot(p[2] - t.pos[2]);
+    let other = |o: &&Track| {
+        o.id != t.id
+            && o.active()
+            && o.species != Species::CARRIER
+            && !tracks.friend(o.id)
+            && struck_at(t, book, o.pos, o.crouched, tick)
+    };
+    carriers(tracks, tick)
+        .filter(|&c| struck_at(t, book, c, false, tick))
+        .any(|c| {
+            !tracks
+                .recent(tick, TICK_HZ)
+                .filter(other)
+                .any(|o| off(o.pos) < off(c))
+        })
 }
 
 /// What the job wants next.
@@ -380,6 +405,44 @@ mod tests {
             let d = road.dist2(x, z).sqrt();
             assert!((8.0..=14.0).contains(&d), "{d} m off the road");
         }
+    }
+
+    /// A raider stands at a beast; a helper behind them swings, then shoots,
+    /// down the same line. Only the raider is at the beast, until the helper
+    /// has nobody but the beast, or one of my own, in front of them.
+    #[test]
+    fn who_strikes_at_a_raider_by_the_beasts_is_no_raider() {
+        use crate::agent::wiki::{Rules, SOURCES};
+        let content = content::Content::from_sources(&SOURCES).unwrap();
+        let catalog = crate::net::bake_all(&content).unwrap().catalog;
+        let mut book = Book::EMPTY;
+        book.learn(&Rules::from_content(&content).unwrap(), &catalog);
+        let spear = content.items.iter().find(|i| i.name == "Wooden Spear");
+        let spear = content.item_index(&spear.unwrap().id);
+        let (raider, helper) = (7, 8);
+        let beast = sim_core::mob::mob_id(sim_core::mob::CARRIER_SLOT0);
+        let mut tracks = Tracks::new();
+        tracks.stand(beast, [0.0; 3], true);
+        tracks.stand(raider, [0.0, 0.0, 1.0], true);
+        tracks.stand(helper, [0.0, 0.0, 2.5], true);
+        let tick = tracks.get(helper).unwrap().last_seen;
+        for id in [raider, helper] {
+            let t = tracks.track_mut(id).unwrap();
+            (t.yaw, t.held, t.last_swing) = (yaw_toward(0.0, -1.0), spear, Some(tick));
+        }
+        let raids = |tracks: &Tracks, id| raids(tracks.get(id).unwrap(), tracks, &book, tick);
+        let at_beast =
+            |tracks: &Tracks, id| struck_at(tracks.get(id).unwrap(), &book, [0.0; 3], false, tick);
+        assert!(raids(&tracks, raider));
+        assert!(at_beast(&tracks, helper) && !raids(&tracks, helper));
+        let t = tracks.track_mut(helper).unwrap();
+        (t.last_swing, t.last_shot) = (None, Some(tick));
+        assert!(at_beast(&tracks, helper) && !raids(&tracks, helper));
+        tracks.spare(raider);
+        assert!(raids(&tracks, helper), "at one of mine and the beast");
+        tracks.stand(raider, [3.0, 0.0, 1.0], true);
+        tracks.befriend(&protocol::TeamView::NONE);
+        assert!(raids(&tracks, helper), "nobody but the beast in front");
     }
 
     #[test]

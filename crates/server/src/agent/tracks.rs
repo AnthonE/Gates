@@ -1282,7 +1282,10 @@ impl Tracks {
         self.interp.push(tick, &e);
         self.fed = Some(tick);
         self.playout = 0;
-        let i = self.slot_of(id).unwrap_or(0);
+        let i = self
+            .slot_of(id)
+            .or_else(|| self.free_slot(tick))
+            .unwrap_or(0);
         let mut s = RemoteState::default();
         self.interp.sample(id, f64::from(tick), &mut s);
         let track = Track {

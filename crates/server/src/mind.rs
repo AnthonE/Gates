@@ -2188,8 +2188,8 @@ pub const SCRIPTED_TOOL_KIT: u32 = 500;
 /// A feed walks to a work with at least this much of what it takes: the
 /// quotas run to tens of thousands (`content/arc.toml`), and a walk across
 /// the island for a handful is a walk wasted. Cloth, fragments and charcoal
-/// go at a fifth of it, fuel at a tenth, gears and tech trash at three, and
-/// other parts at any count ([`work_batch`]).
+/// go at a fifth of it, fuel at a tenth, junk at what a runner banks, and
+/// gears, tech trash and rope at three ([`work_batch`]).
 pub const SCRIPTED_WORK_BATCH: u32 = 1000;
 /// The scripted policy sets out for the crown at this much health or more:
 /// the stand up there takes a quarter of a whole body's (`agent::crown`).
@@ -2198,6 +2198,9 @@ pub const CROWN_SET_OUT_HP_PCT: u32 = 50;
 /// and takes its junk home once it carries this much.
 pub const RUNNER_SELL_AT: u32 = 1000;
 pub const RUNNER_BANK_AT: u32 = 100;
+/// The fat one making of low grade fuel takes, beside its one cloth
+/// (`content/recipes.toml`).
+const FUEL_FAT: u32 = 3;
 /// The scripted policy catches up with a teammate farther than this.
 pub const SCRIPTED_FOLLOW_M: f32 = 25.0;
 
@@ -3933,18 +3936,18 @@ fn society_work(s: &Summary) -> Option<(Goal, &'static str)> {
             if s.count_of("Junk") >= RUNNER_BANK_AT && s.offers(Goal::Deliver) {
                 return Some((Goal::Deliver, "society: the takings to the crew's boxes"));
             }
-            // The island's works before the crew's purse: what one of them
-            // takes, carried there or gone for.
-            if let Some(run) = work_run(s) {
-                return Some(run);
-            }
             // What the boxes are short of is no surplus: a load of it goes
-            // home before any is sold.
+            // home before a work is given any, or any is sold.
             let short = FARM_AIMS[..2]
                 .iter()
                 .any(|&(n, aim)| s.count_of(n) >= RUNNER_SELL_AT && held(n) < aim);
             if short && !s.team.home_full && s.offers(Goal::Deliver) {
                 return Some((Goal::Deliver, "society: the crew's boxes are short of this"));
+            }
+            // The island's works before the crew's purse: what one of them
+            // takes, carried there or gone for.
+            if let Some(run) = work_run(s) {
+                return Some(run);
             }
             // With the crew's shop standing its stuff sells there, through
             // the founder's hands (above); before then, at THE GATE.
@@ -4023,7 +4026,10 @@ fn work_batch(name: &str) -> u32 {
         "Wood" | "Stone" | "Metal Ore" | "Sulfur Ore" => SCRIPTED_WORK_BATCH,
         "Charcoal" | "Cloth" | "Metal Fragments" => SCRIPTED_WORK_BATCH / 5,
         "Low Grade Fuel" => SCRIPTED_WORK_BATCH / 10,
-        "Gears" | "Tech Trash" => 3,
+        // What a stall sells for it is worth more to the body than a few of
+        // it are to a work.
+        "Junk" => RUNNER_BANK_AT,
+        "Gears" | "Tech Trash" | "Rope" => 3,
         _ => 1,
     }
 }
@@ -4091,6 +4097,16 @@ pub fn work_run(s: &Summary) -> Option<(Goal, &'static str)> {
                         (Some(c), _) => Goal::Craft(*c),
                         (_, "Metal Fragments") if smelts && s.ore_nodes.count > 0 => {
                             Goal::GatherOre
+                        }
+                        // Fat with no cloth to go with it: hemp in view is
+                        // nearer than the cloth off another animal.
+                        (_, "Low Grade Fuel")
+                            if s.count_of("Animal Fat") >= FUEL_FAT
+                                && s.count_of("Cloth") == 0
+                                && s.hemp.count > 0
+                                && s.offers(Goal::GatherHemp) =>
+                        {
+                            Goal::GatherHemp
                         }
                         (_, "Low Grade Fuel") if s.offers(Goal::Hunt) => Goal::Hunt,
                         _ => continue,
@@ -6051,11 +6067,33 @@ mod tests {
         s.society.role = Role::Runner;
         s.offer(Goal::Sell(Name::new(b"Stone").unwrap()));
         assert_eq!(pick(&mut scripted, &s), Goal::Deliver);
+        // A work open that takes stone changes nothing of that; once the
+        // boxes have theirs, the load is the work's before the stall's.
+        let need = |s: &mut Summary, what: &[u8]| {
+            s.works[0] = WorkSense {
+                state: sim_core::works::WORK_OPEN,
+                needs_len: 1,
+                ..WorkSense::EMPTY
+            };
+            s.works[0].needs[0] = (Name::new(what).unwrap(), 2000);
+            s.works_len = 1;
+        };
+        need(&mut s, b"Stone");
+        s.offer(Goal::FeedWork);
+        assert_eq!(pick(&mut scripted, &s), Goal::Deliver, "the boxes first");
         s.home_holds[1].1 = 5000;
-        assert_eq!(
-            pick(&mut scripted, &s),
-            Goal::Sell(Name::new(b"Stone").unwrap())
-        );
+        assert_eq!(pick(&mut scripted, &s), Goal::FeedWork);
+        // A work that takes junk is not given the few a runner is saving.
+        need(&mut s, b"Junk");
+        s.items[1] = (Name::new(b"Junk").unwrap(), RUNNER_BANK_AT - 1);
+        s.items_len = 2;
+        let sells = Goal::Sell(Name::new(b"Stone").unwrap());
+        assert_eq!(pick(&mut scripted, &s), sells, "its savings are its own");
+        s.items[1].1 = RUNNER_BANK_AT;
+        assert_eq!(pick(&mut scripted, &s), Goal::Deliver, "the takings home");
+        s.withdraw(Goal::FeedWork);
+        (s.items_len, s.works_len) = (1, 0);
+        assert_eq!(pick(&mut scripted, &s), sells);
         (s.items_len, s.options_len) = (0, s.options_len - 2);
 
         // A founder leads: a teammate far off is not followed.
@@ -6815,6 +6853,20 @@ mod tests {
         s.craftable_len = 0;
         s.ore_nodes = Sighting::default();
         assert_eq!(run(&s), Some(Goal::Hunt), "fat for the fuel");
+        // Fat and no cloth: hemp in view, else the cloth off an animal.
+        let content = content::Content::from_sources(&crate::agent::wiki::SOURCES).unwrap();
+        let fuel = |r: &&content::schema::Recipe| r.id == "recipe.lowgrade";
+        let fuel = content.recipes.iter().find(fuel).unwrap();
+        assert_eq!(fuel.inputs[0].count, FUEL_FAT);
+        s.items[0] = (name("Animal Fat"), FUEL_FAT);
+        s.items_len = 1;
+        s.offer(Goal::GatherHemp);
+        assert_eq!(run(&s), Some(Goal::Hunt), "no hemp in view");
+        s.hemp.add(15.0, 0);
+        assert_eq!(run(&s), Some(Goal::GatherHemp), "cloth for the fuel");
+        s.items[0].1 = FUEL_FAT - 1;
+        assert_eq!(run(&s), Some(Goal::Hunt), "it is fat it lacks");
+        (s.items_len, s.hemp) = (0, Sighting::default());
         s.withdraw(Goal::Hunt);
         assert_eq!(run(&s), Some(Goal::Loot));
         s.last = Some(Report {

@@ -3884,8 +3884,7 @@ impl Survivor {
     }
 
     /// Whoever is at a carrier now: a swing that lands on one, or a shot
-    /// aimed at it. One who shoots beside it at somebody else may well be
-    /// walking it in too. Not where the town's guns settle it.
+    /// aimed at it (`convoy::raids`). Not where the town's guns settle it.
     fn convoy_foe(&self, core: &ClientCore, body: &EntityState, tick: u32) -> Option<u32> {
         let town = &core.haven().town;
         let me = [body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q];
@@ -3899,8 +3898,7 @@ impl Survivor {
                     && t.visible
                     && !self.combat.shuns(t.id, tick)
                     && !sim_core::town::safe(town, t.pos[0], t.pos[2])
-                    && convoy::carriers(&self.tracks, tick)
-                        .any(|c| combat::struck_at(t, &self.book, c, false, tick))
+                    && convoy::raids(t, &self.tracks, &self.book, tick)
             })
             .map(|t| t.id)
             .next()
