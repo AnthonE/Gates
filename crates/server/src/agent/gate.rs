@@ -98,6 +98,23 @@ pub fn trade_for(core: &ClientCore, item: u16, sell: bool) -> Option<(u8, u8)> {
     })
 }
 
+/// The junk the stalls want for `needs`, as far as they sell them: the item
+/// and the units. `None` when they sell none of it.
+pub fn junk_for(core: &ClientCore, needs: &[(u16, u32)]) -> Option<(u16, u32)> {
+    let junk = junk(core)?;
+    let price: u32 = needs
+        .iter()
+        .filter_map(|&(item, units)| {
+            let o = (0..usize::from(core.vend.count))
+                .filter_map(|k| core.vend.get(k))
+                .find(|o| o.get == item && o.pay == junk && o.get_n > 0)?;
+            (units > 0 && core.arc.holds(o.unlock))
+                .then(|| units.div_ceil(u32::from(o.get_n)) * u32::from(o.pay_n))
+        })
+        .sum();
+    (price > 0).then_some((junk, price))
+}
+
 /// The trades it could make now, into `out` as `(item, sell)`: what it
 /// `wants` (its base's shortfall) bought first, then what it can sell, then
 /// what it can buy, dearest first. The rows filled. With forty stalls and
@@ -553,6 +570,8 @@ mod tests {
             count,
             ..ItemStack::EMPTY
         };
+        assert_eq!(junk_for(&core, &[(2, 9), (3, 1)]), Some((1, 9)));
+        assert_eq!(junk_for(&core, &[(3, 1)]), None);
         core.inv[..INV_SLOTS].fill(stack(3, 1));
         core.inv[0] = stack(1, 100);
         assert_eq!(trade_for(&core, 2, false), None, "a full pack");

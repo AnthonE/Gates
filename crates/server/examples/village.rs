@@ -186,6 +186,8 @@ fn main() -> Result<(), String> {
     let mut reached = vec![[None::<u64>; Milestone::ALL.len()]; crews];
     let mut starved = vec![[(0u64, 0u64); 2]; bots];
     let mut fell: BTreeMap<String, u32> = BTreeMap::new();
+    // Where falls ended, to twenty metres.
+    let mut cliffs: BTreeMap<[i32; 2], u32> = BTreeMap::new();
     let mut deaths = vec![0u64; bots];
     let mut by_step: BTreeMap<(usize, String), u64> = BTreeMap::new();
     // The first powder each founder held, and the most.
@@ -241,6 +243,11 @@ fn main() -> Result<(), String> {
                 let how = CAUSES.get(usize::from(how)).unwrap_or(&"?");
                 let doing = b.history.iter().last().map_or("-", |r| r.goal.key());
                 *fell.entry(format!("{how} ({doing})")).or_default() += 1;
+                if *how == "a fall" {
+                    let q = sim_core::movement::POS_XZ_Q;
+                    let at = [p.body.qx, p.body.qz].map(|v| (v as f32 * q / 20.0) as i32 * 20);
+                    *cliffs.entry(at).or_default() += 1;
+                }
                 if trace as i64 == i as i64 {
                     println!(
                         "t {:.1} min {} DIED of {how} by {by}",
@@ -618,6 +625,9 @@ fn main() -> Result<(), String> {
     let mut v: Vec<_> = fell.into_iter().collect();
     v.sort_by_key(|x| std::cmp::Reverse(x.1));
     println!("died of (and at): {v:?}");
+    let mut v: Vec<_> = cliffs.into_iter().collect();
+    v.sort_by_key(|x| std::cmp::Reverse(x.1));
+    println!("fell at: {v:?}");
     println!("--- goal ends");
     let mut v: Vec<_> = ends.into_iter().collect();
     v.sort_by_key(|x| std::cmp::Reverse(x.1));

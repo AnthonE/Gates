@@ -46,7 +46,7 @@ use crate::agent::lore::{
 use crate::agent::oven::{self, DeviceJob, Keep, OvenStats, Tend, Work};
 use crate::agent::plan::{raw_needs, RAW_ROWS};
 use crate::agent::raid::{self, Bases, Means, Raid, RaidJob};
-use crate::agent::route::{into_deeper_water, Frontier, Route, Step};
+use crate::agent::route::{foothold, into_deeper_water, Frontier, Route, Step};
 use crate::agent::site::Seen;
 use crate::agent::society::{self, Hand, Kinship, Patrol, Society};
 use crate::agent::stash::{self, Chore, Ledger, StashJob, Transfer};
@@ -2275,9 +2275,20 @@ impl Survivor {
         if let Some(body) = view.get(player) {
             core.predict.adopt_authoritative(body);
         }
-        let intent = self.decide(core, view, player, now);
-        self.last_intent = intent;
+        let mut intent = self.decide(core, view, player, now);
         let body = view.get(player);
+        // Whatever the legs were told, not over a cliff.
+        if let (Some(yaw), Some(b)) = (intent.travel, body.filter(|b| b.grounded)) {
+            let (way, steep) = foothold(core, b, yaw);
+            if way != Some(yaw) {
+                intent.travel = way;
+                intent.buttons &= !sim_core::input::BTN_JUMP;
+            }
+            if steep {
+                intent.buttons &= !sim_core::input::BTN_SPRINT;
+            }
+        }
+        self.last_intent = intent;
         if let Some(b) = body {
             self.fill_failure(core, b);
         }

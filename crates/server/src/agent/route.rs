@@ -1006,6 +1006,55 @@ fn deck_under(core: &mut ClientCore, goal: [f32; 2], d: f32) -> bool {
     })
 }
 
+/// A drop past this is not stepped off, metres: from a little over it a
+/// landing costs health (`sim_core::world::FALL_SAFE_MPS`).
+pub const BRINK_M: f32 = 4.0;
+/// Ground that falls away by more than this for a metre along, and goes on
+/// doing it, is a face a body slides down faster and faster: about the cliff
+/// ratio nothing climbs back up (`sim_core::terrain::CLIFF_SLOPE_RATIO`).
+const FACE_RATIO: f32 = 1.2;
+/// Down ground steeper than this it does not run.
+const RUN_RATIO: f32 = 0.6;
+
+/// The way to go for a body on its feet that means to walk along `yaw`: that
+/// way, or the nearest to it that goes neither over a brink nor down a face;
+/// `None` when every way does. And whether the ground that way is too steep
+/// to run down. What a person sees at their feet: walking straight at a place
+/// while the long way round to it was still being looked for, stepping
+/// sideways round a tree, and running down a hillside, a crew fell to its
+/// death fifty times in two days.
+pub fn foothold(core: &mut ClientCore, body: &EntityState, yaw: u16) -> (Option<u16>, bool) {
+    let (x, y, z) = feet(body);
+    let mut drop = |ax: f32, az: f32| {
+        core.with_ground(|g| {
+            let under = sim_core::collide::body_ground(g.seed, g.haven, g.cols, ax, az, y);
+            let land = sim_core::face::surface(g.occ, g.seed, g.haven, ax, az);
+            // A crate's top, a crag's: what lies about and is stood on.
+            let top = g.occ.body_ground(g.seed, ax, az, y);
+            y - under.max(land).max(top).max(terrain::SEA_LEVEL)
+        })
+    };
+    // What it stands on is not in the mirror: nor would what is ahead be.
+    if drop(x, z) > 1.0 {
+        return (Some(yaw), false);
+    }
+    let mut ahead = |yaw: u16| {
+        let (dx, dz) = sim_core::yaw_dir(yaw);
+        [1.0, 2.0].map(|m| drop(x + dx * m, z + dz * m))
+    };
+    const EIGHTH: u16 = 1 << 13;
+    [0, 1, 7, 2, 6, 3, 5, 4]
+        .map(|k: u16| yaw.wrapping_add(k * EIGHTH))
+        .into_iter()
+        .find_map(|way| {
+            let [near, far] = ahead(way);
+            let brink = near.max(far) > BRINK_M;
+            let face = near > FACE_RATIO && far > 2.0 * FACE_RATIO;
+            (!brink && !face).then_some((Some(way), far > 2.0 * RUN_RATIO))
+        })
+        .unwrap_or((None, false))
+}
+
 /// Whether a step along `yaw` wades into deeper water than the body stands
 /// in: the shore a walk turns back from.
 pub fn into_deeper_water(core: &mut ClientCore, body: &EntityState, yaw: u16) -> bool {
@@ -1288,6 +1337,74 @@ mod tests {
             route.stats
         );
         assert!(route.stats.far_found >= 1, "{:?}", route.stats);
+    }
+
+    /// Hundreds of runs of twenty seconds, each straight at wherever it
+    /// happens to face: with an eye on their feet nobody falls hard enough
+    /// to die of it, and they get as far. Without, some do.
+    #[test]
+    fn nobody_runs_off_a_hillside() {
+        use sim_core::input::{InputFrame, BTN_SPRINT};
+        // What kills outright (`world::fall`).
+        let dead = sim_core::world::FALL_SAFE_MPS + 60.0 / sim_core::world::FALL_HP_PER_MPS;
+        let seed = 20260731;
+        let haven = terrain::haven(seed);
+        let mut core = ClientCore::new(seed, 1, 0);
+        let mut run = |careful: bool| {
+            let (mut fell, mut went) = (0, 0.0);
+            for k in 0..900u32 {
+                let r = k.wrapping_mul(2_654_435_761);
+                let (x, z) = (900.0 + (r % 2200) as f32, 900.0 + (r / 2200 % 2200) as f32);
+                // From ground a body stands on, not off a rock face.
+                let y = terrain::ground(seed, &haven, x, z);
+                let level = (0..8u16).all(|d| {
+                    let (dx, dz) = sim_core::yaw_dir(d << 13);
+                    (terrain::ground(seed, &haven, x + 2.0 * dx, z + 2.0 * dz) - y).abs() < 1.5
+                });
+                if y < 2.0 || !level {
+                    continue;
+                }
+                let mut body = sim_core::movement::Body::at(seed, &haven, x, z);
+                let mut worst = 0.0f32;
+                for _ in 0..20 * TICK_HZ {
+                    let mut frame = InputFrame {
+                        yaw: (r >> 16) as u16,
+                        move_z: 127,
+                        buttons: BTN_SPRINT,
+                        ..InputFrame::default()
+                    };
+                    if careful && body.grounded {
+                        let me = EntityState {
+                            qx: body.qx,
+                            qy: body.qy,
+                            qz: body.qz,
+                            ..EntityState::default()
+                        };
+                        let (way, steep) = foothold(&mut core, &me, frame.yaw);
+                        match way {
+                            Some(yaw) => frame.yaw = yaw,
+                            None => frame.move_z = 0,
+                        }
+                        if steep {
+                            frame.buttons = 0;
+                        }
+                    }
+                    let down = -(body.qvy as f32) * sim_core::movement::VEL_Q;
+                    core.with_ground(|g| {
+                        sim_core::movement::step(g.seed, g.haven, g.cols, g.occ, &mut body, &frame)
+                    });
+                    if body.grounded || body.qvy == 0 {
+                        worst = worst.max(down);
+                    }
+                }
+                fell += u32::from(worst > dead);
+                went += (body.qx as f32 * POS_XZ_Q - x).hypot(body.qz as f32 * POS_XZ_Q - z);
+            }
+            (fell, went)
+        };
+        let ((blind, far), (eyes, near)) = (run(false), run(true));
+        assert!(blind > 0 && eyes == 0, "{blind} fell without, {eyes} with");
+        assert!(near > 0.9 * far, "{near} m of {far}");
     }
 
     /// A founder with a load of wood stood at the post of THE GATE's gap

@@ -3623,6 +3623,14 @@ impl Builder {
                 n += 1;
             }
         }
+        // Junk in the box for what a stall sells of that.
+        if let Some((junk, price)) = crate::agent::gate::junk_for(core, &needs[..n]) {
+            let (carried, boxed) = (count(core, junk), stored.units(junk));
+            if carried < price && boxed > 0 {
+                bill.add(junk, price.min(carried.saturating_add(boxed)));
+                take_out = true;
+            }
+        }
         let hearth = self.plan.is_some() && self.hearth_stands(core, &plan);
         self.survey = Survey {
             milestone,
