@@ -5957,3 +5957,38 @@ fn strange_gear_beats_the_craftable_tier_and_wears_out() {
         assert!(c.item(id).unwrap().condition_max > 0, "`{id}` never wears");
     }
 }
+
+/// **The standings cannot be bought.** Nothing a kiosk sells for JUNK scores
+/// more than the JUNK did, straight off the shelf or through a recycler.
+/// Low grade fuel scored nineteen times its price: 300 JUNK of it left in a
+/// base's boxes beat a whole wipe's work.
+#[test]
+fn nothing_a_kiosk_sells_is_worth_more_than_it_cost() {
+    let c = Content::load_dir(&content_dir()).expect("shipped content must load");
+    let worth = |id: &str| content::balance::worth_minutes(&c, id);
+    let mut sold = 0;
+    for o in c.vendors.iter().flat_map(|v| &v.offer) {
+        if o.pay != "item.junk" {
+            continue;
+        }
+        sold += 1;
+        let paid = f64::from(o.pay_n) * worth("item.junk") + 1e-9;
+        let got = f64::from(o.get_n) * worth(&o.get);
+        assert!(got <= paid, "{} scores {got:.2} for {paid:.2}", o.get);
+        let scrap: f64 = c
+            .cooks
+            .iter()
+            .filter(|k| k.station == content::schema::CookStation::Recycler && k.input == o.get)
+            .map(|k| f64::from(o.get_n) * f64::from(k.count) * worth(&k.output))
+            .sum();
+        assert!(
+            scrap <= paid,
+            "{} recycles to {scrap:.2} for {paid:.2}",
+            o.get
+        );
+    }
+    assert!(sold > 0);
+    // The table the shard reads, hundredths a unit: 12 JUNK for 50 fuel.
+    let fuel = c.item_index("item.lowgrade").expect("fuel") as usize;
+    assert_eq!(c.bake_worth()[fuel], 8);
+}

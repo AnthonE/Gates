@@ -99,12 +99,32 @@ fn farm_minutes(c: &Content, item: &str, qty: f64, depth: u32) -> Result<f64, St
 /// What one unit of `item` is worth on the standings, farm-minutes:
 /// `[standings] worth` first, then [`farm_minutes`], else nothing.
 /// The override is consulted at every level of the expansion, so a recipe
-/// that eats JUNK is priced by what JUNK is worth.
+/// that eats JUNK is priced by what JUNK is worth. So is the cap: nothing a
+/// kiosk sells is worth more than the JUNK it costs there, or the boards
+/// could be bought ([`kiosk_price`]).
 pub fn worth_minutes(c: &Content, item: &str) -> f64 {
     worth_at(c, item, 0)
 }
 
 fn worth_at(c: &Content, item: &str, depth: u32) -> f64 {
+    let w = uncapped_worth(c, item, depth);
+    kiosk_price(c, item).map_or(w, |p| w.min(p))
+}
+
+/// The cheapest a kiosk sells one `item` for, in what the JUNK is worth;
+/// `None` for what no kiosk sells. An offer behind an unlock counts: the
+/// boards are read at the wipe, when it is long open.
+fn kiosk_price(c: &Content, item: &str) -> Option<f64> {
+    const JUNK: &str = "item.junk";
+    c.vendors
+        .iter()
+        .flat_map(|v| &v.offer)
+        .filter(|o| o.get == item && o.pay == JUNK && o.get_n > 0)
+        .map(|o| f64::from(o.pay_n) * uncapped_worth(c, JUNK, 0) / f64::from(o.get_n))
+        .min_by(f64::total_cmp)
+}
+
+fn uncapped_worth(c: &Content, item: &str, depth: u32) -> f64 {
     if let Some(w) = c.standings.worth.get(item) {
         return *w;
     }
