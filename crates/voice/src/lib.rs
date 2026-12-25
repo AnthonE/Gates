@@ -194,6 +194,16 @@ impl Decoder {
                 n
             }
         };
+        // Opus's float output is unbounded, and a forged packet decodes to
+        // thousands of times full scale: the mixer's limiter would then turn
+        // everything else down to fit it. Honest speech stays inside ±1.
+        for s in &mut self.scratch[..got] {
+            *s = if s.is_finite() {
+                s.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
+        }
         match self.rs.as_mut() {
             Some(rs) => rs.process(&self.scratch[..got], |s| out.push(s)),
             None => out.extend_from_slice(&self.scratch[..got]),
@@ -333,6 +343,19 @@ mod tests {
                 rms(mid)
             );
         }
+    }
+
+    #[test]
+    fn a_forged_packet_is_never_louder_than_full_scale() {
+        // Decodes to a peak 5,875 times full scale on a fresh 48 kHz decoder.
+        let forged = [
+            0x08, 0x31, 0xf2, 0x04, 0x94, 0xe3, 0xea, 0x1e, 0xf4, 0xe3, 0x92, 0x36, 0xeb, 0x55,
+            0x01, 0xb0, 0xe0, 0xc0, 0x9a, 0x79, 0x5e, 0x5f,
+        ];
+        let mut out = Vec::new();
+        Decoder::new(48_000).push(0, false, &forged, &mut out);
+        let peak = out.iter().fold(0f32, |a, s| a.max(s.abs()));
+        assert_eq!(peak, 1.0, "it is still loud, and no louder than full scale");
     }
 
     #[test]
