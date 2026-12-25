@@ -22,7 +22,7 @@
 //! belong to: its crew, its job in it and its guild ([`society`]), and the
 //! crew's vending machine ([`shop`]), and what a goal that came to
 //! nothing looked like, for a bug report ([`trace`]). [`greet`] is what it
-//! says to a person it does not know.
+//! says to a person it does not know, and [`crown`] its part in the last day.
 //! `explorer.rs` stays the orchestrator; these modules never drain
 //! `ClientCore`'s event rings — `Survivor::event_with` is the one reader
 //! and hands them facts.
@@ -35,6 +35,7 @@ pub mod aim;
 pub mod build;
 pub mod combat;
 pub mod cover;
+pub mod crown;
 pub mod defend;
 pub mod doors;
 pub mod far;

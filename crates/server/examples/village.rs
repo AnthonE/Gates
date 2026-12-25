@@ -8,7 +8,9 @@
 //! one body's goals as they end, `--probe MIN --who N --secs S` one body's
 //! legs tick by tick, `--grid 1` what blocks a body round the founder's plot,
 //! `--dump 1` the founder's base, `--gate 1|2` the Gate open or lit, `--solo
-//! 1` the same bodies with no crew.
+//! 1` the same bodies with no crew. `--arc 144` starts on the wipe's last day,
+//! and `--crown SECS` with the finale fed and its hour that far off: each
+//! report says what has gone up to it and who is on the pad.
 #![allow(clippy::needless_range_loop)]
 use server::agent::lock::{LockCode, LockSecret};
 use server::agent::society::{Board, Kin, Role, Society, MAX_ALLIES};
@@ -66,6 +68,10 @@ fn main() -> Result<(), String> {
         }
         let def = w.works_def;
         w.works.refresh(&def);
+    }
+    let crown_s = arg("--crown", 0.0);
+    if crown_s > 0.0 {
+        island.core.stage_finale(true, crown_s as u32);
     }
     let persona = sarg("--character").unwrap_or("ops/personas/millers.toml".into());
     let cast = server::character::Cast::load(std::path::Path::new(&persona))?;
@@ -203,6 +209,31 @@ fn main() -> Result<(), String> {
                 (t + 1) as f64 / 1800.0,
                 wall.elapsed().as_secs_f64()
             );
+            let w = &island.core.world;
+            if let Some((k, d)) = w.works_def.finale() {
+                let q = sim_core::movement::POS_XZ_Q;
+                let on = |p: &&sim_core::world::Player| {
+                    let feet = p.body.qy as f32 * sim_core::movement::POS_Y_Q;
+                    let (x, z) = (p.body.qx as f32 * q, p.body.qz as f32 * q);
+                    p.active
+                        && !p.dead
+                        && sim_core::monument::on_crown(&w.haven.ziggurat, x, feet, z)
+                };
+                let climbing = |s: &&server::lockstep::Seat| {
+                    s.bot.goal().is_some_and(|g| matches!(g, Goal::Go(_)))
+                };
+                println!(
+                    "crown: state {} got {:?}, its hour in {} s, {} on the pad, {} on the way",
+                    w.works.w[k].state,
+                    w.works.w[k].got,
+                    d.fallback_at.saturating_sub(w.tick) / 30,
+                    w.players.iter().filter(on).count(),
+                    island.seats.iter().filter(climbing).count(),
+                );
+            }
+            if arg("--quiet", 0.0) > 0.0 {
+                continue;
+            }
             for i in 0..bots {
                 let seat = &island.seats[i];
                 let b = &seat.bot;

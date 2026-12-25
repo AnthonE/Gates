@@ -5569,34 +5569,206 @@ fn a_survivor_feeds_an_open_work() {
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
 
-/// The wipe's finale is a climb no route of an agent's walks: awake and
-/// wanting what the pack holds, it is still no work to feed, no place to go
-/// and no line of the summary.
-#[test]
-fn a_survivor_leaves_the_finale_alone() {
-    use server::agent::gate;
+/// The last day staged: the agent `back` metres in front of the ziggurat's
+/// middle with `give` in its pack, the finale open or fed with `secs` to its
+/// hour. The finale's index, and the ziggurat.
+fn on_the_last_day(
+    mind: Mind,
+    back: f32,
+    give: &[(&str, u16)],
+    fed: bool,
+    secs: u32,
+) -> (Harness, usize, sim_core::monument::Ziggurat) {
     let haven = sim_core::terrain::haven(SEED);
+    let zig = haven.ziggurat;
+    let (x, z) = sim_core::kit::to_world(&zig.placed(), 6.0, -back);
     let content = common::content();
-    let works = server::net::bake_all(&content).unwrap().works;
-    let (k, def) = works.finale().map(|(k, d)| (k, *d)).expect("a finale");
-    let (x, _, z) = sim_core::spot::world(&haven, &def.spot).expect("a ziggurat");
-    let mut h = Harness::with_mind(false, (x + 60.0, z), {
-        Mind::inline(VisitWhenOffered, MindConfig::default()).unwrap()
-    });
+    let mut h = Harness::with_mind(false, (x, z), mind);
     h.until(5, |_| false);
     for core in [&mut h.shard, &mut h.replay] {
-        core.world.works.w[k].state = sim_core::works::WORK_OPEN;
+        core.stage_finale(fed, secs);
     }
-    let give = common::stack(&content, "item.lowgrade");
-    h.stage(move |p| p.inv[HOTBAR_SLOTS] = give);
-    h.until(4 * TICK_HZ, |_| false);
+    let give: Vec<_> = give
+        .iter()
+        .map(|&(id, count)| sim_core::gather::ItemStack {
+            count,
+            ..common::stack(&content, id)
+        })
+        .collect();
+    let at = sim_core::movement::Body::at(SEED, &haven, x, z);
+    h.stage(move |p| {
+        p.body = at;
+        for (i, s) in give.iter().enumerate() {
+            p.inv[HOTBAR_SLOTS + i] = *s;
+        }
+    });
+    let works = h.shard.world.works_def;
+    let k = works.finale().expect("a finale").0;
+    // The sweep opens it, and the shard says so.
+    h.until(12 * TICK_HZ, |b| {
+        b.core().unwrap().arc.works[k].state != sim_core::works::WORK_SEALED
+    });
+    (h, k, zig)
+}
+
+fn on_the_crown(h: &Harness, zig: &sim_core::monument::Ziggurat) -> bool {
+    let me = h.me().body;
+    let q = sim_core::movement::POS_XZ_Q;
+    let feet = me.qy as f32 * sim_core::movement::POS_Y_Q;
+    sim_core::monument::on_crown(zig, me.qx as f32 * q, feet, me.qz as f32 * q)
+}
+
+/// The wipe's finale is a work up five flights of stairs: a survivor with a
+/// climb's worth of what it takes carries it up and puts it in, and then
+/// comes back down the way it went. A handful is not worth the climb, and a
+/// finale asleep is no work at all.
+#[test]
+fn a_survivor_carries_a_load_up_to_the_finale_and_comes_down() {
+    use server::agent::gate::{self, Feeds};
+    let mind = |want| Mind::inline(Prefer(want, None), MindConfig::default()).unwrap();
+    let (mut h, k, zig) = on_the_last_day(
+        mind(&[Goal::FeedWork, Goal::Explore]),
+        52.0,
+        &[("item.lowgrade", 500)],
+        false,
+        3_000,
+    );
+    let fuel = h.shard.world.works_def.defs[k].inputs[1];
+    let fed = h.until(120 * TICK_HZ, |b| {
+        b.history.iter().any(|r| r.goal == Goal::FeedWork)
+    });
+    assert!(
+        fed && on_the_crown(&h, &zig),
+        "never up there: {}",
+        h.explain()
+    );
+    assert_eq!(h.shard.world.works.w[k].got[1], 500, "{}", h.explain());
+    assert_eq!(units_of(h.me(), fuel.item), 0);
+    // Down again to whatever is next, by the stairs: no fall takes health.
+    h.stage(|p| p.hp = p.hp_max);
+    for _ in 0..60 * TICK_HZ {
+        if where_in(&h, &zig) == (None, false) {
+            break;
+        }
+        h.step();
+    }
+    assert_eq!(
+        where_in(&h, &zig),
+        (None, false),
+        "left up there: {}",
+        h.explain()
+    );
+    assert!(h.me().hp + 10 >= h.me().hp_max, "it fell: {}", h.me().hp);
+    // A handful of what it takes; then a load of it, and the finale asleep.
+    let feeding = |h: &mut Harness, n: u16| {
+        let give = common::stack(&common::content(), "item.lowgrade");
+        h.stage(move |p| {
+            p.inv[HOTBAR_SLOTS] = sim_core::gather::ItemStack { count: n, ..give };
+        });
+        h.until(10 * TICK_HZ, |b| b.goal() == Some(Goal::FeedWork))
+    };
+    assert!(!feeding(&mut h, 30), "up all those stairs for a handful");
+    for core in [&mut h.shard, &mut h.replay] {
+        let hour = core.world.tick + 10_000_000;
+        core.world.works_def.defs[k].set_window(hour, 1);
+        core.world.works.w[k] = sim_core::works::Work::default();
+    }
+    h.until(2 * TICK_HZ, |_| false);
     let core = h.bot.core().unwrap();
-    let w = core.arc.works[k];
-    assert_eq!(w.state, sim_core::works::WORK_OPEN, "it knows it is awake");
-    assert!(units_of(h.me(), give.item) > 0, "and holds what it takes");
-    assert_eq!(gate::pick_work(core, &haven, x, z), None);
-    assert_eq!(gate::place(core, w.name()), None);
-    assert_eq!(gate::works(core).count() + 1, core.arc.known().count());
+    assert_eq!(core.arc.works[k].state, sim_core::works::WORK_SEALED);
+    assert!(!feeding(&mut h, 500), "fed asleep");
+    let core = h.bot.core().unwrap();
+    let pick = |f| gate::pick_work(core, core.haven(), zig.x, zig.z, f);
+    assert_eq!(
+        (pick(Feeds::Near), pick(Feeds::CrownFirst(None))),
+        (None, None)
+    );
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// Fed and its hour near, the scripted policy goes up for it: not at once
+/// from close by, but in time to stand there with its health, and it is
+/// still up there at the hour. Sent off it sooner, it goes back.
+#[test]
+fn a_survivor_goes_up_for_the_hour_and_is_there_when_it_comes() {
+    let mind = Mind::inline(Scripted::default(), MindConfig::default()).unwrap();
+    let (mut h, k, zig) = on_the_last_day(mind, 160.0, &[], true, 330);
+    let hour = h.shard.world.works_def.defs[k].fallback_at;
+    let left = |h: &Harness| hour.saturating_sub(h.shard.world.tick) / u64::from(TICK_HZ);
+    let mut up_at = None;
+    while left(&h) > 0 {
+        h.step();
+        if up_at.is_none() && on_the_crown(&h, &zig) {
+            up_at = Some((left(&h), h.me().hp));
+        }
+    }
+    let (up_at, hp) = up_at.unwrap_or_else(|| panic!("never up: {}", h.explain()));
+    let stand = server::agent::crown::STAND_BARE_S as u64;
+    assert!(
+        (stand - 40..=stand + 40).contains(&up_at),
+        "up {up_at} s before the hour, bare"
+    );
+    assert!(on_the_crown(&h, &zig), "gone from it: {}", h.explain());
+    let left = h.me().hp;
+    assert!(
+        left > 0 && hp <= left + 30,
+        "{hp} hp up there, {left} at the hour"
+    );
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// Up there bare when the quota is met, minutes before its time: it comes
+/// down out of the green, and goes back for the hour alive.
+#[test]
+fn a_survivor_up_there_too_soon_comes_down_and_goes_back_for_the_hour() {
+    let mind = Mind::inline(Scripted::default(), MindConfig::default()).unwrap();
+    let (mut h, k, zig) = on_the_last_day(mind, 52.0, &[], true, 420);
+    let hour = h.shard.world.works_def.defs[k].fallback_at;
+    let (x, z) = sim_core::kit::to_world(&zig.placed(), 2.0, 2.0);
+    let mut at = sim_core::movement::Body::at(SEED, &h.shard.world.haven, x, z);
+    at.qy = ((zig.floor_y + 25.0) / sim_core::movement::POS_Y_Q) as i32;
+    h.stage(move |p| p.body = at);
+    assert!(on_the_crown(&h, &zig));
+    let mut away = 0.0f32;
+    while h.shard.world.tick < hour {
+        h.step();
+        let q = sim_core::movement::POS_XZ_Q;
+        let me = h.me().body;
+        away = away.max((me.qx as f32 * q - zig.x).hypot(me.qz as f32 * q - zig.z));
+    }
+    assert!(away > sim_core::blight::HOT_ZIGGURAT.0, "only {away} m off");
+    assert!(
+        h.me().hp > 0 && !h.me().dead && on_the_crown(&h, &zig),
+        "{} hp at the hour: {}",
+        h.me().hp,
+        h.explain()
+    );
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// One that raids keeps its powder until it holds its charges; with them,
+/// the rest of it goes up.
+#[test]
+fn a_raider_s_powder_goes_up_once_it_holds_its_charges() {
+    let charges = server::mind::SCRIPTED_SATCHELS as u16;
+    for (satchels, goes) in [(charges - 1, false), (charges, true)] {
+        let mind = Mind::inline(
+            Prefer(&[Goal::FeedWork, Goal::Wait], None),
+            MindConfig::default(),
+        )
+        .unwrap();
+        let give = [("item.satchel_charge", satchels), ("item.gunpowder", 500)];
+        let (mut h, k, _) = on_the_last_day(mind, 52.0, &give, false, 3_000);
+        let powder = h.shard.world.works_def.defs[k].inputs[0].item;
+        assert_eq!(units_of(h.me(), powder), 500);
+        let secs = if goes { 120 } else { 15 };
+        let fed = h.until(secs * TICK_HZ, |b| {
+            b.history.iter().any(|r| r.goal == Goal::FeedWork)
+        });
+        assert_eq!(fed, goes, "{satchels} satchels: {}", h.explain());
+        let got = h.shard.world.works.w[k].got[0];
+        assert_eq!(got, if goes { 500 } else { 0 });
+    }
 }
 
 /// Units of `item` in a player's pack and belt.

@@ -739,6 +739,109 @@ fn straight_on(
     })
 }
 
+/// Up the front stairs to the crown: the foot, by the route, then straight
+/// up all five flights to the top terrace, inside its edge.
+const FOOT: (f32, f32, f32) = (0.0, 0.0, -39.0);
+const TOP: (f32, f32, f32) = (0.0, 25.0, -6.5);
+/// Half the terraces' widths, bottom to top: terrace `t`'s floor is at
+/// `5 (t + 1)`, and its ledge is what the next one leaves of it.
+const HALVES: [f32; 5] = [32.0, 26.0, 20.0, 14.0, 8.0];
+/// The flights' half-width, less a body.
+const STAIRS_HALF_M: f32 = 2.6;
+/// On the pad a place counts as reached within this.
+const PAD_STOP_M: f32 = 0.6;
+
+/// Off the flights on a ledge (`x`, `feet`, `z`): the next point of the way
+/// round it to the landing its flight starts from; `None` on the stairs, on
+/// the crown or on the ground.
+fn to_the_stairs(zig: &Ziggurat, x: f32, feet: f32, z: f32) -> Option<(f32, f32, f32)> {
+    let (lx, lz) = sim_core::kit::to_local(&zig.placed(), x, z);
+    if !aloft(zig, x, feet, z) || (lx.abs() <= STAIRS_HALF_M && lz < 0.0) {
+        return None;
+    }
+    let t = ((feet - zig.floor_y) / 5.0).round() as usize;
+    let half = *HALVES[..4].get(t.checked_sub(1)?)?;
+    let y = 5.0 * t as f32;
+    let (mid, side) = (half - 3.0, if lx < 0.0 { -1.0 } else { 1.0 });
+    Some(if lz > 1.0 - mid {
+        // Along the rear to the corner, then up the side to the front one.
+        let rear = lx.abs() < mid - 1.0;
+        (side * mid, y, if rear { mid } else { -mid })
+    } else if lx.abs() > 5.5 {
+        (side * 5.0, y, -mid)
+    } else {
+        (0.0, y, 0.5 - half)
+    })
+}
+
+/// The climb to the crown: to a place on the pad, from anywhere on the
+/// island or the ledges below it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClimbJob {
+    /// Past the foot of the stairs, and since then off the ground.
+    climbing: bool,
+    up: bool,
+    falls: u8,
+    progress: Progress,
+}
+
+impl ClimbJob {
+    /// To `to` on the pad, in the ziggurat's own metres; `None` once there,
+    /// or once the crowd up there lets it no nearer. `wait`: it is early, and
+    /// stands outside the green until it is not.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step(
+        &mut self,
+        core: &mut ClientCore,
+        body: &EntityState,
+        route: &mut Route,
+        to: (f32, f32),
+        wait: bool,
+        hurry: bool,
+        tick: u32,
+    ) -> Option<Result<Intent, Why>> {
+        let (x, y, z) = feet(body);
+        let zig = core.haven().ziggurat;
+        if !zig.live {
+            return Some(Err(Why::NotFound));
+        }
+        if sim_core::monument::on_crown(&zig, x, y, z) {
+            let at = at_zig(&zig, (to.0, TOP.1, to.1));
+            return straight_on(&mut self.progress, x, z, at, PAD_STOP_M, tick)
+                .filter(Result::is_ok);
+        }
+        let up = aloft(&zig, x, y, z);
+        if self.up && !up {
+            // Off the side, all the way down: from the foot again.
+            self.falls += 1;
+            self.climbing = false;
+            if self.falls > MAX_FALLS {
+                return Some(Err(Why::Stuck));
+            }
+        }
+        self.up = up;
+        if up || self.climbing {
+            let w = to_the_stairs(&zig, x, y, z).unwrap_or(TOP);
+            // Arrived at a point of the way round: the next is worked out
+            // from there a tick from now.
+            return Some(
+                straight_on(&mut self.progress, x, z, at_zig(&zig, w), 0.3, tick)
+                    .unwrap_or(Ok(Intent::IDLE)),
+            );
+        }
+        let away = (zig.x - x).hypot(zig.z - z);
+        if wait && away <= crate::agent::crown::WAIT_M {
+            return Some(Ok(Intent::IDLE));
+        }
+        let foot = at_zig(&zig, FOOT);
+        let to = [foot[0], foot[2]];
+        let near = crate::agent::gate::walk(core, body, route, to, STRAIGHT_M, hurry, tick)
+            .or_else(|| approach(core, body, route, foot, SWIPE_STAND_M, tick));
+        self.climbing = near.is_none();
+        Some(near.unwrap_or(Ok(Intent::IDLE)))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Leg {
     /// Up the flights to waypoint `.0` of the door's path.
@@ -1002,6 +1105,25 @@ impl ExitJob {
             if !up || !descend {
                 self.down = None;
                 return None;
+            }
+            // Off the crown by the top of its stairs, and off a ledge no
+            // door's path knows by the landing.
+            let (lx, lz) = sim_core::kit::to_local(&zig.placed(), x, z);
+            let crown = sim_core::monument::on_crown(&zig, x, y, z);
+            let round = if crown && (lx.abs() > 1.0 || lz > 1.0 + TOP.2) {
+                Some(TOP)
+            } else if (1..CARD_DOORS).any(|d| on_path(&zig, d as u8, x, y, z)) {
+                None
+            } else {
+                to_the_stairs(&zig, x, y, z)
+            };
+            if let Some(w) = round {
+                let step = straight_on(&mut self.progress, x, z, at_zig(&zig, w), 0.3, tick);
+                return Some(match step {
+                    Some(Err(why)) => Visit::Fail(why),
+                    Some(Ok(intent)) => Visit::Go(intent),
+                    None => Visit::Go(Intent::IDLE),
+                });
             }
             // Down the flights the way up came: the nearest waypoint of
             // the door's path on this level, then each before it.
