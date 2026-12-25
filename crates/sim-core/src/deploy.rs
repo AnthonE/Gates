@@ -4136,9 +4136,10 @@ pub fn lock_op(
 /// Whether `p`'s hand may lift the deployable at the address, before
 /// anything about what is in it: one stands there, it is no world fixture,
 /// it is within build reach, in no one else's claim (a ladder comes away
-/// from anyone's), and its lock passes the hand. Its index, or the `REFUSE_D_*` [`pick_up`] would say. Asked
-/// first by every pick-up, so an empty-or-not rule never answers a hand
-/// that could not have lifted it anyway.
+/// from anyone's), and its lock passes the hand. Its index, or the
+/// `REFUSE_D_*` [`pick_up`] would say. Asked first by every pick-up, so an
+/// empty-or-not rule never answers a hand that could not have lifted it
+/// anyway.
 #[allow(clippy::too_many_arguments)]
 pub fn pick_up_hand(
     dc: &DeployContent,

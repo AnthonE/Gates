@@ -322,9 +322,9 @@ struct Climb {
 /// It takes hold by walking into the ladder with the ladder's own ground
 /// under it: someone up on the roof the ladder serves walks away from its
 /// head rather than up the last of it. Crouched it walks on through, which
-/// is the way into a doorway somebody stood one across. Having hold, it goes up while it
-/// pushes into the ladder (down, looking well down) and down while it pushes
-/// away, whichever way it faces, and jumping lets go.
+/// is the way into a doorway somebody stood one across. Having hold, it goes
+/// up while it pushes into the ladder (down, looking well down) and down while
+/// it pushes away, whichever way it faces, and jumping lets go.
 ///
 /// It stays just clear of what the ladder leans on, so the head goes past a
 /// roof's edge and not into it, until there is a floor there to step over to.
