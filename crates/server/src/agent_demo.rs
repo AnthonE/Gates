@@ -527,6 +527,7 @@ impl MindArgs {
             tactics: self.tactics,
             neighbour: false,
             host: self.character.as_ref().is_some_and(|c| c.host),
+            convoy: self.character.as_ref().and_then(|c| c.convoy),
         }
     }
 

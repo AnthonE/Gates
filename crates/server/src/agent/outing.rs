@@ -1,0 +1,178 @@
+//! The playbook's turns that the island itself calls: in and shut the door
+//! while a stray is about or THE SEVERED GATE has minutes to run, and out
+//! for a convoy or for something everybody was told of. The body works out
+//! what it could make and whose turn it is (`agent::convoy`, `agent::claim`);
+//! here is only when to go, off what it told the mind.
+
+use crate::agent::claim::VAULT;
+use crate::agent::convoy::Side;
+use crate::agent::society::Role;
+use crate::mind::{pct, Goal, Name, Outcome, Summary, SCRIPTED_TRIP_METER_PCT};
+
+/// A guard this hurt goes in with the rest: a stray bites twice for what is
+/// left of it.
+const GUARD_OUT_HP_PCT: u32 = 60;
+
+/// What the island is doing round this body, for the playbook.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Abroad {
+    /// Its side in the convoys (`agent::convoy`).
+    pub side: Option<Side>,
+    /// The announced thing it is this body's turn to go for, and time to.
+    pub claim: Option<Name>,
+    /// A stray is about its home, or near enough to hear its hammer.
+    pub stray_home: bool,
+    pub stray_near: bool,
+    /// Walls round it.
+    pub indoors: bool,
+    /// THE SEVERED GATE opens within minutes.
+    pub last_minutes: bool,
+}
+
+/// In, and the door shut, and there until it is over.
+fn inside(s: &Summary, why: &'static str) -> Option<(Goal, &'static str)> {
+    if s.offers(Goal::GoHome) {
+        return Some((Goal::GoHome, why));
+    }
+    s.abroad.indoors.then_some((Goal::Wait, why))
+}
+
+/// A stray at home: everybody in but a guard with the health to meet it,
+/// whose patrol it is.
+pub fn stray(s: &Summary) -> Option<(Goal, &'static str)> {
+    let guard = s.society.set && s.society.role == Role::Guard;
+    if !s.abroad.stray_home || (guard && pct(s.hp, s.hp_max) >= GUARD_OUT_HP_PCT) {
+        return None;
+    }
+    inside(s, "scripted: a stray at the door, staying in")
+}
+
+/// The Gate's last minutes: a founder and its farmers go in before the
+/// strays come out. The guards walk their ring, and a loner may be at a
+/// vault ([`out`]).
+pub fn last_minutes(s: &Summary) -> Option<(Goal, &'static str)> {
+    let homebody = matches!(s.society.role, Role::Founder | Role::Farmer);
+    if !s.abroad.last_minutes || !s.society.set || !homebody {
+        return None;
+    }
+    inside(
+        s,
+        "society: the Gate is about to open, in and the door shut",
+    )
+}
+
+/// Out: a convoy for a body that takes a side in them, or a crate, the
+/// coffer, a star or a vault that is its turn; fed and watered, and with
+/// nobody at home to see to.
+pub fn out(s: &Summary) -> Option<(Goal, &'static str)> {
+    if s.society.intruders.count > 0 || s.abroad.stray_home {
+        return None;
+    }
+    // It waited at a vault and the Gate has opened it.
+    let opened = s.last.is_some_and(|r| {
+        matches!(r.goal, Goal::Claim(n) if n.as_str() == VAULT) && r.outcome == Outcome::Done
+    });
+    if opened && s.offers(Goal::Loot) {
+        return Some((Goal::Loot, "scripted: the vault is open"));
+    }
+    let (goal, why) = match (s.abroad.side, s.abroad.claim) {
+        (Some(Side::Escort), _) if s.offers(Goal::Escort) => {
+            (Goal::Escort, "scripted: walking the convoy in")
+        }
+        (Some(Side::Ambush), _) if s.offers(Goal::Ambush) => {
+            (Goal::Ambush, "scripted: waiting for the convoy")
+        }
+        (_, Some(name)) => (Goal::Claim(name), "scripted: everybody was told, I am near"),
+        _ => return None,
+    };
+    let least = pct(s.food, s.food_max).min(pct(s.water, s.water_max));
+    let going = s.current.is_some_and(|c| c.goal == goal);
+    (s.offers(goal) && (going || least >= SCRIPTED_TRIP_METER_PCT)).then_some((goal, why))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mind::Sighting;
+
+    fn summary(role: Role) -> Summary {
+        let mut s = Summary::EMPTY;
+        (s.hp, s.hp_max) = (100, 100);
+        (s.food, s.food_max, s.water, s.water_max) = (100, 100, 100, 100);
+        (s.society.set, s.society.role) = (true, role);
+        s.offer(Goal::Wait);
+        s
+    }
+
+    /// A stray at the door sends a farmer in and keeps it there; a guard
+    /// meets it until it is hurt.
+    #[test]
+    fn a_stray_at_home_sends_all_in_but_a_fit_guard() {
+        for (role, hp, goes) in [
+            (Role::Farmer, 100, true),
+            (Role::Founder, 100, true),
+            (Role::Guard, 100, false),
+            (Role::Guard, 50, true),
+        ] {
+            let mut s = summary(role);
+            s.hp = hp;
+            assert_eq!(stray(&s), None, "no stray");
+            s.abroad.stray_home = true;
+            assert_eq!(stray(&s), None, "no home to go to");
+            s.offer(Goal::GoHome);
+            assert_eq!(stray(&s).map(|p| p.0), goes.then_some(Goal::GoHome));
+            s.withdraw(Goal::GoHome);
+            s.abroad.indoors = true;
+            assert_eq!(stray(&s).map(|p| p.0), goes.then_some(Goal::Wait));
+        }
+    }
+
+    #[test]
+    fn the_last_minutes_are_spent_in_but_by_the_guards() {
+        for (role, goes) in [
+            (Role::Farmer, true),
+            (Role::Founder, true),
+            (Role::Guard, false),
+            (Role::Runner, false),
+        ] {
+            let mut s = summary(role);
+            s.offer(Goal::GoHome);
+            assert_eq!(last_minutes(&s), None);
+            s.abroad.last_minutes = true;
+            assert_eq!(last_minutes(&s).is_some(), goes, "{role:?}");
+        }
+    }
+
+    /// A side is taken only by its own goal, never on an empty stomach, and
+    /// never away from an intruder at home; what it was dealt is gone for
+    /// the same way.
+    #[test]
+    fn it_goes_out_fed_for_its_own_side_or_its_own_crate() {
+        let mut s = summary(Role::Guard);
+        s.offer(Goal::Escort);
+        s.offer(Goal::Ambush);
+        assert_eq!(out(&s), None, "no side in it");
+        s.abroad.side = Some(Side::Ambush);
+        assert_eq!(out(&s).map(|p| p.0), Some(Goal::Ambush));
+        s.food = 40;
+        assert_eq!(out(&s), None, "hungry");
+        s.current = Some(crate::mind::Report {
+            goal: Goal::Ambush,
+            outcome: crate::mind::Outcome::Running,
+            gained: 0,
+            secs: 0,
+            by: crate::mind::By::Mind,
+        });
+        assert!(out(&s).is_some(), "out already, it sees it through");
+        s.society.intruders = Sighting::default();
+        s.society.intruders.add(9.0, 0);
+        assert_eq!(out(&s), None);
+
+        let mut s = summary(Role::Runner);
+        let name = Name::new(b"SUPPLY CRATE").unwrap();
+        s.abroad.claim = Some(name);
+        assert_eq!(out(&s), None, "not on offer");
+        s.offer(Goal::Claim(name));
+        assert_eq!(out(&s).map(|p| p.0), Some(Goal::Claim(name)));
+    }
+}

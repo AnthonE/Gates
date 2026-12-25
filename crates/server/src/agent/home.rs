@@ -55,7 +55,7 @@ pub const LOOT_STAND_M: f32 = 2.0;
 /// Loot presses answered by nothing before the recovery gives up.
 pub const LOOT_TRIES: u8 = 3;
 /// An action's answer arrives within this long (`explorer::VERDICT_SECS`).
-const VERDICT_TICKS: u32 = 3 * TICK_HZ;
+pub const VERDICT_TICKS: u32 = 3 * TICK_HZ;
 /// A bag that failed to go down is not tried again until the body has
 /// walked this far from where it failed...
 pub const BAG_RETRY_M: f32 = 10.0;
@@ -648,12 +648,12 @@ pub fn death_bag(core: &ClientCore) -> Option<[f32; 3]> {
         })
 }
 
-/// Would the shard's loot hand reach the death backpack from where the body
-/// stands: the same storey and a clear line, the test `Command::Loot` asks
-/// of each bag (`reach::clear_from` over `Target::lying`). `true` when
-/// there is no death backpack to ask about.
-fn hand_reaches_bag(core: &ClientCore, body: &EntityState) -> bool {
-    let Some(bag) = core.bags.entries().iter().find(|b| b.id == core.own_bag) else {
+/// Would the shard's loot hand reach bag `id` from where the body stands:
+/// the same storey and a clear line, the test `Command::Loot` asks of each
+/// bag (`reach::clear_from` over `Target::lying`). `true` when there is no
+/// such bag to ask about.
+pub fn hand_reaches(core: &ClientCore, body: &EntityState, id: u32) -> bool {
+    let Some(bag) = core.bags.entries().iter().find(|b| b.id == id) else {
         return true;
     };
     let (seed, haven, cols) = (core.predict.seed(), core.haven(), core.pieces.cols());
@@ -1181,7 +1181,7 @@ impl RecoverJob {
         // in the way, or the press takes nothing, three times over, and the
         // walk back was for nothing (a bag fallen on another floor, or
         // behind a wall). Not pressed, then.
-        if !hand_reaches_bag(core, body) {
+        if !hand_reaches(core, body, core.own_bag) {
             return Do::Fail(Why::Blocked);
         }
         // The press a person makes once the prompt is on the bag.

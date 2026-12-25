@@ -258,6 +258,8 @@ pub struct Board {
     /// wallets), so this is how its guild knows it — what a clan member
     /// would say over voice: "that's me, waving".
     members: [AtomicU32; BOARD_POSTS],
+    /// When each crew last called a convoy to the island.
+    calls: [AtomicU32; MAX_CREWS],
 }
 
 /// A place as one word: both coordinates' bits, never zero.
@@ -284,6 +286,7 @@ impl Board {
             founders: [const { AtomicU64::new(0) }; MAX_CREWS],
             chests: [const { AtomicU64::new(0) }; MAX_CREWS],
             members: [const { AtomicU32::new(0) }; BOARD_POSTS],
+            calls: [const { AtomicU32::new(0) }; MAX_CREWS],
         }
     }
 
@@ -299,6 +302,21 @@ impl Board {
         if let Some(w) = self.members.get(post) {
             w.store(id, Ordering::Relaxed);
         }
+    }
+
+    /// Whether whoever asks is the one of crew `crew` to call the convoy
+    /// that set out at `since`: the first to ask, once a convoy.
+    pub fn calls(&self, crew: u8, since: u32) -> bool {
+        let Some(w) = self.calls.get(usize::from(crew)) else {
+            return false;
+        };
+        let last = w.load(Ordering::Relaxed);
+        // Each of the crew heard the banner at a tick of its own.
+        let same = last != 0
+            && since.abs_diff(last) < crate::agent::convoy::COLUMN_SECS * sim_core::limits::TICK_HZ;
+        !same
+            && w.compare_exchange(last, since.max(1), Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
     }
 
     /// Where the guild builds, once its senior founder has chosen.
@@ -558,9 +576,10 @@ pub fn nearest_post(centre: [f32; 2], at: [f32; 2]) -> usize {
 /// up and in sight, inside the ward, and either holding a weapon or fresh
 /// from a swing or a shot. `armed` says whether what it holds is one. A
 /// bare one who has struck nothing of ours is a visitor, whatever they swing
-/// at the trees.
+/// at the trees. A stray in the ward is always one.
 pub fn intruder(t: &Track, centre: [f32; 2], armed: bool, tick: u32) -> bool {
-    if t.species != Species::Player || !t.visible || !t.active() || t.bare {
+    let person = t.species == Species::Player;
+    if !(person || t.species.prowls()) || !t.visible || !t.active() || t.bare {
         return false;
     }
     if (t.pos[0] - centre[0]).hypot(t.pos[2] - centre[1]) > WARD_M {
@@ -570,7 +589,7 @@ pub fn intruder(t: &Track, centre: [f32; 2], armed: bool, tick: u32) -> bool {
         .into_iter()
         .flatten()
         .any(|when| tick.wrapping_sub(when) < WARD_FOUGHT_TICKS);
-    armed || fought || t.aiming_at_me
+    !person || armed || fought || t.aiming_at_me
 }
 
 #[cfg(test)]

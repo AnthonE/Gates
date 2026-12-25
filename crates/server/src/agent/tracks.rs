@@ -101,6 +101,8 @@ pub const MARK_ROWS: usize = 16;
 /// How long a blow on me, my team or my base is held against whoever
 /// struck it: until then a bare player is no newcomer ([`Track::bare`]).
 pub const GRUDGE_TICKS: u32 = 3 * 60 * TICK_HZ;
+/// How long whoever struck home is somebody a society may raid back.
+pub const FEUD_TICKS: u32 = 24 * 60 * 60 * TICK_HZ;
 /// Nothing runs or falls faster: a larger difference between two poses is a
 /// respawn or a teleport, and says nothing about how the body moves.
 const MAX_BODY_MPS: f32 = TERMINAL_VELOCITY + SPRINT_SPEED;
@@ -168,6 +170,12 @@ impl Species {
     /// It comes at people.
     pub fn bites(self) -> bool {
         self != Self::Player && !self.prey() && self != Self::CARRIER
+    }
+
+    /// It roams, and comes to a noise: a stray, or whatever else is out
+    /// there that is no animal of the island's.
+    pub fn prowls(self) -> bool {
+        self.bites() && self != Self::WOLF
     }
 
     /// Something that could hurt this body.
@@ -338,6 +346,8 @@ pub struct Tracks {
     /// Who struck me, my team or my base. Kept through my own death: the
     /// blow that did it counts.
     grudges: Marks,
+    /// Who struck my team's base, for a day ([`FEUD_TICKS`]).
+    feuds: Marks,
     pub stats: TrackStats,
 }
 
@@ -363,6 +373,7 @@ impl Tracks {
             rng: Pcg32::new(0, 0),
             friends: [0; FRIEND_SLOTS],
             grudges: Marks::default(),
+            feuds: Marks::default(),
             stats: TrackStats::default(),
         }
     }
@@ -376,6 +387,7 @@ impl Tracks {
         self.rng = Pcg32::new(seed, u64::from(player));
         self.friends = [0; FRIEND_SLOTS];
         self.grudges = Marks::default();
+        self.feuds = Marks::default();
         self.forget();
     }
 
@@ -771,6 +783,17 @@ impl Tracks {
     /// Is `id` on its team?
     pub fn friend(&self, id: u32) -> bool {
         id != 0 && self.friends.contains(&id)
+    }
+
+    /// Hold a blow on my team's base against player `id` for a day.
+    pub fn feud(&mut self, id: u32, tick: u32) {
+        if id != 0 && id != self.me && Species::of(id) == Species::Player {
+            self.feuds.mark(id, tick);
+        }
+    }
+
+    pub fn feuding(&self, id: u32, tick: u32) -> bool {
+        self.feuds.fresh(id, tick, FEUD_TICKS)
     }
 
     /// Hold a blow on me, my team or my base against player `id`.

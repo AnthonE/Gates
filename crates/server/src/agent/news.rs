@@ -180,6 +180,11 @@ pub struct Mark {
 }
 
 impl Mark {
+    /// As a goal says it ([`mark_name`]).
+    pub fn name(&self) -> &'static str {
+        mark_name(usize::from(self.slot))
+    }
+
     /// Worker only (it allocates).
     pub fn json(&self, now: u32) -> Value {
         let slot = usize::from(self.slot);
