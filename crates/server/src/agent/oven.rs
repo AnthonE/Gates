@@ -1479,7 +1479,7 @@ impl DeviceJob {
             let (mx, mz) = cell_center(cx, cz);
             return match route.to(core, body, [mx, mz], PUT_FAR_M - 1.0, false, tick) {
                 step @ Step::Walk { .. } => Tend::Go(step.walk().unwrap_or(Intent::IDLE)),
-                Step::Blocked => Tend::Fail(Why::Stuck),
+                Step::Blocked => Tend::Fail(route.blocked_why()),
                 // There, and still nothing in reach takes it.
                 Step::Arrived => Tend::Fail(Why::NoSpot),
                 Step::Wait => Tend::Go(Intent::walk(yaw_toward(mx - x, mz - z))),
@@ -1538,7 +1538,7 @@ impl DeviceJob {
             // A full pack drops what is made at the feet, where the wait
             // for it never sees it (#573).
             if !craft_fits(core, recipe, 1) {
-                return Tend::Fail(Why::PackFull);
+                return Some(Tend::Fail(Why::PackFull));
             }
             self.making = Some((item, 0));
             return Some(Tend::Craft { recipe });
@@ -1734,13 +1734,16 @@ mod tests {
             )
         };
         core.inv[HOTBAR_SLOTS] = stack(wood, 1000);
-        assert!(matches!(put(&core), Tend::Craft { .. }), "room for it");
+        assert!(
+            matches!(put(&core), Some(Tend::Craft { .. })),
+            "room for it"
+        );
         for i in 0..INV_SLOTS {
             if i != HOTBAR_SLOTS {
                 core.inv[i] = stack(stone, 1);
             }
         }
-        assert!(matches!(put(&core), Tend::Fail(Why::PackFull)));
+        assert!(matches!(put(&core), Some(Tend::Fail(Why::PackFull))));
     }
 
     /// The Verdigris' heart is no place to warm up and mend; the walk out

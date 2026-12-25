@@ -1363,6 +1363,9 @@ async function load(gfx, sizes) {
     const trap = err instanceof WebAssembly.RuntimeError;
     const stack = String(err.stack || "");
     if (!trap && !/wasm:\/\/|wasm-function\[|\[wasm code\]/.test(stack)) return;
+    /* wasm-bindgen refusing a callback it had already let go of throws from a
+       wasm frame too, but nothing ran and nothing died. */
+    if (/closure invoked recursively|FnOnce called more than once/.test(String(err.message))) return;
     window.gatesTrapped = true;
     const head = trap ? err.message : `${err.name || "Error"}: ${err.message}`;
     const msg = `${head}\n${stack.slice(0, 1500)}`;

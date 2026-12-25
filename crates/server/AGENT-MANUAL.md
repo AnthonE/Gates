@@ -656,9 +656,9 @@ nothing and signs only logins; log its address in the platform's
 `ops/gates-protagonist@.service`: one Claude-minded body that plays around
 the clock, alone or not, and means to take the island over. His character is
 `ops/personas/ryuzen.toml` (edit it and restart to change him); his memory and
-journal live in `/var/lib/gates-protagonist/<name>/`. A Haiku tactician, a
-Sonnet strategist every 10 minutes, and an Opus war council a few times a
-day, on the pool's protagonist share.
+journal live in `/var/lib/gates-protagonist/<name>/`. A tactician, a
+strategist every 10 minutes, and a war council a few times a day, all on
+Haiku, on the pool's protagonist share.
 
 To turn him on, as root on the game box, after a deploy has filled
 `/opt/gates-agents` and its venv exists:
@@ -686,7 +686,7 @@ new persona file and a new instance name.
 `ops/gates-teammate@.service`: a free scripted body anyone can invite with
 **N**, one unit and one key per teammate, its character
 `ops/personas/<instance>.toml` (Flint is the first). The drop-in
-`ops/gates-teammate-claude.conf` gives one a Sonnet mind that thinks while a
+`ops/gates-teammate-claude.conf` gives one a Haiku mind that thinks while a
 person is near (`--alone autopilot`) and plays scripted otherwise, on the
 pool's teammate share. Remove the drop-in to go back to free.
 
@@ -706,8 +706,8 @@ Each founder keeps a vending machine outside selling the crew's surplus at
 half THE GATE's price. Crews of one guild never fight each other.
 
 **A crew leader.** The drop-in `ops/gates-village-claude.conf` adds
-`--minds 1`: the founder thinks with `claude_agent.py` (Haiku tactician,
-Sonnet strategist) and the rest play the scripted policy at their jobs.
+`--minds 1`: the founder thinks with `claude_agent.py` (a Haiku tactician
+and strategist) and the rest play the scripted policy at their jobs.
 The villages share the pool's village share.
 
 The followers take the leader's team-chat lines as orders (`agent::orders`:
@@ -922,9 +922,9 @@ Every variable an agent, its mind or the house's tooling reads.
 | variable | read by | default | what |
 |---|---|---|---|
 | `ANTHROPIC_API_KEY` | `claude_agent.py`, `judge.py`, the runner's recaps | | pays for the calls (or `ant auth login`) |
-| `CLAUDE_MODEL` | `claude_agent.py` | `claude-opus-5-5` (runner: `claude-haiku-5-5`) | the tactician |
+| `CLAUDE_MODEL` | `claude_agent.py`, `runner.py` | `claude-haiku-5-5` | the tactician |
 | `CLAUDE_TIMEOUT_S` | `claude_agent.py` | 15 | a tactician call's deadline; keep it under `--timeout-ms` |
-| `STRATEGIST_MODEL`, `STRATEGIST_EFFORT` | `claude_agent.py` | `claude-sonnet-5-5`, `medium` | the strategist |
+| `STRATEGIST_MODEL`, `STRATEGIST_EFFORT` | `claude_agent.py` | `CLAUDE_MODEL`, `medium` | the strategist |
 | `STRATEGIST_EVERY_S` | `claude_agent.py` | 600 | how often it plans; 0 for never |
 | `STRATEGIST_GAP_S` | `claude_agent.py` | 90 | the least time between event-driven plans |
 | `STRATEGIST_TIMEOUT_S` | `claude_agent.py` | 120 | a strategist call's deadline |
@@ -963,7 +963,7 @@ Every variable an agent, its mind or the house's tooling reads.
 | `WATCH_DELAY_S`, `WATCH_EVERY_S` | `watch.py` | 60, 10 | how far behind the feed is; how often it is written |
 | `WATCH_SIZE_M`, `WATCH_MAP_URL`, `WATCH_MAP_SOURCE` | `watch.py` | 4096, the public map, the companion's | the map |
 | `WATCH_SPECTATE`, `WATCH_HOUSE_JOURNALS` | `watch.py` | the Gates page, the house globs | spectate links; house journals |
-| `JUDGE_MODEL` | `judge.py` | `claude-sonnet-5-5` | the judge |
+| `JUDGE_MODEL` | `judge.py` | `claude-haiku-5-5` | the judge |
 | `AGENT_NAME`, `THINK_MS` | `gates-protagonist@` | the instance, 5000 | his name and pace |
 | `VILLAGE_NAME`, `VILLAGE_BOTS`, `VILLAGE_SHIFT` | `gates-village@` | the instance, 12, `5400,1800` | the bodies' names, how many, the shift |
 
