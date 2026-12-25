@@ -1269,6 +1269,12 @@ impl ClientCore {
         id != 0 && self.agents.get(protocol::player_id_slot(id)) == Some(&id)
     }
 
+    /// Every player that declared itself an agent, one a slot; a mark may
+    /// outlive its player's connection until the slot is taken again.
+    pub fn agents(&self) -> impl Iterator<Item = u32> + '_ {
+        self.agents.iter().copied().filter(|&id| id != 0)
+    }
+
     /// The player agent `id` serves, a person on its team (`EventMsg::Crew`,
     /// v154): what its nametag names as `crew of`. `None` for nobody, and
     /// for an agent whose commander is away, off its team or an agent (the

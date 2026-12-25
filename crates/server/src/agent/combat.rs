@@ -49,7 +49,7 @@
 use super::hands::part_height;
 use super::intent::{yaw_toward, Intent, Look};
 use super::route::{into_deeper_water, Route, Step};
-use super::tracks::{clear_line, eye_m, Band, Heard, Sight};
+use super::tracks::{aims_at, clear_line, eye_m, Band, Heard, Sight};
 use super::tracks::{Sound, Species, Track, Tracks, AIM_MISS_M, CLOSING_MPS};
 use super::wiki::{Book, Page};
 use super::{aim, cover};
@@ -337,6 +337,9 @@ pub const PICKUPS_MAX: u8 = 12;
 /// While its base is being struck, a player swinging or shooting this near
 /// it is the one doing it: the base's footprint and a reach beyond.
 pub const RAID_M: f32 = 12.0;
+/// A swing breaks a piece whose anchor is this near: a cell across and an
+/// arm.
+pub const BREAK_M: f32 = 4.5;
 /// Eye height above the feet standing, metres (where a swing leaves from:
 /// a melee fight never presses crouch). A shot's eye is its stance's
 /// ([`eye_m`]).
@@ -1470,7 +1473,9 @@ impl Combat {
     /// body that has stopped with a bow on me is one too to a body that
     /// starts fights, when it can answer it: with a shot of its own, or at
     /// a run from inside a charge. Otherwise it is sidestepped, and a bow
-    /// merely carried my way is nothing until it shoots.
+    /// merely carried my way is nothing until it shoots. A bare player
+    /// ([`Self::spares`]) running up with the bat out, or swinging it at the
+    /// air, is saying hello: only a blow that landed is one.
     fn attacker(&self, tracks: &Tracks, kit: &Kit, me: [f32; 3], tick: u32) -> Option<u32> {
         let book = kit.book;
         let recent = |at: Option<u32>| at.is_some_and(|a| tick.wrapping_sub(a) < ALARM_TICKS);
@@ -1525,7 +1530,9 @@ impl Combat {
             // sentries answer whoever attacked (`sim_core::sentry`), and a
             // blow back would make this body hostile under the same guns.
             let zone = t.species == Species::Player && (in_zone(kit, me) || in_zone(kit, t.pos));
-            let provoked = rushing || drawn || raiding;
+            let spared = self.spares(t);
+            let swung = swung && !spared;
+            let provoked = !spared && (rushing || drawn || raiding);
             if ((!zone && (swung || shot || struck || fired || provoked)) || charging)
                 && best.is_none_or(|(b, _)| d < b)
             {
@@ -1535,10 +1542,17 @@ impl Combat {
         best.map(|(_, id)| id)
     }
 
+    /// Whether this body lets `t` be until they strike first: a bare player
+    /// ([`Track::bare`]), whoever has the edge, up or downed. Killing on
+    /// sight spares nobody.
+    pub fn spares(&self, t: &Track) -> bool {
+        t.bare && self.temperament != Temperament::Kos
+    }
+
     /// A fight worth starting, as the temperament sees it: the nearest
     /// player in sight this body has a clear edge on (an opportunist, with
-    /// nobody else about and health to spare), or is not losing to (kill
-    /// on sight).
+    /// nobody else about and health to spare, and never on a bare one), or
+    /// is not losing to (kill on sight).
     fn opening(&self, tracks: &Tracks, kit: &Kit, me: [f32; 3], tick: u32) -> Option<u32> {
         let picky = match self.temperament {
             Temperament::Passive | Temperament::Defensive => return None,
@@ -1559,6 +1573,7 @@ impl Combat {
                 || !t.active()
                 || t.species != Species::Player
                 || self.shuns(t.id, tick)
+                || self.spares(t)
                 || in_zone(kit, t.pos)
             {
                 continue;
@@ -2666,6 +2681,45 @@ fn aim_height(t: &Track, book: &Book, d: f32) -> f32 {
     }
 }
 
+/// Who a blow that just landed on me from bearing `toward` came from: the
+/// nearest body that way fresh from a swing it could have reached me with,
+/// or a shot, and only a player (a wolf's bite is held against no one).
+pub fn striker(tracks: &Tracks, book: &Book, me: [f32; 3], toward: u16, tick: u32) -> Option<u32> {
+    let recent = |at: Option<u32>| at.is_some_and(|a| tick.wrapping_sub(a) < ALARM_TICKS);
+    tracks
+        .seen()
+        .filter(|t| t.active() && (recent(t.last_swing) || recent(t.last_shot)))
+        .map(|t| (flat(me, t.pos), t))
+        .filter(|(d, t)| {
+            let bearing = yaw_toward(t.pos[0] - me[0], t.pos[2] - me[2]);
+            let (reach, _) = their_reach(t, book);
+            (recent(t.last_shot) || *d <= reach.max(1.0) + SWING_SLACK_M + 1.0)
+                && (off(bearing, toward) <= HURT_CONE || *d < 1.0)
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .filter(|(_, t)| t.species == Species::Player)
+        .map(|(_, t)| t.id)
+}
+
+/// Did this player's fresh swing reach a body standing at `feet`, or their
+/// fresh shot go its way?
+pub fn struck_at(t: &Track, book: &Book, feet: [f32; 3], crouched: bool, tick: u32) -> bool {
+    let recent = |at: Option<u32>| at.is_some_and(|a| tick.wrapping_sub(a) < ALARM_TICKS);
+    (recent(t.last_swing) && swing_reaches(t, feet, their_reach(t, book).0))
+        || (recent(t.last_shot) && aims_at(t, feet, crouched, f32::INFINITY))
+}
+
+/// Is this player at work on the piece at `at`: fresh from a swing within
+/// arm's length of it, or from a shot?
+pub fn breaks(t: &Track, at: [f32; 2], tick: u32) -> bool {
+    let recent = |when: Option<u32>| when.is_some_and(|a| tick.wrapping_sub(a) < ALARM_TICKS);
+    let d = (t.pos[0] - at[0]).hypot(t.pos[2] - at[1]);
+    t.species == Species::Player
+        && t.visible
+        && t.active()
+        && ((recent(t.last_swing) && d <= BREAK_M) || (recent(t.last_shot) && d <= RAID_M))
+}
+
 /// A player swinging or shooting beside my base while it is being struck:
 /// the raid is an attack on me, answered as one from within a chase of it.
 /// One further off is too far to close on before the fight is let go; the
@@ -3095,6 +3149,7 @@ mod tests {
             wounded: false,
             dead: false,
             sleeping: false,
+            bare: false,
             crouched: false,
             dealt: 0,
             last_swing: None,
@@ -3361,6 +3416,75 @@ mod tests {
         tracks.stand(7, [0.0, 0.0, edge + 8.0], true);
         let out = [0.0, 0.0, edge + 7.0];
         assert_eq!(combat.attacker(&tracks, &kit, out, 10), Some(7));
+    }
+
+    /// A newcomer, bare and holding nothing worse than the bat they woke
+    /// with, is no opening, up or downed, nor for running up; nobody but a
+    /// kill-on-sight body starts on one. One who lands a blow is answered.
+    #[test]
+    fn a_bare_player_is_let_be_until_they_strike() {
+        let book = book();
+        let kit = spear_kit(&book, Town::NONE);
+        let me = [0.0; 3];
+        let opportunist = || Combat::new(Temperament::Opportunist);
+        let mut tracks = Tracks::new();
+        tracks.stand(7, [0.0, 0.0, 4.0], true);
+        assert_eq!(opportunist().opening(&tracks, &kit, me, 10), Some(7));
+        let t = tracks.track_mut(7).unwrap();
+        t.bare = true;
+        t.held = Some(wire("Bat"));
+        let kos = Combat::new(Temperament::Kos);
+        assert_eq!(opportunist().opening(&tracks, &kit, me, 10), None);
+        assert_eq!(kos.opening(&tracks, &kit, me, 10), Some(7));
+        tracks.track_mut(7).unwrap().wounded = true;
+        assert_eq!(opportunist().opening(&tracks, &kit, me, 10), None, "downed");
+        // Running at me with the bat out, then a swing at the air.
+        let t = tracks.track_mut(7).unwrap();
+        t.wounded = false;
+        t.pos = [0.0, 0.0, 2.5];
+        t.vel = [0.0, 0.0, -SPRINT_SPEED];
+        t.yaw = yaw_toward(0.0, -1.0);
+        let menaced = |temperament| {
+            let mut c = Combat::new(temperament);
+            c.menace = Some((7, 10));
+            c
+        };
+        let tick = 10 + MENACE_TICKS;
+        let (calm, wild) = (menaced(Temperament::Defensive), menaced(Temperament::Kos));
+        assert_eq!(calm.attacker(&tracks, &kit, me, tick), None);
+        assert_eq!(wild.attacker(&tracks, &kit, me, tick), Some(7));
+        let t = tracks.track_mut(7).unwrap();
+        t.pos = [0.0, 0.0, 1.2];
+        t.last_swing = Some(tick);
+        assert_eq!(calm.attacker(&tracks, &kit, me, tick), None, "a miss");
+        // It lands: answered now, and held against them after.
+        let mut hit = opportunist();
+        hit.on_hurt(tick, yaw_toward(0.0, -1.0));
+        assert_eq!(hit.attacker(&tracks, &kit, me, tick), Some(7));
+        let toward = yaw_toward(0.0, 1.0);
+        assert_eq!(striker(&tracks, &book, me, toward, tick), Some(7));
+        assert_eq!(
+            striker(&tracks, &book, me, toward.wrapping_add(1 << 15), tick),
+            None,
+            "from the other side"
+        );
+        tracks.grudge(7, tick);
+        tracks.track_mut(7).unwrap().held = None;
+        let later = tick + GATHERING_TICKS;
+        assert_eq!(opportunist().opening(&tracks, &kit, me, later), Some(7));
+    }
+
+    /// Swinging at my wall is a raid; swinging at a tree by it is not.
+    #[test]
+    fn a_swing_at_the_wall_is_told_from_one_at_the_trees() {
+        let mut tracks = Tracks::new();
+        tracks.stand(7, [2.0, 0.0, 0.0], true);
+        let t = tracks.track_mut(7).unwrap();
+        assert!(!breaks(t, [0.0, 0.0], 10), "only standing there");
+        t.last_swing = Some(9);
+        assert!(breaks(t, [0.0, 0.0], 10));
+        assert!(!breaks(t, [9.0, 0.0], 10));
+        assert!(!breaks(t, [0.0, 0.0], 9 + ALARM_TICKS));
     }
 
     fn spear_kit(book: &Book, town: Town) -> Kit<'_> {

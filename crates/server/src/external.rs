@@ -963,6 +963,7 @@ mod tests {
             bearing: 5,
             wounded: true,
             aiming_at_me: true,
+            newcomer: true,
         };
         s.threats = [threat; crate::mind::SUMMARY_THREATS];
         s.threats_len = crate::mind::SUMMARY_THREATS as u8;

@@ -17,7 +17,7 @@
 //! Everything is fixed-size and allocated once, in [`Tracks::new`]; the
 //! per-frame work is bounded by the budget constants below.
 
-use client_core::core::ClientCore;
+use client_core::core::{ClientCore, WornLook};
 use client_core::interp::{Interp, RemoteState};
 use client_core::view::ClientView;
 use sim_core::limits::{
@@ -96,6 +96,11 @@ pub const HEAR_BEARING_NOISE: u32 = 1820;
 pub const OWN_SHOT_QUIET_TICKS: u32 = TICK_HZ;
 /// A body coming at me at least this fast is closing.
 pub const CLOSING_MPS: f32 = WALK_SPEED * 0.5;
+/// Players a [`Marks`] keeps at once; past it the oldest is let go.
+pub const MARK_ROWS: usize = 16;
+/// How long a blow on me, my team or my base is held against whoever
+/// struck it: until then a bare player is no newcomer ([`Track::bare`]).
+pub const GRUDGE_TICKS: u32 = 3 * 60 * TICK_HZ;
 /// Nothing runs or falls faster: a larger difference between two poses is a
 /// respawn or a teleport, and says nothing about how the body moves.
 const MAX_BODY_MPS: f32 = TERMINAL_VELOCITY + SPRINT_SPEED;
@@ -185,6 +190,10 @@ pub struct Track {
     pub wounded: bool,
     pub dead: bool,
     pub sleeping: bool,
+    /// Nothing worn, nothing dangerous in hand and no blow held against
+    /// them ([`Tracks::grudge`]): a newcomer, as far as the eyes can tell.
+    /// Nobody but a kill-on-sight body starts on one.
+    pub bare: bool,
     /// Crouched (wire v83): a lower eye and a shorter body to hit.
     pub crouched: bool,
     /// Damage my own blows did it, from my hit markers.
@@ -305,6 +314,9 @@ pub struct Tracks {
     /// else it spares (its friend, its crew and guild): never a threat, a
     /// quarry or a rival, but still a body to keep a swing off.
     friends: [u32; FRIEND_SLOTS],
+    /// Who struck me, my team or my base. Kept through my own death: the
+    /// blow that did it counts.
+    grudges: Marks,
     pub stats: TrackStats,
 }
 
@@ -329,6 +341,7 @@ impl Tracks {
             playout: INTERP_DELAY_TICKS,
             rng: Pcg32::new(0, 0),
             friends: [0; FRIEND_SLOTS],
+            grudges: Marks::default(),
             stats: TrackStats::default(),
         }
     }
@@ -341,6 +354,7 @@ impl Tracks {
         self.me = player;
         self.rng = Pcg32::new(seed, u64::from(player));
         self.friends = [0; FRIEND_SLOTS];
+        self.grudges = Marks::default();
         self.forget();
     }
 
@@ -520,6 +534,7 @@ impl Tracks {
                             wounded: s.wounded,
                             dead: s.dead,
                             sleeping: s.sleeping,
+                            bare: false,
                             crouched: s.crouched,
                             dealt: 0,
                             last_swing: None,
@@ -586,6 +601,10 @@ impl Tracks {
                 t.wounded = s.wounded;
                 t.dead = s.dead;
                 t.sleeping = s.sleeping;
+                t.bare = t.species == Species::Player
+                    && !self.grudges.fresh(t.id, tick, GRUDGE_TICKS)
+                    && core.worn_of(t.id).items == WornLook::NONE.items
+                    && harmless(&core.catalog, t.held);
                 t.crouched = s.crouched;
                 t.aiming_at_me = t.species == Species::Player
                     && t.active()
@@ -731,6 +750,17 @@ impl Tracks {
     /// Is `id` on its team?
     pub fn friend(&self, id: u32) -> bool {
         id != 0 && self.friends.contains(&id)
+    }
+
+    /// Hold a blow on me, my team or my base against player `id`.
+    pub fn grudge(&mut self, id: u32, tick: u32) {
+        if id == 0 || id == self.me || Species::of(id) != Species::Player {
+            return;
+        }
+        self.grudges.mark(id, tick);
+        if let Some(r) = self.rows.iter_mut().flatten().find(|r| r.track.id == id) {
+            r.track.bare = false;
+        }
     }
 
     /// Every body seen, in sight or remembered, that is not a teammate:
@@ -971,6 +1001,42 @@ impl Tracks {
     }
 }
 
+/// Players something is remembered of, and since when: a blow, a hello, an
+/// invite. Id 0 is a free row; a full table forgets the oldest.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Marks([(u32, u32); MARK_ROWS]);
+
+impl Marks {
+    pub fn mark(&mut self, id: u32, tick: u32) {
+        let rows = &self.0;
+        let i = rows
+            .iter()
+            .position(|&(who, _)| who == id)
+            .or_else(|| rows.iter().position(|&(who, _)| who == 0))
+            .or_else(|| (0..MARK_ROWS).max_by_key(|&i| tick.wrapping_sub(rows[i].1)))
+            .unwrap_or(0);
+        self.0[i] = (id, tick);
+    }
+
+    /// Marked less than `within` ticks ago?
+    pub fn fresh(&self, id: u32, tick: u32, within: u32) -> bool {
+        self.0
+            .iter()
+            .any(|&(who, at)| who == id && who != 0 && tick.wrapping_sub(at) < within)
+    }
+}
+
+/// Nothing in hand to be afraid of: empty hands, anything that is no weapon
+/// (a plan, a torch, food, a tool), or the bat everybody wakes with. An item
+/// whose row has not come yet could be anything.
+fn harmless(catalog: &protocol::ItemCatalog, held: Option<u16>) -> bool {
+    let Some(h) = held.map(usize::from) else {
+        return true;
+    };
+    h < usize::from(catalog.count)
+        && (catalog.rows[h].class != sim_core::craft::CLASS_WEAPONS || catalog.name(h) == b"Bat")
+}
+
 /// Metres per second between two poses `ticks` apart; zero across a jump
 /// no body could make.
 fn velocity(now: [f32; 3], before: [f32; 3], ticks: u32) -> [f32; 3] {
@@ -1187,6 +1253,7 @@ impl Tracks {
             wounded: false,
             dead: false,
             sleeping: false,
+            bare: false,
             crouched: false,
             dealt: 0,
             last_swing: None,
@@ -1227,6 +1294,60 @@ mod tests {
         );
     }
 
+    /// What a hand may hold and still be a newcomer's: nothing, no weapon,
+    /// or the bat of the spawn kit.
+    #[test]
+    fn the_spawn_kit_and_tools_are_harmless_and_weapons_are_not() {
+        let content = content::Content::from_sources(&crate::agent::wiki::SOURCES).unwrap();
+        let catalog = crate::net::bake_all(&content).unwrap().catalog;
+        let holding = |name: &str| {
+            let i = (0..usize::from(catalog.count)).find(|&i| catalog.name(i) == name.as_bytes());
+            harmless(&catalog, Some(i.expect(name) as u16))
+        };
+        assert!(harmless(&catalog, None));
+        for item in &content.balance.spawn_kit {
+            let row = content.items.iter().find(|i| i.id == item.item).unwrap();
+            assert!(
+                holding(&row.name),
+                "{} is what everyone wakes with",
+                row.name
+            );
+        }
+        for name in ["Building Plan", "Stone Hatchet", "Wood"] {
+            assert!(holding(name), "{name}");
+        }
+        for name in ["Wooden Spear", "Hunting Bow", "Satchel Charge"] {
+            assert!(!holding(name), "{name}");
+        }
+        assert!(
+            !harmless(&catalog, Some(catalog.count)),
+            "a row not yet come"
+        );
+    }
+
+    /// A blow is held for a while, then let go; a full table keeps the
+    /// newest.
+    #[test]
+    fn a_grudge_lapses_and_the_oldest_makes_room() {
+        let held = |t: &Tracks, id, tick| t.grudges.fresh(id, tick, GRUDGE_TICKS);
+        let mut t = Tracks::new();
+        t.reset(1, 1);
+        t.grudge(1, 5);
+        assert!(!held(&t, 1, 5), "never against myself");
+        t.grudge(mob::mob_id(0), 5);
+        assert!(!held(&t, mob::mob_id(0), 5), "nor a beast");
+        t.grudge(2, 10);
+        assert!(held(&t, 2, 9 + GRUDGE_TICKS));
+        assert!(!held(&t, 2, 10 + GRUDGE_TICKS));
+        t.forget();
+        assert!(held(&t, 2, 11), "through my own death");
+        for i in 0..MARK_ROWS as u32 {
+            t.grudge(100 + i, 20 + i);
+        }
+        assert!(!held(&t, 2, 40));
+        assert!(held(&t, 100, 40) && held(&t, 99 + MARK_ROWS as u32, 40));
+    }
+
     /// A seen track standing at `(x, z)`, in sight or not.
     fn row(id: u32, x: f32, z: f32, visible: bool, last_seen: u32) -> Option<Row> {
         Some(Row {
@@ -1244,6 +1365,7 @@ mod tests {
                 wounded: false,
                 dead: false,
                 sleeping: false,
+                bare: false,
                 crouched: false,
                 dealt: 0,
                 last_swing: None,

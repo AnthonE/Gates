@@ -116,7 +116,7 @@ the rest of the line, so it comes last.
 | flag | default | what |
 |---|---|---|
 | `--skill novice\|average\|good\|pro` | good | how fast and steady its aim turns and settles |
-| `--temperament passive\|defensive\|opportunist\|kos` | opportunist, or its character's | when it starts a fight; it always answers one |
+| `--temperament passive\|defensive\|opportunist\|kos` | opportunist, or its character's | when it starts a fight; it always answers one. None but `kos` starts on a newcomer: nothing worn, nothing in hand worse than the bat everybody wakes with, and no blow struck at it, its team or its base in the last three minutes |
 | `--tactics ga1:…\|off` | the bred default | the bred brain for wolf fights (`examples/zoo.rs --agent`); against people the hand-written rule decides |
 
 **Fleets, villages and shifts**
@@ -343,6 +343,15 @@ whether it raids (never, by night, or any time), how close it keeps to its
 team, and, with no `--temperament`, when it starts a fight. A society's job
 overrides the temperament.
 
+**It talks to newcomers** (`agent::greet`): a person with nothing worn and
+nothing dangerous in hand. The first within 12 m gets a turn to face them, two
+bobs and one fixed, practical line on local chat, once a person an hour, and
+none if another agent spoke near in the last 30 s. A question on global chat
+(`how do i get wood`, `where is the gate?`) gets one fixed line from one agent
+of all those on the island, unless somebody else speaks first, and no agent
+answers twice in ten minutes. An external or MCP mind talks for itself and
+does neither.
+
 ### Students
 
 `--record DIR` wraps whatever decides and appends one `gates-decision-1`
@@ -436,6 +445,7 @@ kind = "protagonist"   # protagonist, teammate, villager, buddy, solo, community
 goal = "Become King of the Island."               # up to 160 bytes
 persona = """You are Ryuzen, a shounen hero ..."""  # up to 600 bytes
 quirks = ["names his tools", "says 'not yet!' when he goes down"]  # up to 8, 80 bytes each
+host = false   # true: waits at THE GATE for newcomers whenever nobody is on its team
 
 [traits]   # 0-100; 50 is the playbook as written
 ambition = 100
@@ -456,6 +466,15 @@ people and the same twelve after a restart. Keys at the top level are the
 culture too. Unknown tables and keys (a persona's `[voice]`) are left alone,
 and a value out of range is clamped, so a hand-edited file never keeps a body
 off the island. `ops/personas/` holds the house's.
+
+**A host** (`host = true`, whatever its mind): with nobody on its team and
+nobody dangerous about, `meet` is offered and the turn says `hosting`. The
+scripted policy takes it, and leaves THE GATE only to fill up when it is
+nearly out of food or water. There its body offers its team to a newcomer who
+comes within 3 m (an invite and, once the shard takes it, a line saying which
+key does), one a minute and each person once an hour, and answers `team?` on global
+chat with where it is. Left with nobody awake on its team for ten minutes, it
+leaves and goes back to waiting.
 
 ## Memory
 
@@ -501,7 +520,7 @@ offered, and a reply naming anything else is refused.
 | `gather_wood`, `gather_stone`, `gather_ore`, `forage`, `gather_hemp` | find a visible node of the kind (32 m, a 90° cone, line of sight), approach, work it with the best belt tool until it falls. A resource seen in the last minute is walked back to. Fails on no tool, nothing found in 20 s, three stalled approaches, or a full pack |
 | `craft:<item>` | the recipe by the output's name (no station, blueprint known), then the tool onto the belt |
 | `eat`, `drink`, `heal`, `cook`, `warm` | food is learned from the sim's verdicts, as a player learns by pressing eat. Drink uses water-giving food first, then the sea (salt costs health; it stops at 20%). `warm` sits by a fire (lighting one) until warm and mended to 80% |
-| `fight`, `hunt`, `defend`, `raid` | the nearest player (backing off when losing), an animal, home when it is struck, the weakest base worth it |
+| `fight`, `hunt`, `defend`, `raid` | the nearest player (backing off when losing; a newcomer only with nobody else to take), an animal, home when it is struck, the weakest base worth it |
 | `build`, `bag`, `go_home`, `stash`, `loot`, `recover`, `recycle`, `research` | the base and its boxes, a sleeping bag, barrels and crates, the death backpack, salvage for junk, a blueprint at THE GATE's table |
 | `join_team`, `invite`, `follow`, `meet` | teams as in Rust (below); `meet` walks to THE GATE to wait for its friend |
 | `deliver`, `supply_wood`, `supply_stone`, `supply_ore`, `supply_hemp` | into the team's base: a supply run gathers for 3 minutes, then delivers |
@@ -555,8 +574,8 @@ the body. **Doors** are worked as a player works them (walk up square, `E`,
 through, `E` again), with a code entered once at each lock that refuses it.
 **Stairs**: every flight up and down; a teammate seen upstairs is followed.
 
-On stream: invite it (**N**), or say `team?` beside it and it invites you
-(**Y** to accept). `/t follow me`, stand at your box, and let it be;
+On stream: invite it (**N**), or say `team?` beside it, on local or global
+chat (within 20 m and in sight), and it invites you (**Y** to accept). `/t follow me`, stand at your box, and let it be;
 `/t go get wood` sends it on a run, `/t the code is 1234` if your doors are
 locked. Teams are saved by wallet beside the world file and survive a shard
 restart.

@@ -134,13 +134,14 @@
     },
     "threat": {
       "type": "object", "additionalProperties": false,
-      "required": ["arms", "range", "bearing", "wounded", "aiming_at_me"],
+      "required": ["arms", "range", "bearing", "wounded", "aiming_at_me", "newcomer"],
       "properties": {
         "arms": {"type": "string"},
         "range": {"type": "string"},
         "bearing": {"$ref": "#/$defs/bearing"},
         "wounded": {"type": "boolean"},
-        "aiming_at_me": {"type": "boolean"}
+        "aiming_at_me": {"type": "boolean"},
+        "newcomer": {"type": "boolean", "description": "a player with nothing worn, nothing dangerous in hand and no blow struck at me, my team or my base"}
       }
     },
     "home": {
@@ -335,7 +336,8 @@
         "team_home_holds": {"$ref": "#/$defs/items"},
         "asked_because": {"type": "string"},
         "failed_lately": {"type": "array", "items": {"type": "string"}, "description": "Options (labels as in `options`) that came to nothing a moment ago or look out of reach. Still in `options` and yours to pick: expect the same again unless something changed."},
-        "society": {"$ref": "#/$defs/society"}
+        "society": {"$ref": "#/$defs/society"},
+        "hosting": {"type": "boolean", "description": "Sent only when true: you host THE GATE (`host` in your character), nobody is on your team and nobody dangerous is about. Your health, food and water are yours to weigh. `meet` walks there and waits; your body offers a newcomer who walks up your team by itself."}
       }
     }
   }
