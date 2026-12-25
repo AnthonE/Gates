@@ -342,17 +342,20 @@ pub fn step(
             push_impact(events, kind, IMPACT_BULLET, o, s, stop_t);
             if let (Some(hit), true) = (built, b.structure > 0) {
                 let from = (o.0 / MM_PER_M, o.2 / MM_PER_M);
+                let flat =
+                    crate::combat::fall_off(b.falloff_mm, b.falloff_pct, b.damage, dist(stop_t));
+                let bill = hit.bill(flat, b.structure);
                 let cap = chips.len();
                 let same = chips[..n_chips]
                     .iter_mut()
                     .find(|c| c.by == b.owner && c.hit == hit.at && c.deploy == hit.deploy);
                 match same {
-                    Some(c) => c.structure = c.structure.saturating_add(b.structure),
+                    Some(c) => c.structure = c.structure.saturating_add(bill),
                     None if n_chips < cap => {
                         chips[n_chips] = Chip {
                             hit: hit.at,
                             deploy: hit.deploy,
-                            structure: b.structure,
+                            structure: bill,
                             from_x: from.0,
                             from_z: from.1,
                             by: b.owner,

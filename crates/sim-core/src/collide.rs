@@ -703,7 +703,8 @@ pub struct ColIndex {
     /// A slot opened since the last fill. Keeps `fill_bands` a compare on
     /// the ticks nothing was built, and it is called every tick.
     unbanded: bool,
-    /// The blocking deployables, one row each, keyed by the cell their
+    /// The free-placed deployables, one row each (the blocking ones and
+    /// those a body walks over, which only a blow meets), keyed by the cell their
     /// centre is in — a multimap (several rows may share a key), linear
     /// probing and backward-shift deletion like the column table. Derived
     /// state kept in lockstep with the deploy records by the same writers
@@ -735,8 +736,9 @@ const OCCUPIED: u32 = 1 << 31;
 /// near it (a band is half a metre, the island a few hundred metres tall).
 const NO_BAND: i32 = i32::MIN;
 
-/// One blocking deployable as the collision walks read it: its address, its
-/// archetype (which names its volume, `deploy::solid_vol`) and its pose.
+/// One free-placed deployable as the collision walks read it: its address,
+/// its archetype (which names its volume, `deploy::solid_vol`, or its low
+/// height, `deploy::low_h`) and its pose.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SolidPose {
     pub cx: u16,
@@ -1546,6 +1548,24 @@ pub fn for_near_solids(
     reach: f32,
     mut f: impl FnMut(&Rect, f32, f32, &SolidPose) -> bool,
 ) -> bool {
+    for_near_deploys(cols, x, z, reach, |p| {
+        let Some((rect, h)) = p.volume() else {
+            return false;
+        };
+        let bottom = solid_bottom(seed, haven, cols, p, &rect);
+        f(&rect, bottom, h, p)
+    })
+}
+
+/// [`for_near_solids`]' cell walk over every indexed row, the ones a body
+/// walks over included.
+fn for_near_deploys(
+    cols: &ColIndex,
+    x: f32,
+    z: f32,
+    reach: f32,
+    mut f: impl FnMut(&SolidPose) -> bool,
+) -> bool {
     if cols.solid_len == 0 {
         return false;
     }
@@ -1558,11 +1578,7 @@ pub fn for_near_solids(
     for i in i0..=i1 {
         for j in j0..=j1 {
             for p in cols.solids_at(i as u16, j as u16) {
-                let Some((rect, h)) = p.volume() else {
-                    continue;
-                };
-                let bottom = solid_bottom(seed, haven, cols, p, &rect);
-                if f(&rect, bottom, h, p) {
+                if f(p) {
                     return true;
                 }
             }
@@ -1669,6 +1685,59 @@ pub fn deploy_stop(
         false
     });
     hit
+}
+
+/// Which deployable a body walks over ([`crate::deploy::low_h`]) a **blow**
+/// lands on, and the floor it lies on: [`deploy_stop`]'s question for the
+/// rows it cannot see, asked by the shot and swing walk alone. The sample is
+/// at (`x`, `z`) with radius `r`, and `ys` is the altitudes the step to it
+/// covered: a blow coming down steps clean over a two centimetre rug into
+/// the floor under it.
+///
+/// On bare ground a row is laid along the slope, so its floor is the ground
+/// at the point itself. Of a rug and the thing standing on it, the taller
+/// answers.
+pub fn low_deploy_stop(
+    seed: u64,
+    haven: &crate::terrain::Haven,
+    cols: &ColIndex,
+    x: f32,
+    z: f32,
+    ys: (f32, f32),
+    r: f32,
+) -> Option<(PieceHit, f32)> {
+    let (lo, hi) = (ys.0.min(ys.1), ys.0.max(ys.1));
+    let mut best: Option<(f32, PieceHit, f32)> = None;
+    for_near_deploys(cols, x, z, r, |p| {
+        let (Some(h), Some((hw, hd))) = (
+            crate::deploy::low_h(p.arch),
+            crate::footprint::half_foot(p.arch),
+        ) else {
+            return false;
+        };
+        if best.is_some_and(|(b, ..)| b >= h) {
+            return false;
+        }
+        let (cx, cz) = crate::footprint::centre(p.cx, p.cz, p.pose);
+        let d2 = Rect::new(cx, cz, hw, hd, p.pose.yaw).dist2(x, z);
+        if d2 >= r * r {
+            return false;
+        }
+        let floor = crate::deploy::built_floor(seed, haven, cols, p.cx, p.cz, p.level, cx, cz)
+            .unwrap_or_else(|| crate::terrain::ground(seed, haven, x, z));
+        let ey = (floor - hi).max(lo - (floor + h)).max(0.0);
+        if d2 + ey * ey < r * r {
+            let at = PieceHit {
+                cx: p.cx,
+                cz: p.cz,
+                level: p.level,
+                loc: p.loc,
+            };
+            best = Some((h, at, floor));
+        }
+        false
+    });
+    best.map(|(_, at, floor)| (at, floor))
 }
 
 /// Whether a PLANE piece's flank stops a capsule standing at (`x`, `z`) with

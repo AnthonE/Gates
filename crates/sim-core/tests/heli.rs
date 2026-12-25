@@ -5,11 +5,11 @@
 
 use sim_core::combat::CombatContent;
 use sim_core::gather::ItemStack;
-use sim_core::heli::{Heli, HeliDef, HELI_SLOT};
+use sim_core::heli::{threat, Heli, HeliDef, HELI_SLOT};
 use sim_core::mob;
 use sim_core::movement::POS_Y_Q;
 use sim_core::weather;
-use sim_core::world::{Command, World, EV_HURT, EV_SHOT};
+use sim_core::world::{Command, Player, World, EV_HURT, EV_SHOT};
 
 /// `content/mobs.toml`'s shipped `[heli]` at 30 Hz, but arriving after one
 /// second instead of five minutes.
@@ -143,6 +143,19 @@ fn it_leaves_the_naked_alone() {
     assert!(arrived && departed, "the visit never ran its course");
     assert_eq!(shots, 0, "it fired on a naked player");
     assert_eq!(w.players[0].hp, hp);
+}
+
+/// Rust's threat level: more than two of the seven clothing slots is a
+/// target with no gun at all, two is not.
+#[test]
+fn three_worn_pieces_are_a_threat_and_two_are_not() {
+    let cc = CombatContent::probe_fixture();
+    let mut p = Player::default();
+    for (n, slot) in [0usize, 3, 6].into_iter().enumerate() {
+        assert!(!threat(&cc, &p), "{n} pieces drew the heli");
+        p.worn[slot].count = 1;
+    }
+    assert!(threat(&cc, &p), "three pieces did not");
 }
 
 #[test]

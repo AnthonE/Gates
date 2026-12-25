@@ -9370,7 +9370,7 @@ impl World {
                             let chip = ranged::Chip {
                                 hit: struck.at,
                                 deploy: struck.deploy,
-                                structure: def.structure,
+                                structure: struck.bill(def.damage, def.structure),
                                 from_x: body.qx as f32 * POS_XZ_Q,
                                 from_z: body.qz as f32 * POS_XZ_Q,
                                 by: self.players[i].id,
@@ -10308,8 +10308,13 @@ impl World {
         self.rewind.write_mobs(self.tick, &self.mobs);
         // Last, so every producer this tick has spoken: the shots, strikes
         // and hammering the animals will hear on their next thinks.
-        self.noises
-            .record(self.tick, &self.events, &self.players, &self.pieces);
+        self.noises.record(
+            self.tick,
+            &self.events,
+            &self.players,
+            &self.mobs,
+            &self.pieces,
+        );
         self.tick += 1;
         if self.tick.is_multiple_of(STATE_HASH_INTERVAL) {
             self.last_hash = self.state_hash();

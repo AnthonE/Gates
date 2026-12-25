@@ -13,7 +13,7 @@
 //! `spawn_shard` with an island message and no hint that the seed was the
 //! thing that moved. Here it fails once, by name.
 
-use server::boot::{check_seed, AUTHORED_SITES};
+use server::boot::{check_seed, check_sites, AUTHORED_SITES};
 use server::config::parse_shard_toml;
 
 /// The tracked per-deployment configs. `shard.toml` itself is gitignored, so
@@ -64,7 +64,7 @@ fn the_suites_boot_seeds_all_fill_their_islands() {
     const SUITE_SEEDS: [u64; 6] = [0, 1, 1024, 0xC0FFEE, 20_260_731, 20_260_804];
     for seed in SUITE_SEEDS {
         assert_eq!(
-            check_seed(seed),
+            check_sites(seed, &sim_core::terrain::haven(seed)),
             Ok(AUTHORED_SITES),
             "seed {seed} is spawned by a suite in crates/server/tests and no \
              longer fills its island"

@@ -262,6 +262,9 @@ pub struct ShardCore {
     /// ([`Self::note_pace_backlog`]). Added to each connection's ack age
     /// bound, which quinn's round trip cannot see.
     pace_slack: (u16, u64),
+    /// The tick each world slot's gun may be reported from afar again
+    /// ([`GUN_REPORT_TICKS`]).
+    report_from: [u64; MAX_PLAYERS],
     /// Joins/leaves queued between ticks (accept/cleanup driven). Overflow
     /// policy: refuse — the caller retries next tick.
     ///
@@ -568,6 +571,9 @@ const _: () = assert!(MAX_PLAYERS < NO_SEAT as usize);
 /// nest: a listener moving between bands cannot narrow the place by
 /// overlapping two grids, and every far report names the coarsest cell.
 const REPORT_FAR_Q_M: [i64; 4] = [32, 64, 128, 256];
+/// Ticks between one shooter's far gun reports: five a second still sounds
+/// like automatic fire, and a rifle's every round would fill the event lane.
+const GUN_REPORT_TICKS: u64 = 6;
 // Inside the class-S radius a report is the metre, whatever its reach.
 const _: () = assert!(
     GUN_REPORT_CM > interest::PIECE_INTEREST_CM && BLAST_REPORT_CM > interest::PIECE_INTEREST_CM
@@ -1098,6 +1104,7 @@ impl ShardCore {
             world: World::with_haven(seed, haven),
             clients: clients.into_boxed_slice(),
             pace_slack: (0, 0),
+            report_from: [0; MAX_PLAYERS],
             queued: vec![Command::Leave { id: 0 }; MAX_COMMANDS_PER_TICK].into_boxed_slice(),
             queued_len: 0,
             cmd_buf: vec![Command::Leave { id: 0 }; MAX_COMMANDS_PER_TICK].into_boxed_slice(),
@@ -7094,9 +7101,15 @@ impl ShardCore {
                     // A gun is heard past the interest set (v113): out to
                     // `GUN_REPORT_CM` a client that holds no body for the
                     // shooter is told a gun went off, and where (snapped,
-                    // past the class-S radius: `ShardCore::reports`).
+                    // past the class-S radius: `ShardCore::reports`). A
+                    // silenced one is not (`world::SHOT_QUIET`).
                     let report = match sh {
-                        Some(w) if protocol::shot_is_instant(speed) => {
+                        Some(w)
+                            if protocol::shot_is_gun(speed, drop)
+                                && !protocol::shot_is_quiet(speed, drop)
+                                && self.world.tick >= self.report_from[w] =>
+                        {
+                            self.report_from[w] = self.world.tick + GUN_REPORT_TICKS;
                             let b = self.world.players[w].body;
                             Self::reports(REPORT_GUN, b.qx, b.qy, b.qz)
                         }
@@ -11580,8 +11593,9 @@ mod tests {
         core.world
             .events
             .push(EV_IMPACT, blast, me.qz as u32, me.qy as u32);
-        // A revolver: instantaneous (speed 0), its 50 m reach in decimetres.
-        core.world.events.push(EV_SHOT, PLAYER, 0, 500);
+        // A rifle round as shipped: it flies.
+        let round = |quiet| sim_core::world::shot_bullet_c(12_500, 10, 170_000, quiet);
+        core.world.events.push(EV_SHOT, PLAYER, 0, round(false));
         let mut sent: Vec<(usize, EventMsg)> = Vec::new();
         core.pump_events(&stats, &mut |lane, slot, bytes: &[u8]| {
             if lane == Lane::Event {
@@ -11627,6 +11641,20 @@ mod tests {
             [protocol::REPORT_BLAST],
             "a gun stops at 400 m"
         );
+
+        // Held down, one report a `GUN_REPORT_TICKS`; silenced, none.
+        let told = |core: &mut ShardCore, quiet: bool| {
+            core.world.tick(&[]);
+            core.world.events.push(EV_SHOT, PLAYER, 0, round(quiet));
+            pumped(core, &stats)
+                .iter()
+                .filter(|b| matches!(decode_event(b), Ok(EventMsg::Report { .. })))
+                .count()
+        };
+        let auto: Vec<usize> = (0..13).map(|_| told(&mut core, false)).collect();
+        assert_eq!(auto, [0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0]);
+        let quiet: usize = (0..13).map(|_| told(&mut core, true)).sum();
+        assert_eq!(quiet, 0, "a silenced gun is not reported");
     }
 
     /// A far report's band is no range ring on the source (`send_report`):

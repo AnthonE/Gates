@@ -1131,10 +1131,11 @@ pub async fn spawn_shard(
 ) -> Result<ShardHandle, String> {
     // The island validates at boot the way content does (CLAUDE.md wall 7),
     // and here rather than in `bin/shard.rs` so that every path that raises a
-    // shard — the binary, the bots, the wire tests — refuses the same seed.
+    // shard — the binary, the bots, the wire tests — refuses a short island.
+    // The binary also refuses one too tall (`boot::check_island`).
     // First, before an identity is loaded or a port is bound: a refusal this
     // cheap should cost neither.
-    crate::boot::check_seed(cfg.seed)?;
+    crate::boot::check_sites(cfg.seed, &sim_core::terrain::haven(cfg.seed))?;
 
     // A PUBLIC shard serves a real certificate chain and browsers trust it
     // outright; the dev flow self-signs for loopback and the page passes the
