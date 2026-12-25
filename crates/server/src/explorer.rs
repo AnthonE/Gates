@@ -27,6 +27,7 @@
 use crate::agent::build::{craft_fits, queue_wait, queued, Act, Builder, Region, Stations, Way};
 use crate::agent::combat::{self, Assess, Combat, End, Kit, Mode, Temperament, Verb, RESUME_TICKS};
 use crate::agent::cover;
+use crate::agent::crown;
 use crate::agent::defend::{self, DefendJob, DefendStats, LetBe, Ward};
 use crate::agent::doors::{self, Leave, Through};
 use crate::agent::gate::{self, TradeJob, Visit, WorkJob};
@@ -37,7 +38,9 @@ use crate::agent::intent::{pitch_toward, yaw_toward, Intent, Look};
 use crate::agent::loadout::{Loadout, Role, BELT};
 use crate::agent::lock::{LockCode, LockSecret};
 use crate::agent::loot::{self, Lid, Loot, LootJob, Prize, Spot};
-use crate::agent::lore::{self, ExitJob, ReadJob, SolveJob, SwipeJob, Visit as LoreVisit};
+use crate::agent::lore::{
+    self, ClimbJob, ExitJob, ReadJob, SolveJob, SwipeJob, Visit as LoreVisit,
+};
 use crate::agent::oven::{self, DeviceJob, Keep, OvenStats, Tend, Work};
 use crate::agent::plan::{raw_needs, RAW_ROWS};
 use crate::agent::raid::{self, Bases, Means, Raid, RaidJob};
@@ -74,13 +77,15 @@ use sim_core::gather::{cell_key, REACH_M};
 use sim_core::input::{InputFrame, BTN_CROUCH, BTN_PRIMARY};
 use sim_core::inventory::{CONT_BOX, CONT_SELF, CONT_WEAR, CONT_WORLD};
 use sim_core::limits::{
-    BOX_SLOTS, CRAFT_COUNT_MAX, CRAFT_QUEUE, HOTBAR_SLOTS, INV_SLOTS, MAX_ITEM_DEFS, TICK_HZ,
+    BOX_SLOTS, CRAFT_COUNT_MAX, CRAFT_QUEUE, HOTBAR_SLOTS, INV_SLOTS, MAX_ITEM_DEFS,
+    MAX_WORK_INPUTS, TICK_HZ,
 };
 use sim_core::melee;
 use sim_core::movement::{Body, POS_XZ_Q, POS_Y_Q};
 use sim_core::ranged::{IMPACT_ARROW, IMPACT_BLAST, IMPACT_BULLET, MM_PER_M};
 use sim_core::survival::{DRINK_REACH_M, REFUSE_C_FULL, REFUSE_C_NOT_FOOD};
 use sim_core::terrain::{self, Haven, Occupant, Slot, CELL_SIZE};
+use sim_core::works::WORK_OPEN;
 use sim_core::{pitch_dir, yaw_dir};
 use std::time::Instant;
 
@@ -184,6 +189,9 @@ pub const MEET_STOP_M: f32 = 6.0;
 /// is a few minutes' walk, and the watchdog catches a body that stands).
 pub const GO_STOP_M: f32 = 8.0;
 pub const GO_GOAL_SECS: u32 = 600;
+/// A trip up to the crown or a feed there: it may set out this early
+/// (`crown::CALL_S`) and wait below for its time.
+pub const CROWN_GOAL_SECS: u32 = crown::CALL_S as u32 + 60;
 /// A walk anywhere (`Goal::Walk`) is done this near its point: close enough
 /// that a tree or a rock on the very spot does not fail it.
 pub const WALK_STOP_M: f32 = 4.0;
@@ -870,6 +878,9 @@ pub struct Memory {
     /// to them (`Goal::Go`); the place a trip came to nothing a moment ago.
     pub travels: bool,
     pub go_held: Option<Name>,
+    /// The wipe's last day (`agent::crown`), and what a feed makes of it.
+    pub crown: crate::mind::CrownSense,
+    pub feeds: gate::Feeds,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1355,6 +1366,8 @@ pub struct Survivor {
     solve_job: SolveJob,
     swipe_job: SwipeJob,
     exit_job: ExitJob,
+    /// The way up to the crown (`Goal::Go`).
+    climb_job: ClimbJob,
     lore_failed: [Option<u32>; 3],
     /// When this body last shot: an impact right after is its own.
     shot_at: Option<u32>,
@@ -1621,6 +1634,7 @@ impl Survivor {
             solve_job: SolveJob::default(),
             swipe_job: SwipeJob::default(),
             exit_job: ExitJob::default(),
+            climb_job: ClimbJob::default(),
             lore_failed: [None; 3],
             shot_at: None,
             keep: Keep::NONE,
@@ -1883,6 +1897,11 @@ impl Survivor {
             .filter(|a| a.delivering || matches!(a.goal, Goal::Deliver | Goal::GoHome))
         {
             s.offer(a.goal);
+        }
+        // Nor is a load turned back at the sight of others on the stairs.
+        let laden = matches!(self.memory.feeds, gate::Feeds::CrownFirst(_));
+        if laden && self.goal() == Some(Goal::FeedWork) {
+            s.offer(Goal::FeedWork);
         }
         s.current = self.goal.map(|a| Report {
             goal: a.goal,
@@ -2150,6 +2169,10 @@ impl Survivor {
     ) -> InputFrame {
         if let Some(tick) = view.newest_applied {
             core.harvested.set_now(tick);
+            // Nor does a frame advance the clock: the snapshot's tick is the
+            // time, or the arc, the bags and the blight stand still at the
+            // tick it joined.
+            core.clock.server_est = f64::from(tick);
         }
         // Ticks between this input leaving and the server running it, as
         // the acks show: part of what an arrow leads a body by.
@@ -2883,6 +2906,7 @@ impl Survivor {
         self.leave.doors.clear();
         self.trade_job.reset();
         self.work_job = WorkJob::default();
+        self.climb_job = ClimbJob::default();
         self.read_job.reset();
         self.solve_job.reset();
         self.swipe_job.reset();
@@ -3203,7 +3227,10 @@ impl Survivor {
         // crates where it stands; a swipe under way walks its own way, and
         // one starting up on its own door's ledge starts from there.
         let swipe = active.goal == Goal::SwipeCard;
-        if walks && active.goal != Goal::Loot && !(swipe && self.swipe_job.under_way()) {
+        // A climb to the crown is up there on purpose too.
+        let crowned = self.climbs(core, active.goal, body);
+        if walks && active.goal != Goal::Loot && !(swipe && self.swipe_job.under_way()) && !crowned
+        {
             let (x, y, z) = (
                 body.qx as f32 * POS_XZ_Q,
                 body.qy as f32 * POS_Y_Q,
@@ -3381,7 +3408,7 @@ impl Survivor {
                 Intent::IDLE
             }
             Goal::Meet => self.meet(core, body, tick),
-            Goal::Go(_) if elapsed >= GO_GOAL_SECS * TICK_HZ => {
+            Goal::Go(place) if elapsed >= go_secs(core, place) * TICK_HZ => {
                 self.end_goal(tick, Outcome::Failed(Why::OutOfTime));
                 Intent::IDLE
             }
@@ -3444,7 +3471,12 @@ impl Survivor {
                 self.supply(core, body, tick)
             }
             Goal::Buy(_) | Goal::Sell(_) | Goal::FeedWork
-                if elapsed >= VISIT_GOAL_SECS * TICK_HZ =>
+                if elapsed
+                    >= TICK_HZ
+                        * match (active.goal, self.memory.feeds) {
+                            (Goal::FeedWork, gate::Feeds::CrownFirst(_)) => CROWN_GOAL_SECS,
+                            _ => VISIT_GOAL_SECS,
+                        } =>
             {
                 self.visit_over(active.goal, Outcome::Failed(Why::OutOfTime), tick);
                 Intent::IDLE
@@ -3482,7 +3514,21 @@ impl Survivor {
             self.end_goal(tick, Outcome::Failed(Why::NotFound));
             return Intent::IDLE;
         };
-        match gate::walk(core, body, &mut self.route, to, GO_STOP_M, false, tick) {
+        let step = if is_crown(core, place) {
+            // Up the stairs to its place on the pad. Fed, there is an hour
+            // to make: at a run, and the playbook, which knows what the
+            // green takes, no sooner than it can stand it.
+            let left = crown::awake(core).filter(|(_, w, _)| w.state != WORK_OPEN);
+            let wait = !self.memory.travels
+                && left.is_some_and(|(_, _, left)| crown::early(left, crown::stand_s(core)));
+            let spot = crown::spot(core.player_id);
+            let hurry = left.is_some();
+            self.climb_job
+                .step(core, body, &mut self.route, spot, wait, hurry, tick)
+        } else {
+            gate::walk(core, body, &mut self.route, to, GO_STOP_M, false, tick)
+        };
+        match step {
             Some(Ok(intent)) => {
                 self.stats.phase = Phase::Approaching;
                 intent
@@ -3496,6 +3542,67 @@ impl Survivor {
                 Intent::IDLE
             }
         }
+    }
+
+    /// `goal` is a climb to the crown, not begun from inside a card room.
+    fn climbs(&self, core: &ClientCore, goal: Goal, body: &EntityState) -> bool {
+        let (x, y, z) = (
+            body.qx as f32 * POS_XZ_Q,
+            body.qy as f32 * POS_Y_Q,
+            body.qz as f32 * POS_XZ_Q,
+        );
+        let up = match goal {
+            Goal::Go(place) => is_crown(core, place),
+            Goal::FeedWork if self.work_job.in_flight() => return true,
+            Goal::FeedWork => gate::pick_work(core, core.haven(), x, z, self.memory.feeds)
+                .is_some_and(|(k, ..)| core.arc.works[usize::from(k)].def.is_finale()),
+            _ => false,
+        };
+        up && lore::room_of(&core.haven().ziggurat, x, y, z).is_none()
+    }
+
+    /// What it knows of the wipe's last day and its own part in it
+    /// (`agent::crown`), and whether a feed goes up there.
+    fn look_up(&mut self, core: &ClientCore, body: &EntityState) {
+        self.memory.crown = crate::mind::CrownSense::NONE;
+        self.memory.feeds = gate::Feeds::NotCrown;
+        let Some((_, w, left)) = crown::awake(core) else {
+            return;
+        };
+        let zig = &core.haven().ziggurat;
+        let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
+        let mine = crown::my_turn(core, core.player_id);
+        // Its own body to take up there: a host's, a friend's and a
+        // person's teammate's is theirs.
+        let free = self.friend.is_none()
+            && !self.senses.hosting
+            && core
+                .team()
+                .members()
+                .iter()
+                .all(|m| m.id == core.player_id || core.is_agent(m.id));
+        let keep_powder = self.memory.raids
+            && self.held(crate::mind::SATCHEL_ITEM) < crate::mind::SCRIPTED_SATCHELS;
+        let load = crown::load(core, w, keep_powder);
+        let fed = w.state != WORK_OPEN;
+        let away = (zig.x - x).hypot(zig.z - z);
+        self.memory.crown = crate::mind::CrownSense {
+            name: Name::new(w.name().as_bytes()).unwrap_or(Name::EMPTY),
+            fed,
+            left_s: left as u32,
+            on: sim_core::monument::on_crown(zig, x, body.qy as f32 * POS_Y_Q, z),
+            call: fed && mine && free && crown::set_out(away, left, crown::stand_s(core)),
+            load: load.is_some(),
+        };
+        self.memory.feeds = if !mine && left < crown::PAD_QUIET_S {
+            gate::Feeds::NotCrown
+        } else if self.memory.travels {
+            gate::Feeds::Near
+        } else {
+            load.map_or(gate::Feeds::NotCrown, |line| {
+                gate::Feeds::CrownFirst(keep_powder.then_some(line))
+            })
+        };
     }
 
     /// A walk anywhere (`Goal::Walk`): the point `leg` names from where the
@@ -5528,7 +5635,7 @@ impl Survivor {
         };
         match self
             .work_job
-            .step(core, &haven, body, &mut self.route, tick)
+            .step(core, &haven, body, &mut self.route, self.memory.feeds, tick)
         {
             Visit::Go(intent) => intent,
             Visit::Arc { op, target, arg } => {
@@ -8850,6 +8957,7 @@ impl Survivor {
                 .filter(|&(_, at)| held(Some(at)))
                 .map(|(name, _)| name);
             self.memory.travels = self.mind.kind() == SourceKind::External;
+            self.look_up(core, body);
             let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
             let fire = self.device_near(core, Work::Cook, x, z);
             // Mid-cook the meat is on the grill rather than in the pack, and a
@@ -10489,6 +10597,7 @@ pub fn observe(
     s.team.code = memory.team_code;
     s.team.on_cupboard = memory.crewed;
     s.team.bag_there = memory.bag_home;
+    s.crown = memory.crown;
     // THE GATE and the works, from the tables its client was sent.
     if let (Some(b), Some([gx, gz])) = (body, gate::gate(core)) {
         let (d, bearing) = relative(b, gx, gz);
@@ -10503,8 +10612,14 @@ pub fn observe(
             break;
         }
         // A countdown runs to `lights_at`, paid into or its own hour come.
-        let opens_in_min = if w.state == sim_core::works::WORK_COUNTDOWN {
-            let left = (f64::from(w.lights_at) - now).max(0.0);
+        // A finale's is posted from the day it wakes.
+        let at = match w.state {
+            sim_core::works::WORK_COUNTDOWN => Some(f64::from(w.lights_at)),
+            WORK_OPEN if w.def.is_finale() => Some(w.def.fallback_at as f64),
+            _ => None,
+        };
+        let opens_in_min = if let Some(at) = at {
+            let left = (at - now).max(0.0);
             (left / f64::from(TICK_HZ * 60)).ceil() as u32
         } else {
             0
@@ -10518,6 +10633,7 @@ pub fn observe(
             tankless: w.def.fuel_max == 0,
             paid: w.def.met(&w.got),
             opens_in_min,
+            finale: w.def.is_finale(),
             ..crate::mind::WorkSense::EMPTY
         };
         if let (Some(b), Some((x, _, z))) = (body, sim_core::spot::world(core.haven(), &w.def.spot))
@@ -10824,6 +10940,10 @@ pub fn observe(
             .needs()
             .iter()
             .chain(&memory.raw[..usize::from(memory.raw_len)]);
+        // On the last day, what the crown takes that a stall sells.
+        let mut asked = [(0u16, 0u32); MAX_WORK_INPUTS];
+        let m = crown::awake(core).map_or(0, |(_, w, _)| gate::work_needs(w, &mut asked));
+        let wants = asked[..m].iter().chain(wants);
         let n = gate::trades(core, wants.map(|&(item, _)| item), &mut rows);
         for &(item, sell) in &rows[..n] {
             if let Some(name) = Name::new(core.catalog.name(usize::from(item))) {
@@ -10840,7 +10960,7 @@ pub fn observe(
     }
     if let Some(b) = body {
         let (x, z) = (b.qx as f32 * POS_XZ_Q, b.qz as f32 * POS_XZ_Q);
-        if !senses.hostile && gate::pick_work(core, core.haven(), x, z).is_some() {
+        if !senses.hostile && gate::pick_work(core, core.haven(), x, z, memory.feeds).is_some() {
             s.offer_held(Goal::FeedWork, memory.work_held);
         }
         // The ancients: a stone near it has not read, a lock whose answer
@@ -10857,6 +10977,11 @@ pub fn observe(
                 s.offer_held(Goal::SwipeCard, memory.lore_held[2]);
             }
         }
+    }
+    // Up to the crown, when its turn and its time are come: people about or
+    // not, everybody is going there.
+    if s.crown.call {
+        s.offer_held(Goal::Go(s.crown.name), memory.go_held == Some(s.crown.name));
     }
     // Trips to the places an external mind is told of: THE GATE (not while
     // its guns would shoot), each work and each lock it knows, while it is
@@ -10943,6 +11068,22 @@ pub fn observe(
     // What flopped twice running a moment ago (`Survivor::flops`) is held
     // by `summarize`, which keeps that list.
     s
+}
+
+/// `place` is the wipe's finale (`Goal::Go`).
+fn is_crown(core: &ClientCore, place: Name) -> bool {
+    core.arc
+        .known()
+        .any(|(_, w)| w.def.is_finale() && w.name() == place.as_str())
+}
+
+/// How long a trip there may take.
+fn go_secs(core: &ClientCore, place: Name) -> u32 {
+    if is_crown(core, place) {
+        CROWN_GOAL_SECS
+    } else {
+        GO_GOAL_SECS
+    }
 }
 
 fn as_body(body: EntityState) -> Body {

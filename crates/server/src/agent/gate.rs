@@ -15,9 +15,11 @@
 //! its terminal), lights when the quota is met, unlocking things for the
 //! whole island, and burns fuel while lit. A feed ([`WorkJob`]) walks to the
 //! nearest work that takes something the pack holds and puts it all in, or
-//! tops a lit one's tank up; credit for it is the depositor's.
+//! tops a lit one's tank up; credit for it is the depositor's. The wipe's
+//! finale is a work up a climb (`lore::ClimbJob`), taken by [`Feeds`].
 
 use crate::agent::intent::{yaw_toward, Intent};
+use crate::agent::lore::ClimbJob;
 use crate::agent::route::{Route, Step};
 use crate::agent::stash::carried;
 use crate::mind::Why;
@@ -293,19 +295,43 @@ impl TradeJob {
     }
 }
 
-/// The works an agent knows and may feed: every one but the wipe's finale,
-/// whose terminal stands up a climb no route of its walks.
+/// The works an agent knows.
 pub fn works(core: &ClientCore) -> impl Iterator<Item = (usize, &client_core::arc::WorkView)> {
-    core.arc.known().filter(|(_, w)| !w.def.is_finale())
+    core.arc.known()
 }
+
+/// What a feed makes of the finale, up its climb.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Feeds {
+    /// Not that one: nothing worth the climb, or the pad is for others now.
+    #[default]
+    NotCrown,
+    /// It carries a climb's worth: line `.0` of the quota, or all it holds.
+    CrownFirst(Option<u8>),
+    /// A work like the rest, the climb counted as [`CLIMB_COST_M`] more.
+    Near,
+}
+
+/// What the climb to the finale costs beside a walk to another work.
+const CLIMB_COST_M: f32 = 60.0;
 
 /// The work a feed goes to, and what it does there: the nearest that
 /// takes something the pack holds, an open one's quota or a lit one's
 /// fuel. `(work, op, where its terminal stands)`.
-pub fn pick_work(core: &ClientCore, haven: &Haven, x: f32, z: f32) -> Option<(u8, u8, [f32; 3])> {
+pub fn pick_work(
+    core: &ClientCore,
+    haven: &Haven,
+    x: f32,
+    z: f32,
+    feeds: Feeds,
+) -> Option<(u8, u8, [f32; 3])> {
     let mut best: Option<(f32, u8, u8, [f32; 3])> = None;
     for (k, w) in works(core) {
         let def = &w.def;
+        let crown = def.is_finale();
+        if crown && feeds == Feeds::NotCrown {
+            continue;
+        }
         let op = if w.state == WORK_OPEN
             && def
                 .inputs
@@ -328,7 +354,11 @@ pub fn pick_work(core: &ClientCore, haven: &Haven, x: f32, z: f32) -> Option<(u8
         let Some((sx, sy, sz)) = sim_core::spot::world(haven, &def.spot) else {
             continue;
         };
-        let d = (sx - x).hypot(sz - z);
+        let d = match (crown, feeds) {
+            (true, Feeds::CrownFirst(_)) => 0.0,
+            (true, _) => (sx - x).hypot(sz - z) + CLIMB_COST_M,
+            _ => (sx - x).hypot(sz - z),
+        };
         if best.is_none_or(|b| d < b.0) {
             best = Some((d, k as u8, op, [sx, sy, sz]));
         }
@@ -371,6 +401,7 @@ pub struct WorkJob {
     refused: Option<u8>,
     /// Units given.
     pub gave: u32,
+    climb: ClimbJob,
 }
 
 impl WorkJob {
@@ -382,6 +413,11 @@ impl WorkJob {
         {
             self.refused = Some(code);
         }
+    }
+
+    /// The verb is out and unanswered: it stands where it is.
+    pub fn in_flight(&self) -> bool {
+        self.sent.is_some()
     }
 
     /// What the pack holds of what work `k` takes now.
@@ -411,6 +447,7 @@ impl WorkJob {
         haven: &Haven,
         body: &EntityState,
         route: &mut Route,
+        feeds: Feeds,
         tick: u32,
     ) -> Visit {
         let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
@@ -430,18 +467,27 @@ impl WorkJob {
             }
             return Visit::Go(Intent::IDLE);
         }
-        let Some((k, op, at)) = pick_work(core, haven, x, z) else {
+        let Some((k, op, at)) = pick_work(core, haven, x, z, feeds) else {
             return Visit::Fail(Why::NotFound);
         };
-        match walk(
-            core,
-            body,
-            route,
-            [at[0], at[2]],
-            WORK_REACH_M - STAND_SLACK_M,
-            false,
-            tick,
-        ) {
+        let crown = core.arc.works[usize::from(k)].def.is_finale();
+        let step = if crown {
+            // Its place on the pad, drawn in to the terminal's reach.
+            let (sx, sz) = crate::agent::crown::spot(core.player_id);
+            let by = (sx * 0.5, sz * 0.5);
+            self.climb.step(core, body, route, by, false, false, tick)
+        } else {
+            walk(
+                core,
+                body,
+                route,
+                [at[0], at[2]],
+                WORK_REACH_M - STAND_SLACK_M,
+                false,
+                tick,
+            )
+        };
+        match step {
             Some(Ok(intent)) => Visit::Go(intent),
             Some(Err(why)) => Visit::Fail(why),
             None => {
@@ -451,7 +497,11 @@ impl WorkJob {
                 if (feet - at[1]).abs() > WORK_REACH_M {
                     return Visit::Fail(Why::Stuck);
                 }
-                let arg = if op == OP_DEPOSIT { ARG_ALL } else { 0 };
+                let arg = match (op, feeds) {
+                    (OP_DEPOSIT, Feeds::CrownFirst(Some(line))) if crown => line,
+                    (OP_DEPOSIT, _) => ARG_ALL,
+                    _ => 0,
+                };
                 Visit::Arc { op, target: k, arg }
             }
         }
