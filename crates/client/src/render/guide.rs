@@ -75,7 +75,8 @@ pub struct Guide {
     /// Seconds a placement is still an answer to the last click.
     trying: f32,
     island: bool,
-    /// Seconds since the server first placed this body, and since it fell.
+    /// Seconds since the server first placed this body, and that clock when
+    /// it last fell.
     age: f32,
     fell: Option<f32>,
     dark_left: f32,
@@ -524,7 +525,7 @@ pub fn setup(mut commands: Commands) {
                 position_type: PositionType::Absolute,
                 left: Val::Px(22.0),
                 top: Val::Px(118.0),
-                max_width: Val::Px(CARD_W),
+                width: Val::Px(CARD_W),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(3.0),
                 display: Display::None,
@@ -549,6 +550,8 @@ pub fn setup(mut commands: Commands) {
                 Node {
                     width: Val::Px(220.0),
                     height: Val::Px(4.0),
+                    // A long line above must not squeeze it away.
+                    flex_shrink: 0.0,
                     margin: UiRect::vertical(Val::Px(2.0)),
                     ..default()
                 },

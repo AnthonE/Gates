@@ -2343,6 +2343,12 @@ pub fn setup(mut commands: Commands, server: Res<AssetServer>) {
             position_type: PositionType::Absolute,
             bottom: Val::Px(20.0),
             left: Val::Px(22.0),
+            // Wrapped short of the belt in the middle: the build line runs
+            // under it on a small window.
+            right: Val::Percent(50.0),
+            margin: UiRect::right(Val::Px(
+                HOTBAR_CELL_PX * HOTBAR_SLOTS as f32 * 0.5 + HOTBAR_GAP_PX * 3.0 + 12.0,
+            )),
             ..default()
         },
         Text::new(""),

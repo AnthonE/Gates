@@ -406,12 +406,12 @@ pub fn current(done: u32, seen: &Seen) -> Option<Step> {
     })
 }
 
-/// The recipe the crafting page should open on, while the step asks for a
-/// thing that is neither made nor being made.
+/// The recipe the crafting page should open on: what the step is making, or
+/// getting the materials for, until it is made or on its way.
 pub fn wants(done: u32, seen: &Seen, book: &Book) -> Option<u16> {
     let (have, make) = match current(done, seen)? {
-        Step::Hatchet => (seen.hatchet, &book.hatchet),
-        Step::Bag => (seen.bag, &book.bag),
+        Step::Walk | Step::Wood | Step::Stone | Step::Hatchet => (seen.hatchet, &book.hatchet),
+        Step::Cloth | Step::Bag => (seen.bag, &book.bag),
         Step::Plan => (seen.plan, &book.plan),
         Step::Door => (seen.door, &book.door),
         Step::Lock => (seen.lock, &book.lock),
@@ -475,7 +475,7 @@ fn aside(seen: &Seen) -> Option<Line> {
     if seen.hungry {
         return Some(Line::aside(
             "EAT",
-            "Hold food and left click. Berries and mushrooms are picked with [E].",
+            "Hold food and left click. [E] picks berries and mushrooms.",
         ));
     }
     if let Some((m, point)) = seen.dropped {
@@ -519,7 +519,7 @@ fn step_line(step: Step, seen: &Seen, book: &Book) -> Line {
         ),
         Step::Stone => (
             format!("GET {} STONE", thousands(book.hatchet_stone)),
-            "Hit a boulder that reads MINE STONE, or pick loose stone up with [E].".into(),
+            "Hit a boulder that reads MINE STONE. [E] picks up loose stone.".into(),
             Some(pm(seen.stone, book.hatchet_stone)),
         ),
         Step::Hatchet => match seen.hatchet {
@@ -541,7 +541,7 @@ fn step_line(step: Step, seen: &Seen, book: &Book) -> Line {
         },
         Step::Cloth => (
             format!("GET {} CLOTH", thousands(book.bag_cloth)),
-            "Hemp is the leafy plant that comes up to your shoulder. [E] picks it.".into(),
+            "Hemp is a leafy green plant, shoulder high. [E] picks it.".into(),
             Some(pm(seen.cloth, book.bag_cloth)),
         ),
         Step::Bag => placed(
@@ -688,7 +688,7 @@ fn short(c: Carried, seen: &Seen, make: &Make) -> Option<u32> {
 fn poor(wood: u32, need: u32, what: &str) -> Option<String> {
     (wood < need).then(|| {
         format!(
-            "{what} takes {} wood and you have {}. The trees have more.",
+            "{what} takes {} wood and you have {}. Trees have more.",
             thousands(need),
             thousands(wood)
         )
@@ -993,8 +993,9 @@ mod tests {
     fn the_crafting_page_opens_on_what_the_step_needs() {
         let b = book();
         let mut s = ready();
-        assert_eq!(wants(0, &s, &b), None, "walking");
         let at = |s: Step| s.bit() - 1;
+        assert_eq!(wants(at(Step::Wood), &s, &b), Some(b.hatchet.recipe));
+        assert_eq!(wants(at(Step::Foundation), &s, &b), None, "nothing to make");
         assert_eq!(wants(at(Step::Hatchet), &s, &b), Some(b.hatchet.recipe));
         assert_eq!(wants(at(Step::Hearth), &s, &b), Some(b.hearth.recipe));
         s.hatchet = Carried::Making;
