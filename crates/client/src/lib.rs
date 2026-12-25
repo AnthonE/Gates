@@ -778,6 +778,8 @@ impl Session {
             // is the correct thing to do.
         });
 
+        // Nobody signed, and no other server vouched.
+        let guest = handoff.is_none() && !signed && !join.is_watch();
         let core = Box::new(if watching.is_some() {
             ClientCore::spectator(welcome.seed, welcome.player_id, welcome.tick)
         } else {
@@ -789,7 +791,7 @@ impl Session {
             applied2: 0,
             welcome,
             watching,
-            guest: handoff.is_none() && !signed && !join.is_watch(),
+            guest,
             wire: net::native::NativeWire::new(connection),
             actions: act_tx,
             events,
@@ -1131,6 +1133,7 @@ impl Session {
         net::web::spawn_action_writer(writer, act_rx);
 
         let wire = net::web::WebWire::new(&transport)?;
+        let guest = handoff.is_none() && claim.is_guest() && !join.is_watch();
         let core = Box::new(if watching.is_some() {
             ClientCore::spectator(welcome.seed, welcome.player_id, welcome.tick)
         } else {
@@ -1142,7 +1145,7 @@ impl Session {
             applied2: 0,
             welcome,
             watching,
-            guest: handoff.is_none() && claim.is_guest() && !join.is_watch(),
+            guest,
             wire,
             actions: act_tx,
             events,

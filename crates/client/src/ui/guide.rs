@@ -482,7 +482,7 @@ fn aside(seen: &Seen) -> Option<Line> {
         return Some(Line::aside(
             "YOUR PACK IS WHERE YOU FELL",
             format!(
-                "{} {point}: follow the skull on the compass. It lasts about five minutes.",
+                "{} {point}: follow the skull on the compass. It lasts five minutes or more.",
                 far(m)
             ),
         ));
@@ -671,7 +671,7 @@ fn making(c: Carried, make: &Make, seen: &Seen, how: &str) -> String {
     match c {
         Carried::Making => "It is being made. You can walk while it finishes.".into(),
         _ if seen.wood < make.wood => format!(
-            "{how}. It takes {} and you have {} wood.",
+            "{how}. It takes {}, and you have {} wood.",
             make.cost,
             thousands(seen.wood)
         ),
@@ -798,6 +798,7 @@ mod tests {
             )
             .expect("a legal row");
         }
+        cat.count = content.items.len() as u16;
         (
             Box::new(content.bake_craft().expect("recipes bake")),
             Box::new(content.bake_building().expect("pieces bake")),
@@ -1011,7 +1012,7 @@ mod tests {
         let l = line(at(Step::Walls), &s, &b).unwrap();
         assert!(l.how.contains("50 wood and you have 40"), "{l:?}");
         let l = line(at(Step::Hearth), &s, &b).unwrap();
-        assert!(l.how.contains("1,000 wood and you have 40"), "{l:?}");
+        assert!(l.how.contains("1,000 wood, and you have 40"), "{l:?}");
         assert_eq!(l.bar_pm, Some(40));
     }
 

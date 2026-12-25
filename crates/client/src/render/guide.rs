@@ -6,6 +6,8 @@
 //! wire. A piece that goes up beside you within a moment of your click is
 //! yours. A neighbour's that slips in costs a step ticked early.
 
+use std::sync::Arc;
+
 use bevy::prelude::*;
 use sim_core::limits::TICK_HZ;
 
@@ -63,7 +65,7 @@ struct Card {
 pub struct Guide {
     /// The recipe the crafting page opens on (`panels::keys`).
     pub wants: Option<u16>,
-    book: Option<Book>,
+    book: Option<Arc<Book>>,
     mine: Vec<Placed>,
     /// This player had built before this session, so what stands by their
     /// bags is theirs too: [`Self::mine`] starts every session empty.
@@ -91,6 +93,7 @@ pub fn forget(mut guide: ResMut<Guide>, settings: Res<Settings>) {
     *guide = Guide {
         resumed: settings.guide_done & Step::Foundation.bit() != 0,
         mine: Vec::with_capacity(MINE_CAP),
+        dark_left: DARK_S,
         ..default()
     };
 }
@@ -391,7 +394,7 @@ pub fn think(
     }
     guide.think = THINK_S;
     if guide.book.is_none() {
-        guide.book = book(core);
+        guide.book = book(core).map(Arc::new);
     }
     let Some(book) = guide.book.clone() else {
         return;
