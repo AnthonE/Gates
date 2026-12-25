@@ -1784,6 +1784,10 @@ pub struct HotbarRow;
 #[derive(Component)]
 pub struct HudHand;
 
+/// The vitals, their chips and the notices over them.
+#[derive(Component)]
+pub struct HudVitals;
+
 /// Rust's death marker on the compass (operator, 2026-10-15): your last
 /// death, a skull riding the marker row over the bearing number at its
 /// bearing, with how far. Shown from the respawn until the next death moves
@@ -2165,6 +2169,7 @@ pub fn setup(mut commands: Commands, server: Res<AssetServer>) {
     commands
         .spawn((
             super::WorldEntity,
+            HudVitals,
             Node {
                 position_type: PositionType::Absolute,
                 bottom: Val::Px(18.0),
@@ -4303,6 +4308,13 @@ pub fn prompt(
                         Ok(n) if !n.is_empty() => format!("{s}  ·  {n}"),
                         _ => s,
                     }
+                }
+                // And a terminal its work, which its panel is headed by.
+                s if aimed.0.verb == crate::ui::interact::Verb::Work => {
+                    let mut works = net.session.core.arc.known();
+                    works
+                        .find(|(k, w)| *k == aimed.0.handle as usize && !w.name().is_empty())
+                        .map_or(s, |(_, w)| format!("[E] {}", w.name()))
                 }
                 s if !s.is_empty() => s,
                 _ => match swing_prompt_weak(&swung.0, in_weak.0) {

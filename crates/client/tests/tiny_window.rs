@@ -104,6 +104,7 @@ fn app() -> App {
         .init_resource::<map::MapCamera>()
         .init_resource::<input::Look>()
         .init_resource::<death::Answer>()
+        .init_resource::<pause::Chosen>()
         .init_resource::<blight::Blight>()
         .init_resource::<verbs::Near>();
     let (session, _) = Session::replay(Recording {
@@ -286,4 +287,39 @@ fn every_screen_lays_out_in_a_window_of_any_size() {
         }
     }
     assert!(bad.is_empty(), "{} did not:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// Seven rows of the Esc menu, with the lines over and under them, stand
+/// inside a 720 px window: the wordmark was cut at the top and the hint at the
+/// foot.
+#[test]
+fn the_esc_menu_stands_inside_a_720_window() {
+    let mut a = app();
+    let (_, build) = screens()
+        .into_iter()
+        .find(|(n, _)| n == "paused")
+        .expect("the Esc menu is a screen");
+    build(&mut a);
+    assert_eq!(lay_out(&mut a, SIZES[0]), None);
+    let world = a.world_mut();
+    let mut words = 0;
+    for (text, node, at) in world
+        .query::<(&Text, &ComputedNode, &UiGlobalTransform)>()
+        .iter(world)
+    {
+        if text.0.is_empty() {
+            continue;
+        }
+        words += 1;
+        let half = node.size().y * 0.5;
+        let y = at.translation.y;
+        assert!(
+            y - half >= 0.0 && y + half <= SIZES[0].1 as f32,
+            "{:?} runs from {} to {}",
+            text.0,
+            y - half,
+            y + half
+        );
+    }
+    assert!(words >= 14, "{words} lines: the rows are not all there");
 }

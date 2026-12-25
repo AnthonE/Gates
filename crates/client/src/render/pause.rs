@@ -36,6 +36,7 @@ use super::{ui, Net};
 
 /// Everything this screen owns.
 #[derive(Component)]
+#[require(GlobalZIndex(super::ui::SCREEN_Z))]
 pub struct PauseRoot;
 
 /// The friends block under the invite: who of your Elo Pros friends is on,

@@ -59,6 +59,7 @@ use crate::ui::load::{tip, Progress};
 
 /// Everything this screen owns, so leaving despawns exactly it.
 #[derive(Component)]
+#[require(GlobalZIndex(super::ui::SCREEN_Z))]
 pub struct LoadingRoot;
 
 /// The overlay's own camera. See the module header for why it has one.

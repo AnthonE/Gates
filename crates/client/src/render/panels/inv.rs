@@ -413,8 +413,22 @@ fn info_card(
                 ));
             }
         });
-        // The body: the numbers on the left, what it is for and its verbs
-        // on the right — Rust's INFORMATION beside its ACTIONS.
+        // What it is for, across the card: over the verbs it ran to four
+        // lines, and a blade's card stood into the strip with a box open.
+        if !desc.is_empty() {
+            card.spawn((
+                Text::new(desc),
+                font(11.0),
+                TextColor(TEXT_DIM),
+                Node {
+                    margin: UiRect::new(Val::Px(8.0), Val::Px(8.0), Val::Px(7.0), Val::Px(0.0)),
+                    ..default()
+                },
+                Pickable::IGNORE,
+            ));
+        }
+        // The body: the numbers on the left and its verbs on the right —
+        // Rust's INFORMATION beside its ACTIONS.
         card.spawn(Node {
             flex_direction: FlexDirection::Row,
             column_gap: Val::Px(10.0),
@@ -450,18 +464,6 @@ fn info_card(
                 ..default()
             })
             .with_children(|right| {
-                if !desc.is_empty() {
-                    right.spawn((
-                        Text::new(desc),
-                        font(11.0),
-                        TextColor(TEXT_DIM),
-                        Node {
-                            margin: UiRect::bottom(Val::Px(4.0)),
-                            ..default()
-                        },
-                        Pickable::IGNORE,
-                    ));
-                }
                 if !acts.is_empty() {
                     card_head(right, "ACTIONS");
                 }

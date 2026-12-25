@@ -533,14 +533,17 @@ pub fn setup(mut commands: Commands) {
             GuideCard,
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Px(22.0),
-                top: Val::Px(118.0),
-                width: Val::Px(CARD_W),
+                left: Val::Px(12.0),
+                top: Val::Px(110.0),
+                width: Val::Px(CARD_W + 20.0),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(3.0),
+                padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
                 display: Display::None,
                 ..default()
             },
+            // The one card a new player has to read, over snow and cloud.
+            BackgroundColor(Color::srgba(0.05, 0.045, 0.04, 0.55)),
             Pickable::IGNORE,
         ))
         .with_children(|c| {

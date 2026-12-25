@@ -522,12 +522,13 @@ pub fn pop_in(
     *settled = t >= 1.0;
 }
 
-/// The HUD under a page steps aside: the compass and the arc banner while
-/// the strip is up (it sits where they do — Rust hides its compass the same
-/// way), the hotbar on the inventory page, whose belt row stands in its
+/// The HUD under a page steps aside: the compass and the arc banner under
+/// anything but a wheel (the strip sits where they do, and a tall panel's
+/// heading — Rust hides its compass the same way), the hotbar on the inventory page, whose belt row stands in its
 /// place, and under any panel or wheel the crosshair, the prompt and the
 /// hand's line: the mouse is the panel's, and none of the three is true of it.
-/// The Esc menu and the settings take the top and the hand's marks too.
+/// The Esc menu and the settings take the top and the hand's marks too, and
+/// whoever the crown took has no hands, no belt and no need of a warning.
 #[allow(clippy::type_complexity)]
 pub fn hud_under_pages(
     ui: Res<Ui>,
@@ -542,8 +543,19 @@ pub fn hud_under_pages(
             Without<super::hud::HudTop>,
         ),
     >,
+    crown: Option<Res<super::crown::Crown>>,
+    mut body: Query<
+        &mut Visibility,
+        (
+            Or<(With<super::hud::HudVitals>, With<super::viewmodel::HeldRig>)>,
+            Without<super::hud::HudHand>,
+            Without<super::hud::HotbarRow>,
+            Without<super::hud::HudTop>,
+        ),
+    >,
 ) {
     let page = ui.panel.page();
+    let taken = crown.is_some_and(|c| c.ride().is_some());
     let show = |hidden: bool| {
         if hidden {
             Visibility::Hidden
@@ -555,22 +567,30 @@ pub fn hud_under_pages(
         screen.get(),
         super::Screen::Paused | super::Screen::Settings
     );
-    let want_top = show(away || crate::ui::nav::has_strip(page));
+    // A wheel leaves the sky; every other panel wants the room.
+    let wheel = matches!(ui.panel, Panel::None | Panel::Wheel | Panel::Hammer);
+    let want_top = show(away || !wheel);
     for mut v in &mut top {
         if *v != want_top {
             *v = want_top;
         }
     }
-    let want_bar = show(page == crate::ui::nav::Page::Inventory);
+    let want_bar = show(taken || page == crate::ui::nav::Page::Inventory);
     for mut v in &mut bar {
         if *v != want_bar {
             *v = want_bar;
         }
     }
-    let want_hand = show(away || ui.panel != Panel::None);
+    let want_hand = show(taken || away || ui.panel != Panel::None);
     for mut v in &mut hand {
         if *v != want_hand {
             *v = want_hand;
+        }
+    }
+    let want_body = show(taken);
+    for mut v in &mut body {
+        if *v != want_body {
+            *v = want_body;
         }
     }
 }
@@ -863,7 +883,14 @@ pub fn status_line(root: &mut ChildSpawnerCommands, ui: &Ui) {
 /// the same shape `menu::rebuild_on_new_rows` uses, and for the same reason:
 /// a screen rebuilt from one function cannot drift from itself.
 #[derive(Component)]
+#[require(GlobalZIndex(PANEL_Z))]
 pub struct PanelRoot;
+
+/// Over the HUD, said outright: two roots with no z are stacked in whatever
+/// order their archetypes were made, and the HUD's banner came out over a
+/// stall's heading.
+const PANEL_Z: i32 = 10;
+const _: () = assert!(PANEL_Z < super::ui::SCREEN_Z);
 
 /// The stack under the cursor while a drag is in flight. Its own root, not
 /// part of `PanelRoot`, so a rebuild underneath it does not make the thing

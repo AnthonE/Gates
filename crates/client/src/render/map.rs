@@ -136,6 +136,7 @@ pub(super) const GRID_LABEL_PX: f32 = 11.0;
 
 /// Everything this screen owns.
 #[derive(Component)]
+#[require(GlobalZIndex(super::ui::SCREEN_Z))]
 pub struct MapRoot;
 
 /// The player's marker.

@@ -456,6 +456,10 @@ pub fn verb_line(
         });
 }
 
+/// Where a screen drawn over the running world stands: over the HUD and any
+/// panel. Said, because two roots with no z are stacked by accident.
+pub const SCREEN_Z: i32 = 20;
+
 /// A full-screen column: the root every menu screen hangs off.
 ///
 /// Absolute and 100% on both axes so it covers whatever is behind it — which
