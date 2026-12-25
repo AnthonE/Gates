@@ -284,6 +284,16 @@ pub fn tips(
     }
 }
 
+/// What the player already carries on the belt is fetched with the first
+/// frame's files, not after them.
+pub fn belt(net: Option<NonSend<super::Net>>) {
+    let Some(net) = net else { return };
+    let core = &net.session.core;
+    for path in crate::ui::hold::belt_models(&core.catalog, &core.inv) {
+        asset_fetch::want(path);
+    }
+}
+
 /// Drive the bar, and end the screen when the world is actually there.
 #[allow(clippy::too_many_arguments)]
 pub fn update(

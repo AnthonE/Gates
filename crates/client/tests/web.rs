@@ -226,6 +226,18 @@ fn a_broken_download_is_retried_and_a_missing_file_is_not() {
     );
 }
 
+/// A returning player's own hatchet does not wait with everyone else's.
+#[test]
+fn what_the_belt_carries_is_not_held_back() {
+    use client::render::asset_fetch::{later, want, wanted};
+    let own = "models/held/stone_hatchet.glb";
+    assert!(later(own) && !wanted("assets/models/held/stone_hatchet.glb"));
+    want(own);
+    want(own);
+    assert!(wanted("assets/models/held/stone_hatchet.glb"));
+    assert!(!wanted("assets/models/held/hatchet.glb"));
+}
+
 /// Which files a page may leave until the world is on screen
 /// (`asset_fetch::later`). The tree itself is the table: a model added to the
 /// wrong side of it shows up here.

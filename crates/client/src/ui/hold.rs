@@ -1925,6 +1925,24 @@ pub fn held_model_in_hand(catalog: &ItemCatalog, inv: &[ItemStack], sel: u8) -> 
     held_model(catalog, inv[(sel as usize).min(inv.len() - 1)])
 }
 
+/// The model files of what is on the belt, painted copies included: what the
+/// browser fetches ahead of every other tool (`render::asset_fetch::want`).
+pub fn belt_models<'a>(
+    catalog: &'a ItemCatalog,
+    inv: &'a [ItemStack],
+) -> impl Iterator<Item = &'static str> + 'a {
+    let belt = inv.iter().take(sim_core::limits::HOTBAR_SLOTS);
+    belt.filter_map(|s| Some((held_model(catalog, *s)?, s.skin)))
+        .flat_map(|(row, skin)| {
+            let own = match HELD_MODELS[row].src {
+                HeldSrc::Glb(path) => Some(path),
+                HeldSrc::Gen(_) => None,
+            };
+            let painted = skin_model(row, skin).map(|i| SKIN_MODELS[i].path);
+            [own, painted].into_iter().flatten()
+        })
+}
+
 /// **The client's copy of `sim_core::light::is_lit`**, returning the
 /// [`HELD_MODELS`] row that is actually alight (torch fuel v0).
 ///
@@ -2541,6 +2559,25 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn the_belt_names_its_models_and_their_paint() {
+        let c = catalog_with(&["Stone Hatchet", "Wooden Spear"]);
+        let of = |item, skin| ItemStack {
+            item,
+            count: 1,
+            skin,
+            ..ItemStack::EMPTY
+        };
+        let hatchet = SKIN_MODELS.iter().find(|s| s.key == "stone_hatchet");
+        let skin = hatchet.expect("a painted stone hatchet");
+        let mut inv = [ItemStack::EMPTY; sim_core::limits::INV_SLOTS];
+        inv[1] = of(0, skin.catalog);
+        inv[sim_core::limits::HOTBAR_SLOTS] = of(1, 0);
+        let files: Vec<_> = belt_models(&c, &inv).collect();
+        // The spear is in the pack, not on the belt.
+        assert_eq!(files, ["models/held/stone_hatchet.glb", skin.path]);
     }
 
     #[test]

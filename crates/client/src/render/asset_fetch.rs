@@ -22,6 +22,7 @@
 //! `AssetPlugin`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 /// How one try at a file failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +86,24 @@ pub fn open() {
     HOLDING.store(false, Ordering::Relaxed);
 }
 
+/// [`later`] files this player needs at once after all ([`want`]).
+static WANTED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// Let one held-back file go now: it is on the player's own belt, and a
+/// returning player must not enter the world with an empty hand.
+pub fn want(path: &'static str) {
+    let mut wanted = WANTED.lock().unwrap_or_else(PoisonError::into_inner);
+    if !wanted.contains(&path) {
+        wanted.push(path);
+    }
+}
+
+/// Did [`want`] name this file? `url` is the asset path under any root.
+pub fn wanted(url: &str) -> bool {
+    let wanted = WANTED.lock().unwrap_or_else(PoisonError::into_inner);
+    wanted.iter().any(|p| url.ends_with(p))
+}
+
 #[cfg(target_arch = "wasm32")]
 pub use wasm::{bytes, source};
 
@@ -101,7 +120,7 @@ mod wasm {
     use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_futures::JsFuture;
 
-    use super::{later, retry_after_ms, Failed, HOLDING};
+    use super::{later, retry_after_ms, wanted, Failed, HOLDING};
     use crate::net::web::js_err;
 
     /// The default asset source for a page: files under `root`, relative to
@@ -163,15 +182,16 @@ mod wasm {
     /// stall the first seconds of play.
     const HOLD_GAP_MS: u32 = 40;
 
-    /// Wait out the loading screen, then for this file's turn.
-    async fn wait_for_world() {
+    /// Wait out the loading screen, then for this file's turn, or until
+    /// the player turns out to be carrying what it draws.
+    async fn wait_for_world(url: &str) {
         static TURN: AtomicU32 = AtomicU32::new(0);
         let mut waited = 0;
-        while HOLDING.load(Ordering::Relaxed) && waited < HOLD_MAX_MS {
+        while HOLDING.load(Ordering::Relaxed) && waited < HOLD_MAX_MS && !wanted(url) {
             sleep_ms(HOLD_POLL_MS).await;
             waited += HOLD_POLL_MS;
         }
-        if waited > 0 {
+        if waited > 0 && !wanted(url) {
             sleep_ms(TURN.fetch_add(1, Ordering::Relaxed) * HOLD_GAP_MS).await;
         }
     }
@@ -199,7 +219,7 @@ mod wasm {
         async fn fetch(&self, path: PathBuf) -> Result<VecReader, AssetReaderError> {
             let url = path.to_string_lossy().into_owned();
             if later(&url) {
-                wait_for_world().await;
+                wait_for_world(&url).await;
             }
             let mut attempt = 0;
             loop {
