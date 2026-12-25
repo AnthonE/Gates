@@ -1154,6 +1154,59 @@ fn test_aoi_hysteresis() {
     assert!(!saw_peer(&sent), "215 m: must leave");
 }
 
+/// **Rock hides what is under it.** One body on the court over a lab and one
+/// in its hall, eight metres apart: neither is in the other's set, nor is the
+/// hall's dweller in the upper one's. At the stair's foot the lower one is in
+/// sight again; back in the hall it leaves through the removals, which is the
+/// only way out of a client's world.
+#[test]
+fn a_body_down_a_lab_is_not_sent_to_the_island_over_it() {
+    use sim_core::{lab, landmark, mob};
+    const SHIPPED: u64 = 20_260_731;
+    let stats = ShardStats::default();
+    let mut core = Box::new(ShardCore::new(SHIPPED));
+    assert!(core.connect(0, id_of(0)));
+    assert!(core.connect(1, id_of(1)));
+    core.tick_bare(&stats, |_, _, _| true);
+    let m = *lab::host(&core.world.haven.marks, 0).expect("the first lab");
+    let body = |lx: f32, ly: f32, lz: f32| {
+        let (x, z) = landmark::to_world(&m, lx, lz);
+        let mut b = sim_core::movement::Body::at(SHIPPED, &sim_core::terrain::haven(SHIPPED), x, z);
+        b.qy = sim_core::movement::quant_y(m.y + ly);
+        b
+    };
+    let (court, hall) = (body(-2.0, 0.06, -4.0), body(2.0, lab::FLOOR_Y, -4.0));
+    let stair = body(lab::LABS[0].door.0, -7.0, lab::LABS[0].door.1 + 9.0);
+    let dweller = mob::LAB_SLOT0;
+    let mut sees = |lower: sim_core::movement::Body| {
+        for _ in 0..4 {
+            for p in core.world.players.iter_mut().filter(|p| p.active) {
+                p.body = if p.id == id_of(0) { court } else { lower };
+            }
+            let d = &mut core.world.mobs.m[dweller];
+            (d.alive, d.body) = (true, hall);
+            core.tick_bare(&stats, |_, _, _| true);
+        }
+        let owed = core.clients[0].pending().contains(&id_of(1));
+        (interest_of(&core, 0), interest_of(&core, 1), owed)
+    };
+    let beast = mob::mob_id(dweller);
+
+    let (up, down, _) = sees(hall);
+    assert!(!up.contains(&id_of(1)), "sent to the court through the lid");
+    assert!(!up.contains(&beast), "the dweller sent to the court");
+    assert!(!down.contains(&id_of(0)), "the court sent to the hall");
+    assert!(down.contains(&beast), "nothing is sent in the hall");
+
+    let (up, down, _) = sees(stair);
+    assert!(up.contains(&id_of(1)) && down.contains(&id_of(0)));
+    assert!(down.contains(&beast), "the stair does not see the hall");
+
+    let (up, _, owed) = sees(hall);
+    assert!(!up.contains(&id_of(1)));
+    assert!(owed, "gone from the set and never removed");
+}
+
 /// The rank band's two thresholds are **selected**, not sorted for
 /// (`core.rs` pass 2, 2026-08-11): `select_nth_unstable` over the present
 /// candidates replaced a full sort of the whole packed index, because that

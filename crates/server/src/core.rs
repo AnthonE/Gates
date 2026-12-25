@@ -10773,6 +10773,30 @@ impl ShardCore {
     /// at 512 clustered bodies this pass was 63 % of a tick on one core.
     fn update_all_interest(&mut self, live: &[bool; MAX_SPECTATORS], stats: &ShardStats) {
         let world = &self.world;
+        // Which side of the rock each body is on (`lab::layer`), once for
+        // every connection.
+        let mut layers = [sim_core::lab::OPEN; MAX_PLAYERS + MAX_MOBS];
+        let marks = &world.haven.marks;
+        let layer = |b: &sim_core::movement::Body| {
+            use sim_core::movement::{POS_XZ_Q, POS_Y_Q};
+            sim_core::lab::layer(
+                marks,
+                b.qx as f32 * POS_XZ_Q,
+                b.qy as f32 * POS_Y_Q,
+                b.qz as f32 * POS_XZ_Q,
+            )
+        };
+        for (l, p) in layers.iter_mut().zip(world.players.iter()) {
+            if p.active {
+                *l = layer(&p.body);
+            }
+        }
+        for (l, m) in layers[MAX_PLAYERS..].iter_mut().zip(world.mobs.m.iter()) {
+            if m.alive {
+                *l = layer(&m.body);
+            }
+        }
+        let layers = &layers;
         let connected = self.clients[..MAX_PLAYERS]
             .iter()
             .filter(|c| c.connected)
@@ -10787,7 +10811,7 @@ impl ShardCore {
         let (players, seats) = self.clients.split_at_mut(MAX_PLAYERS);
         if threads <= 1 {
             for c in players.iter_mut().filter(|c| c.connected) {
-                Self::interest_for(world, c, stats);
+                Self::interest_for(world, layers, c, stats);
             }
         } else {
             let chunk = MAX_PLAYERS.div_ceil(threads);
@@ -10797,12 +10821,12 @@ impl ShardCore {
                 for part in parts {
                     sc.spawn(move || {
                         for c in part.iter_mut().filter(|c| c.connected) {
-                            Self::interest_for(world, c, stats);
+                            Self::interest_for(world, layers, c, stats);
                         }
                     });
                 }
                 for c in mine.into_iter().flatten().filter(|c| c.connected) {
-                    Self::interest_for(world, c, stats);
+                    Self::interest_for(world, layers, c, stats);
                 }
             });
         }
@@ -10811,12 +10835,17 @@ impl ShardCore {
         // does — `clients[seat].id` IS the target's id.
         for (i, &l) in live.iter().enumerate() {
             if l {
-                Self::interest_for(world, &mut seats[i], stats);
+                Self::interest_for(world, layers, &mut seats[i], stats);
             }
         }
     }
 
-    fn interest_for(world: &World, c: &mut ClientNetState, stats: &ShardStats) {
+    fn interest_for(
+        world: &World,
+        layers: &[u8; MAX_PLAYERS + MAX_MOBS],
+        c: &mut ClientNetState,
+        stats: &ShardStats,
+    ) {
         /// Packed candidate index: `< MAX_PLAYERS` is a world slot, above
         /// it a roster slot — `encode_snapshot`'s packing, for the reason
         /// it has one. Players and animals are ranked in **one** field
@@ -10827,6 +10856,10 @@ impl ShardCore {
         /// sparse shard's thresholds come out unbounded and every band
         /// decision falls through to distance — no special case needed.
         const ABSENT: i64 = i64::MAX;
+        /// The rank key of a body with a lab's rock between it and this one:
+        /// past every band, so one already shown leaves through the removals
+        /// (an absent candidate would never be), and before `ABSENT`.
+        const BURIED: i64 = ABSENT - 1;
 
         let settled = c.own_wslot != usize::MAX
             && world.players[c.own_wslot].active
@@ -10838,6 +10871,7 @@ impl ShardCore {
             }
         }
         let own = world.players[c.own_wslot].body;
+        let own_layer = layers[c.own_wslot];
         let mut overflow = false;
 
         // --- pass 1: measure, and settle what the rank has no say in.
@@ -10874,7 +10908,11 @@ impl ShardCore {
             }
             let dx = (p.body.qx - own.qx) as i64 * 3;
             let dz = (p.body.qz - own.qz) as i64 * 3;
-            *d2_out = dx * dx + dz * dz;
+            *d2_out = if sim_core::lab::apart(own_layer, layers[w]) {
+                BURIED
+            } else {
+                dx * dx + dz * dz
+            };
             ranked[n_ranked] = (*d2_out, w as u16);
             n_ranked += 1;
             n_near += usize::from(*d2_out <= AOI_EXIT_CM * AOI_EXIT_CM);
@@ -10908,6 +10946,8 @@ impl ShardCore {
             if s == sim_core::heli::HELI_SLOT {
                 d2 = (d2 / (sim_core::heli::HELI_AOI_SCALE * sim_core::heli::HELI_AOI_SCALE))
                     .min(AOI_ENTER_CM * AOI_ENTER_CM);
+            } else if sim_core::lab::apart(own_layer, layers[MAX_PLAYERS + s]) {
+                d2 = BURIED;
             }
             d2_of[MAX_PLAYERS + s] = d2;
             ranked[n_ranked] = (rank_d2(s, d2), (MAX_PLAYERS + s) as u16);
