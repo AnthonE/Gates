@@ -2358,24 +2358,20 @@ fn a_survivor_joins_a_team_and_keeps_up_with_its_teammate() {
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
 
-/// A society's crewmate (`agent::society`): its founder — the puppet, an
-/// agent, known by the post it holds on the guild's board — invites it and
-/// it says yes, as it would to nobody else; then, carrying wood, it walks up
-/// to its founder and hands the wood over with the human client's give, a
-/// stack at a time, until the pack holds none.
-#[test]
-fn a_crewmate_joins_its_founder_and_hands_over_its_wood() {
+/// The agent as member `me` of a crew of two, the founder first; the puppet
+/// is the other, known by the post it holds on the guild's board.
+fn in_a_crew(me: u8) -> server::explorer::SurvivorOpts {
     use server::agent::society::{post_of, Board, Kin, Role, Society, MAX_ALLIES};
 
     let board: &'static Board = Box::leak(Box::new(Board::new()));
-    board.set_member(post_of(0, 0), PUPPET);
+    board.set_member(post_of(0, 1 - me), PUPPET);
     let mut crew = [Kin::NONE; protocol::TEAM_MAX];
-    crew[0] = Kin::member(protocol::Name::EMPTY, None, 0, 0);
-    crew[1] = Kin::member(protocol::Name::new("me").unwrap(), None, 0, 1);
-    let opts = server::explorer::SurvivorOpts {
+    crew[usize::from(1 - me)] = Kin::member(protocol::Name::EMPTY, None, 0, 1 - me);
+    crew[usize::from(me)] = Kin::member(protocol::Name::new("me").unwrap(), None, 0, me);
+    server::explorer::SurvivorOpts {
         society: Some(Society {
-            role: Role::Farmer,
-            me: 1,
+            role: if me == 0 { Role::Founder } else { Role::Farmer },
+            me,
             crew,
             crew_len: 2,
             allies: [Kin::NONE; MAX_ALLIES],
@@ -2386,7 +2382,58 @@ fn a_crewmate_joins_its_founder_and_hands_over_its_wood() {
             turncoat: false,
         }),
         ..Default::default()
-    };
+    }
+}
+
+/// A founder done waiting at THE GATE still turns round for a crewmate who
+/// comes late: one it sees twenty metres off is walked up to and invited.
+/// Crews followed theirs about for an hour, a few metres short of its
+/// invite, because it never stood still.
+#[test]
+fn a_founder_turns_round_for_a_late_crewmate() {
+    let mind = Mind::inline(
+        Prefer(&[Goal::Invite, Goal::Meet], None),
+        MindConfig::default(),
+    )
+    .unwrap();
+    let mut h = Harness::with_opts(false, common::clearing(3), mind, in_a_crew(0));
+    h.with_puppet();
+    for core in [&mut h.shard, &mut h.replay] {
+        core.note_agent(1, true);
+    }
+    h.step();
+    let away = h.me().body;
+    // Its wait over, a body that never walked up to it.
+    let far = sim_core::movement::Body::at(SEED, &h.shard.world.haven, 640.0, 2048.0);
+    h.stage_puppet(move |p| p.body = far);
+    h.until(server::agent::society::FOUNDING_SECS * TICK_HZ, |_| false);
+    assert!(!h.bot.senses().society_meet, "still waiting at THE GATE");
+    h.stage(move |p| p.body = away);
+    h.stage_puppet(move |p| {
+        p.body = away;
+        p.body.qx += 2_000 / 3;
+    });
+    let invited = h.until(60 * TICK_HZ, |b| {
+        b.history.iter().any(|r| r.goal == Goal::Invite)
+    });
+    assert!(invited, "never walked up and asked: {}", h.explain());
+    h.puppet_act(ActionMsg::Team {
+        op: protocol::TEAM_OP_ACCEPT,
+        target: ID,
+    });
+    h.until(2 * TICK_HZ, |_| false);
+    assert_eq!(h.shard.teams.team_of(ID).len(), 2, "{}", h.explain());
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// A society's crewmate (`agent::society`): its founder — the puppet, an
+/// agent, known by the post it holds on the guild's board — invites it and
+/// it says yes, as it would to nobody else; then, carrying wood, it walks up
+/// to its founder and hands the wood over with the human client's give, a
+/// stack at a time, until the pack holds none.
+#[test]
+fn a_crewmate_joins_its_founder_and_hands_over_its_wood() {
+    let opts = in_a_crew(1);
     let mind = Mind::inline(
         Prefer(&[Goal::JoinTeam, Goal::HandOver], None),
         MindConfig::default(),
@@ -3613,6 +3660,7 @@ fn a_teammate_fills_the_team_chest(locked: bool, supply: bool, corpse: bool) {
             .find(bx, bz, 0, LOC_EDGE_ZLO)
             .is_some_and(|d| !d.open)
     };
+    assert!(shut(&h), "the door stands shut");
     if corpse {
         // #533: a teammate starved to death by the box, on the one side it
         // can be walked up to: its backpack and corpse lie between where
@@ -3640,7 +3688,6 @@ fn a_teammate_fills_the_team_chest(locked: bool, supply: bool, corpse: bool) {
         assert!(dead(&h), "the teammate never died");
         assert_eq!(h.shard.world.backpacks.len(), 2, "a backpack and a corpse");
     }
-    assert!(shut(&h), "the door stands shut");
 
     let secs = if supply {
         server::explorer::SUPPLY_GATHER_SECS + 150
@@ -3730,6 +3777,15 @@ fn a_body_in_front_of_the_team_chest_does_not_keep_it_shut() {
 /// cell, both shut; a cupboard in the core and a box in the stair cell.
 /// Returns the plot cell; the puppet is left in the core.
 fn stage_airlock_base(h: &mut Harness, near: (f32, f32)) -> (u16, u16) {
+    stage_airlock_base_where(h, near, |_, _| true)
+}
+
+/// [`stage_airlock_base`] on the nearest plot `pick` takes.
+fn stage_airlock_base_where(
+    h: &mut Harness,
+    near: (f32, f32),
+    pick: impl Fn(u16, u16) -> bool,
+) -> (u16, u16) {
     use server::population::base_rows;
     use sim_core::bots::{
         BasePlan, AIRLOCK_STAND_M, INNER_STAND_M, STARTER_FOOTPRINT, STARTER_STAND_M,
@@ -3769,6 +3825,7 @@ fn stage_airlock_base(h: &mut Harness, near: (f32, f32)) -> (u16, u16) {
                 let off_the_agent =
                     |x: u16, z: u16| (i32::from(x) - c0).abs() > 1 || (i32::from(z) - r0).abs() > 1;
                 if even
+                    && pick(cx, cz)
                     && STARTER_FOOTPRINT.iter().all(|&(dx, dz)| {
                         let (x, z) = plan.cell(dx, dz);
                         buildable(x, z) && off_the_agent(x, z)
@@ -4269,6 +4326,285 @@ fn a_teammate_sorts_its_pack_into_the_team_s_boxes() {
             .is_some_and(|d| !d.open),
         "the door was shut behind it"
     );
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// How high the starter's front sill stands over the ground a step outside
+/// it, on plot (`cx`, `cz`).
+fn front_sill(haven: &sim_core::terrain::Haven, cx: u16, cz: u16) -> f32 {
+    use sim_core::build::{column_floor_y, BUILD_CELL_M};
+    let (x, z) = (
+        (f32::from(cx) + 1.0) * BUILD_CELL_M,
+        (f32::from(cz) + 1.0) * BUILD_CELL_M,
+    );
+    column_floor_y(SEED, haven, cx, cz, 0)
+        - sim_core::terrain::ground(SEED, haven, x - 0.55, z + 1.5)
+}
+
+/// **A front door too high to step up to is jumped up to.** The starter's
+/// floor is level and the ground is not: on a plot that falls away toward
+/// the door the sill stands over a step's height (0.6 m), and a body that
+/// dropped out of it never walked back in (#580, #585: a `go_home` and a
+/// `deliver` that fail with the base 5 m away). A crewmate comes home to
+/// such a base and puts its wood away.
+#[test]
+fn a_teammate_climbs_a_front_door_too_high_to_step_up_to() {
+    use sim_core::build::BUILD_CELL_M;
+
+    let at = common::clearing(3);
+    let mind = Mind::inline(
+        Prefer(&[Goal::JoinTeam, Goal::GoHome, Goal::Deliver], None),
+        MindConfig::default(),
+    )
+    .unwrap();
+    let mut h = Harness::with_mind(false, at, mind);
+    let content = common::content();
+    h.until(5, |_| false);
+    let haven = h.shard.world.haven;
+    let (bx, bz) = stage_airlock_base_where(&mut h, at, |cx, cz| {
+        front_sill(&haven, cx, cz) > sim_core::movement::STEP_UP + 0.1
+            || std::env::var_os("LOW").is_some()
+    });
+    let (x0, z0) = (f32::from(bx) * BUILD_CELL_M, f32::from(bz) * BUILD_CELL_M);
+    let place = move |x: f32, z: f32| sim_core::movement::Body::at(SEED, &haven, x, z);
+    // Past the half minute in which a base it wakes in is its own.
+    h.until(31 * TICK_HZ, |_| false);
+    let body = h
+        .shard
+        .world
+        .players
+        .iter()
+        .find(|p| p.id == PUPPET)
+        .unwrap()
+        .body;
+    h.stage(move |p| p.body = body);
+    h.puppet_act(ActionMsg::Team {
+        op: protocol::TEAM_OP_INVITE,
+        target: ID,
+    });
+    for _ in 0..30 * TICK_HZ {
+        if h.shard.teams.team_of(ID).len() == 2 {
+            break;
+        }
+        h.step();
+    }
+    let (mate, me) = (
+        place(x0 + BUILD_CELL_M + 2.4, z0 + 2.4),
+        place(x0 + BUILD_CELL_M + 0.6, z0 + 0.6),
+    );
+    h.stage_puppet(move |p| p.body = mate);
+    h.stage(move |p| p.body = me);
+    let learnt = h.until(30 * TICK_HZ, |b| b.senses().team_home.count > 0);
+    assert!(learnt, "the chest was never learnt: {}", h.explain());
+
+    let away = place(at.0 + 300.0, at.1 - 300.0);
+    h.stage_puppet(move |p| p.body = away);
+    let wood = sim_core::gather::ItemStack {
+        count: 500,
+        ..common::stack(&content, "item.wood")
+    };
+    let slot = (HOTBAR_SLOTS..h.me().inv.len())
+        .find(|&i| h.me().inv[i].count == 0)
+        .unwrap();
+    // Out from the front door, which opens toward -x: far enough off to be
+    // sent home, then close by with wood to put away.
+    for (goal, off, kit) in [(Goal::GoHome, 20.0, None), (Goal::Deliver, 5.0, Some(wood))] {
+        let out = place(x0 + BUILD_CELL_M - off, z0 + BUILD_CELL_M + 1.5);
+        h.stage(move |p| {
+            p.body = out;
+            if let Some(kit) = kit {
+                p.inv[slot] = kit;
+            }
+        });
+        h.until(150 * TICK_HZ, |b| b.history.iter().any(|r| r.goal == goal));
+        let report = h.bot.history.iter().find(|r| r.goal == goal);
+        assert_eq!(
+            report.map(|r| r.outcome),
+            Some(Outcome::Done),
+            "{goal:?} {report:?} at {:?} base ({x0},{z0}): {}",
+            feet(&h),
+            h.explain()
+        );
+    }
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// **In the team's airlock, the way out is the front door.** The nearest door
+/// to a body that had come through the inner one was the inner one again: it
+/// went back into the room, had been through every door it could reach, and
+/// searched the room for stone for a quarter of an hour.
+#[test]
+fn a_teammate_in_the_airlock_leaves_by_the_front_door() {
+    use sim_core::build::BUILD_CELL_M;
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    let at = common::clearing(3);
+    let mode = std::sync::Arc::new(AtomicU8::new(2));
+    let mind = Mind::inline(
+        Outing(mode.clone(), Scripted::default(), Goal::Explore),
+        MindConfig::default(),
+    )
+    .unwrap();
+    let mut h = Harness::with_mind(false, at, mind);
+    h.until(5, |_| false);
+    let (bx, bz) = stage_airlock_base(&mut h, at);
+    let (x0, z0) = (f32::from(bx) * BUILD_CELL_M, f32::from(bz) * BUILD_CELL_M);
+    // Past the half minute in which a base it wakes in is its own.
+    h.until(31 * TICK_HZ, |_| false);
+    let haven = h.shard.world.haven;
+    let place = move |x: f32, z: f32| sim_core::movement::Body::at(SEED, &haven, x, z);
+    // By the inner door, a pace off the front one.
+    let lock = place(x0 + BUILD_CELL_M + 1.5, z0 + BUILD_CELL_M + 0.5);
+    h.stage(move |p| p.body = lock);
+    h.stage_puppet(move |p| p.body = lock);
+    h.puppet_act(ActionMsg::Team {
+        op: protocol::TEAM_OP_INVITE,
+        target: ID,
+    });
+    (h.puppet_id, h.puppet_slot) = (ID, 0);
+    h.puppet_act(ActionMsg::Team {
+        op: protocol::TEAM_OP_ACCEPT,
+        target: PUPPET,
+    });
+    (h.puppet_id, h.puppet_slot) = (PUPPET, 1);
+    assert_eq!(h.shard.teams.team_of(ID).len(), 2);
+    let away = place(at.0 + 300.0, at.1 - 300.0);
+    h.stage_puppet(move |p| p.body = away);
+    mode.store(1, Ordering::Relaxed);
+    let out = |h: &Harness| feet(h)[0] < x0 + BUILD_CELL_M - 0.5;
+    for _ in 0..40 * TICK_HZ {
+        if out(&h) {
+            break;
+        }
+        h.step();
+    }
+    assert!(
+        out(&h),
+        "still in the base at {:?} ({x0},{z0}): {}",
+        feet(&h),
+        h.explain()
+    );
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// The same door for whoever lives there: its own base's walk in jumps the
+/// sill too.
+#[test]
+fn a_founder_climbs_its_own_front_door_too_high_to_step_up_to() {
+    use server::agent::build::Region;
+    use sim_core::build::BUILD_CELL_M;
+
+    let at = common::clearing(3);
+    let mind = Mind::inline(Prefer(&[Goal::GoHome], None), MindConfig::default()).unwrap();
+    let mut h = Harness::with_mind(false, at, mind);
+    h.until(5, |_| false);
+    let haven = h.shard.world.haven;
+    let (bx, bz) = stage_airlock_base_where(&mut h, at, |cx, cz| {
+        front_sill(&haven, cx, cz) > sim_core::movement::STEP_UP + 0.1
+            || std::env::var_os("LOW").is_some()
+    });
+    let (x0, z0) = (f32::from(bx) * BUILD_CELL_M, f32::from(bz) * BUILD_CELL_M);
+    let place = move |x: f32, z: f32| sim_core::movement::Body::at(SEED, &haven, x, z);
+    let away = place(at.0 + 300.0, at.1 - 300.0);
+    h.stage_puppet(move |p| p.body = away);
+    // Woken in its room beside the box, it is its own.
+    let me = place(x0 + BUILD_CELL_M + 0.6, z0 + 0.6);
+    h.stage(move |p| p.body = me);
+    let moved_in = h.until(20 * TICK_HZ, |b| b.builder().plan().is_some());
+    assert!(
+        moved_in,
+        "it never took the base for its own: {}",
+        h.explain()
+    );
+    h.until(2 * TICK_HZ, |_| false);
+    let had = h.bot.stats.goals_done + h.bot.stats.goals_failed;
+    let out = place(x0 + BUILD_CELL_M - 5.0, z0 + BUILD_CELL_M + 1.5);
+    h.stage(move |p| p.body = out);
+    h.until(90 * TICK_HZ, |b| {
+        b.stats.goals_done + b.stats.goals_failed > had
+            && b.history
+                .iter()
+                .last()
+                .is_some_and(|r| r.goal == Goal::GoHome)
+    });
+    let last = h.bot.history.iter().last();
+    assert_eq!(last.map(|r| r.goal), Some(Goal::GoHome), "{}", h.explain());
+    assert_eq!(
+        last.map(|r| r.outcome),
+        Some(Outcome::Done),
+        "{last:?} at {:?} base ({x0},{z0}): {}",
+        feet(&h),
+        h.explain()
+    );
+    assert_eq!(h.bot.builder().region_of(feet(&h)), Region::Room);
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// **Walled into its own base by a rock, a founder takes a wall down.** Plot
+/// (904, 738) has a boulder across its front door: a founder built there and
+/// failed 310 goals in three hours. The plot is not chosen now, but a base
+/// may stand on it already. Three walks out that get nowhere, and the
+/// airlock's wall away from the rock comes down, and the plot with it.
+#[test]
+fn a_founder_walled_in_by_a_rock_breaks_out() {
+    use server::agent::build::Region;
+    use sim_core::build::BUILD_CELL_M;
+
+    let at = (2712.0, 2205.0);
+    let walk = Goal::Walk(server::mind::Walk {
+        bearing: 180,
+        metres: 60,
+    });
+    let mode = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(2));
+    let mind = Mind::inline(
+        Outing(mode.clone(), Scripted::default(), walk),
+        MindConfig::default(),
+    )
+    .unwrap();
+    let mut h = Harness::with_mind(false, at, mind);
+    h.until(5, |_| false);
+    let haven = h.shard.world.haven;
+    let (bx, bz) = stage_airlock_base_where(&mut h, at, |cx, cz| (cx, cz) == (904, 738));
+    let (x0, z0) = (f32::from(bx) * BUILD_CELL_M, f32::from(bz) * BUILD_CELL_M);
+    let place = move |x: f32, z: f32| sim_core::movement::Body::at(SEED, &haven, x, z);
+    let me = place(x0 + BUILD_CELL_M + 0.6, z0 + 0.6);
+    h.stage(move |p| p.body = me);
+    let moved_in = h.until(20 * TICK_HZ, |b| b.builder().plan().is_some());
+    assert!(moved_in, "never took the base for its own: {}", h.explain());
+    // The cupboard its own, so what stands there is its own to take down: the
+    // hand that staged it steps off its crew, and the agent joins.
+    let crew = |op: u8| ActionMsg::Access {
+        cx: bx,
+        cz: bz,
+        level: 0,
+        loc: sim_core::build::LOC_PLANE,
+        op,
+        code: 0,
+    };
+    h.puppet_act(crew(sim_core::deploy::ACCESS_OP_CREW_LEAVE));
+    (h.puppet_id, h.puppet_slot) = (ID, 0);
+    h.puppet_act(crew(sim_core::deploy::ACCESS_OP_CREW_JOIN));
+    (h.puppet_id, h.puppet_slot) = (PUPPET, 1);
+    let away = place(at.0 + 60.0, at.1);
+    h.stage_puppet(move |p| p.body = away);
+
+    mode.store(1, std::sync::atomic::Ordering::Relaxed);
+    let out = h.until(5 * 60 * TICK_HZ, |b| b.builder().stats.abandoned > 0);
+    assert!(
+        out,
+        "still walled in at {:?} base ({x0},{z0}): {}",
+        feet(&h),
+        h.explain()
+    );
+    assert!(h.verbs.contains("demolish"), "{:?}", h.verbs);
+    assert_eq!(h.bot.builder().region_of(feet(&h)), Region::Outside);
+    let left = h.until(60 * TICK_HZ, |b| {
+        b.history
+            .iter()
+            .last()
+            .is_some_and(|r| r.goal == walk && r.outcome == Outcome::Done)
+    });
+    assert!(left, "out, and going nowhere: {}", h.explain());
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
 
@@ -7332,26 +7668,13 @@ impl server::mind::DecisionSource for Outing {
     }
 }
 
-/// **Behind its own box, a founder still walks out of its base.** The
-/// door walk goes straight from point to point, and the base's box stands
-/// in the middle of the stair cell: a body south of it walked into the box
-/// head on, came no closer for two seconds, and the goal that wanted it
-/// outside failed "could not reach a target" (#574, a `go` from inside its
-/// own walls, 2 s). It steps round the box now, as the team's door walk
-/// steps round what stands in its way.
-#[test]
-fn a_founder_behind_its_own_box_walks_out_of_its_base() {
-    use server::agent::build::{Milestone, Region};
-    use sim_core::build::{column_floor_y, BUILD_CELL_M};
-    use std::sync::atomic::Ordering;
+/// A founder whose base stands, its bench and furnace with it, built by the
+/// scripted playbook while `mode` is 0; at 1 it goes for `goal` ([`Outing`]).
+fn founded(mode: &std::sync::Arc<std::sync::atomic::AtomicU8>, goal: Goal) -> Harness {
+    use server::agent::build::Milestone;
 
-    let mode = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
-    let walk = Goal::Walk(server::mind::Walk {
-        bearing: 0,
-        metres: 14,
-    });
     let mind = Mind::inline(
-        Outing(mode.clone(), Scripted::default(), walk),
+        Outing(mode.clone(), Scripted::default(), goal),
         MindConfig::default(),
     )
     .unwrap();
@@ -7386,6 +7709,28 @@ fn a_founder_behind_its_own_box_walks_out_of_its_base() {
                 .is_some_and(|c| b.builder().stations(c).furnace.is_some())
     });
     assert!(built, "the base never stood: {}", h.explain());
+    h
+}
+
+/// **Behind its own box, a founder still walks out of its base.** The
+/// door walk goes straight from point to point, and the base's box stands
+/// in the middle of the stair cell: a body south of it walked into the box
+/// head on, came no closer for two seconds, and the goal that wanted it
+/// outside failed "could not reach a target" (#574, a `go` from inside its
+/// own walls, 2 s). It steps round the box now, as the team's door walk
+/// steps round what stands in its way.
+#[test]
+fn a_founder_behind_its_own_box_walks_out_of_its_base() {
+    use server::agent::build::Region;
+    use sim_core::build::{column_floor_y, BUILD_CELL_M};
+    use std::sync::atomic::Ordering;
+
+    let mode = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let walk = Goal::Walk(server::mind::Walk {
+        bearing: 0,
+        metres: 14,
+    });
+    let mut h = founded(&mode, walk);
     let plan = h.bot.builder().plan().expect("a plot");
     let haven = h.shard.world.haven;
     // The far corner of the plot's cell, where the core, the stair cell
@@ -7444,6 +7789,77 @@ fn a_founder_behind_its_own_box_walks_out_of_its_base() {
         h.explain()
     );
     assert_eq!(h.bot.stats.goals_failed, failed, "a goal failed on the way");
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// **Beside its own box, a founder still gets to its bench.** The walk to a
+/// station went through the doors by the base's own points and then to the
+/// stand spot over the route's metre grid, which has no way about a room
+/// this full: a craft from the far corner of the stair cell failed in no
+/// time at all (#579).
+#[test]
+fn a_founder_beside_its_box_walks_to_its_bench_and_crafts() {
+    use sim_core::build::{column_floor_y, BUILD_CELL_M};
+    use std::sync::atomic::Ordering;
+
+    let mode = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let arrows = Goal::Craft(server::mind::Name::new(b"High Velocity Arrow").unwrap());
+    let mut h = founded(&mode, arrows);
+    let plan = h.bot.builder().plan().expect("a plot");
+    let haven = h.shard.world.haven;
+    mode.store(2, Ordering::Relaxed);
+    h.until(120 * TICK_HZ, |b| {
+        matches!(b.goal(), None | Some(Goal::Wait))
+    });
+    let plate = h
+        .shard
+        .world
+        .pieces
+        .cols()
+        .plate(plan.cx, plan.cz)
+        .unwrap_or(0);
+    let floor = column_floor_y(SEED, &haven, plan.cx, plan.cz, plate);
+    // The stair cell's far corner, out of the bench's reach.
+    let mut b = sim_core::movement::Body::at(
+        SEED,
+        &haven,
+        (f32::from(plan.cx) + 2.0) * BUILD_CELL_M - 0.5,
+        (f32::from(plan.cz) + 1.0) * BUILD_CELL_M - 0.5,
+    );
+    b.qy = sim_core::movement::quant_y(floor);
+    let content = common::content();
+    let of = |id: &str, count: u16| sim_core::gather::ItemStack {
+        count,
+        ..common::stack(&content, id)
+    };
+    let (wood, frags) = (of("item.wood", 200), of("item.metal_frags", 50));
+    h.stage(move |p| {
+        p.body = b;
+        let mut free = p.inv.iter_mut().skip(HOTBAR_SLOTS).filter(|s| s.count == 0);
+        *free.next().expect("room") = wood;
+        *free.next().expect("room") = frags;
+    });
+    // Out of reach where it stands, and past the last walk's retry clock.
+    h.until(5 * TICK_HZ, |_| false);
+    let at = feet(&h);
+    let there = h.bot.core().is_some_and(|c| {
+        !h.bot
+            .builder()
+            .stations(c)
+            .in_reach(sim_core::craft::STATION_WORKBENCH1, at)
+    });
+    assert!(there, "the corner is in the bench's reach");
+
+    mode.store(1, Ordering::Relaxed);
+    h.until(60 * TICK_HZ, |b| b.history.iter().any(|r| r.goal == arrows));
+    let report = h.bot.history.iter().find(|r| r.goal == arrows);
+    assert_eq!(
+        report.map(|r| r.outcome),
+        Some(Outcome::Done),
+        "{report:?} at {:?}: {}",
+        feet(&h),
+        h.explain()
+    );
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
 

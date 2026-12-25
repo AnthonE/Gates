@@ -1,0 +1,434 @@
+//! A village on a lockstep island: one crew of scripted bodies from the beach
+//! to its base, minutes of wall time to the island hour, and what each of
+//! them did and failed at. It is how "the villages form" is checked: how
+//! many are on the founder's team at 20 minutes, and what each crewmate has
+//! brought home by 45 (`delivered` into the crew's boxes, `handed` to the
+//! founder). `cargo run --release -p server --example village -- --hours 0.75
+//! --every 5 --variant 0`; the variant is the spawn draw. `--trace N` prints
+//! one body's goals as they end, `--probe MIN --who N --secs S` one body's
+//! legs tick by tick, `--grid 1` what blocks a body round the founder's plot,
+//! `--dump 1` the founder's base, `--gate 1|2` the Gate open or lit, `--solo
+//! 1` the same bodies with no crew.
+#![allow(clippy::needless_range_loop)]
+use server::agent::lock::{LockCode, LockSecret};
+use server::agent::society::{Board, Kin, Role, Society, MAX_ALLIES};
+use server::agent_demo::{MindArgs, Source};
+use server::explorer::Survivor;
+use server::mind::{Goal, Outcome};
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+fn arg(name: &str, d: f64) -> f64 {
+    let a: Vec<String> = std::env::args().collect();
+    a.iter()
+        .position(|x| x == name)
+        .and_then(|i| a.get(i + 1))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(d)
+}
+fn sarg(name: &str) -> Option<String> {
+    let a: Vec<String> = std::env::args().collect();
+    a.iter()
+        .position(|x| x == name)
+        .and_then(|i| a.get(i + 1))
+        .cloned()
+}
+
+fn main() -> Result<(), String> {
+    let hours = arg("--hours", 2.0);
+    let bots = arg("--bots", 7.0) as usize;
+    let per = arg("--crew", 7.0) as usize;
+    let arc = arg("--arc", 0.0) as u32;
+    let variant = arg("--variant", 0.0) as u64;
+    let gate = arg("--gate", 0.0); // 1 open for deposits, 2 lit
+    let solo = arg("--solo", 0.0) > 0.0;
+    let mut cfg = server::agent_demo::local_config()?;
+    if arg("--devspawn", 0.0) == 0.0 {
+        cfg.dev_spawn = None;
+    }
+    let content = content::Content::load_dir(&server::agent_demo::local_content())
+        .map_err(|e| e.to_string())?;
+    let haven = sim_core::terrain::haven(cfg.seed);
+    let t0 = Instant::now();
+    let mut island = server::lockstep::Island::new(&content, &cfg, haven, arc, t0, variant)?;
+    if gate > 0.0 {
+        let w = &mut island.core.world;
+        for k in 0..w.works_def.count as usize {
+            if w.works_def.defs[k].act == 3 {
+                w.works.w[k].state = if gate >= 2.0 {
+                    sim_core::works::WORK_LIT
+                } else {
+                    sim_core::works::WORK_OPEN
+                };
+            } else if gate >= 2.0 {
+                w.works.w[k].state = sim_core::works::WORK_LIT;
+            }
+        }
+        let def = w.works_def;
+        w.works.refresh(&def);
+    }
+    let persona = sarg("--character").unwrap_or("ops/personas/millers.toml".into());
+    let cast = server::character::Cast::load(std::path::Path::new(&persona))?;
+    let names: Vec<_> = (0..bots)
+        .map(|i| server::agent_demo::bot_name("Miller", i, bots.max(2)).unwrap())
+        .collect();
+    let wallets: Vec<String> = (0..bots).map(server::lockstep::wallet).collect();
+    let board: &'static Board = Box::leak(Box::new(Board::new()));
+    for i in 0..bots {
+        let (crew_no, me) = (i / per, i % per);
+        let mut m = MindArgs {
+            source: Source::Scripted,
+            inline: true,
+            ..MindArgs::default()
+        };
+        if !solo {
+            m.cast = Some(cast.clone());
+        }
+        m.cast_body(names[i].as_str(), Some(&wallets[i]), true);
+        let mut opts = m.opts();
+        opts.lock = Some(LockSecret::Code(LockCode::derive(
+            b"warp",
+            names[i].as_str(),
+        )));
+        if !solo {
+            let mut soc = Society {
+                role: if me == 0 {
+                    Role::Founder
+                } else {
+                    Role::nth(me)
+                },
+                me: me as u8,
+                crew: [Kin::NONE; protocol::TEAM_MAX],
+                crew_len: 0,
+                allies: [Kin::NONE; MAX_ALLIES],
+                allies_len: 0,
+                code: None,
+                crew_no: crew_no as u8,
+                board: Some(board),
+                turncoat: false,
+            };
+            for j in 0..bots {
+                let (c, p) = (j / per, j % per);
+                let addr = protocol::Address::from_hex(wallets[j].as_bytes());
+                let kin = Kin::member(names[j], addr, c as u8, p as u8);
+                if c == crew_no {
+                    soc.crew[soc.crew_len as usize] = kin;
+                    soc.crew_len += 1;
+                    if p == 0 {
+                        soc.code = Some(LockSecret::Code(LockCode::derive(
+                            b"warp",
+                            names[j].as_str(),
+                        )));
+                    }
+                } else if (soc.allies_len as usize) < MAX_ALLIES {
+                    soc.allies[soc.allies_len as usize] = kin;
+                    soc.allies_len += 1;
+                }
+            }
+            opts.society = Some(soc);
+            opts.temperament = soc.role.temperament();
+        }
+        let mind = m.build()?;
+        let slot = island.seat(Survivor::with(mind, opts), &wallets[i])?;
+        let id = island.seats[slot].id;
+        let pk = server::store::PlayerKey::new(wallets[i].as_bytes()).unwrap();
+        island.core.note_agent(slot, true);
+        island.core.tag_join(slot, id, Some(&pk));
+        island.core.name_agent(slot, names[i]);
+    }
+    // tallies
+    let mut time: Vec<BTreeMap<String, u64>> = vec![BTreeMap::new(); bots];
+    let mut ends: BTreeMap<(String, String), u32> = BTreeMap::new();
+    let mut last_len: Vec<Option<(Goal, u32, u32)>> = vec![None; bots];
+    let mut done: Vec<(u64, u64, u64)> = vec![(0, 0, 0); bots];
+    let ticks = (hours * 3600.0 * 30.0) as u64;
+    let every = (arg("--every", 30.0) * 60.0 * 30.0) as u64;
+    let wall = Instant::now();
+    let trace = arg("--trace", -1.0);
+    for t in 0..ticks {
+        island.step();
+        {
+            let from = (arg("--probe", -1.0) * 1800.0) as i64;
+            let who = arg("--who", 0.0) as usize;
+            if from >= 0
+                && (t as i64) >= from
+                && (t as i64) < from + 30 * arg("--secs", 30.0) as i64
+                && t % 10 == 0
+            {
+                let s = &island.seats[who];
+                let p = &island.core.world.players[who];
+                let it = s.bot.intent();
+                println!("t {:.2} ({:.2},{:.2},{:.2}) yaw {} goal {:?} phase {:?} travel {:?} mz {} btn {} look {:?} passing {} region {:?} blocked {:?}", t as f64 / 1800.0, p.body.qx as f32 * sim_core::movement::POS_XZ_Q, p.body.qy as f32 * sim_core::movement::POS_Y_Q, p.body.qz as f32 * sim_core::movement::POS_XZ_Q, p.frame.yaw, s.bot.goal().map(|g| g.key()), s.bot.stats.phase.text(), it.travel, it.move_z, it.buttons, it.look, s.bot.builder().passing(), s.view.get(s.id).map(|b| s.bot.builder().region(b)), s.bot.route().blocked_by().map(|b| (b.0, b.2)));
+            }
+        }
+        for i in 0..bots {
+            let b = &island.seats[i].bot;
+            let g = b.goal().map(|g| g.key().to_string()).unwrap_or("-".into());
+            *time[i].entry(g).or_default() += 1;
+            let s = b.stats;
+            let now = (s.goals_done, s.goals_failed, s.goals_interrupted);
+            if now != done[i] {
+                done[i] = now;
+                if let Some(r) = b.history.iter().last() {
+                    let why = match r.outcome {
+                        Outcome::Done => "done".to_string(),
+                        Outcome::Failed(w) => format!("FAILED {}", w.text()),
+                        Outcome::Interrupted(w) => format!("interrupted {}", w.text()),
+                        Outcome::Running => "running".into(),
+                    };
+                    *ends
+                        .entry((r.goal.key().to_string(), why.clone()))
+                        .or_default() += 1;
+                    if trace as i64 == i as i64 {
+                        let p = &island.core.world.players[i];
+                        println!(
+                            "t {:.1} min {} {:?} {} gained {} {}s at ({:.0},{:.0})",
+                            t as f64 / 1800.0,
+                            names[i].as_str(),
+                            r.goal,
+                            why,
+                            r.gained,
+                            r.secs,
+                            p.body.qx as f32 * sim_core::movement::POS_XZ_Q,
+                            p.body.qz as f32 * sim_core::movement::POS_XZ_Q
+                        );
+                    }
+                }
+                last_len[i] = None;
+            }
+        }
+        if (t + 1) % every == 0 || t + 1 == ticks {
+            println!(
+                "=== {:.0} min (wall {:.0} s)",
+                (t + 1) as f64 / 1800.0,
+                wall.elapsed().as_secs_f64()
+            );
+            for i in 0..bots {
+                let seat = &island.seats[i];
+                let b = &seat.bot;
+                let core = b.core();
+                let held = |n: &str| b.held(n);
+                let p = &island.core.world.players[i];
+                let s = b.stats;
+                let soc = b.senses().society;
+                println!("{:10} {:8} crew {}+{} near {} foe {} hp {:3} f{:3} w{:3} at ({:4.0},{:4.0}) deaths {} done {} fail {} int {} | wood {} stone {} ore {} frags {} junk {} | delivered {} handed {} took {} | team {} home_boxes {} code {} milestone {} | goal {:?}",
+                    names[i].as_str(), b.role().map_or("solo", |r| r.name()), soc.crew_on_team, soc.crew_missing, soc.crew_near.count, b.senses().hostile_afield, p.hp, p.food, p.water, p.body.qx as f32 * sim_core::movement::POS_XZ_Q, p.body.qz as f32 * sim_core::movement::POS_XZ_Q,
+                    s.deaths, s.goals_done, s.goals_failed, s.goals_interrupted, held("Wood"), held("Stone"), held("Metal Ore"), held("Metal Fragments"), held("Junk"), b.delivered, b.handed, b.took, core.map_or(0, |c| c.team().count), b.shared().box_count(), b.shared().crewed(), b.builder().survey().milestone.word(), b.goal().map(|g| g.label().as_str().to_string()));
+            }
+        }
+    }
+    if arg("--grid", 0.0) > 0.0 {
+        // what stops a standing body, 0.25 m apart, round the founder's plot
+        let plan = island.seats[0].bot.builder().plan();
+        if let Some(plan) = plan {
+            let c = [(plan.cx as f32 + 1.0) * 3.0, (plan.cz as f32 + 1.0) * 3.0];
+            let w = &mut island.core.world;
+            for r in w.deploys.entries() {
+                let (ax, az) = sim_core::build::anchor(r.cx, r.cz, r.loc);
+                if (ax - c[0]).hypot(az - c[1]) < 20.0 {
+                    println!("  world deploy row {} cell ({},{}) loc {} owner {} at ({ax:.1},{az:.1}) pose {:?}", r.row, r.cx, r.cz, r.loc, r.owner, r.pose);
+                }
+            }
+            for i in 0..bots {
+                let q = &w.players[i];
+                println!(
+                    "  {} at ({:.2},{:.2})",
+                    names[i].as_str(),
+                    q.body.qx as f32 * sim_core::movement::POS_XZ_Q,
+                    q.body.qz as f32 * sim_core::movement::POS_XZ_Q
+                );
+            }
+            let seed = cfg.seed;
+            let y = 34.6f32.max(sim_core::terrain::ground(
+                seed,
+                &w.haven,
+                c[0] + 0.65,
+                c[1] + 1.5,
+            ));
+            let cols = w.pieces.cols();
+            let mut occ = sim_core::occupy::Occupants {
+                doors: 0,
+                table: &w.scatter,
+                haven: &w.haven,
+                harvested: &w.slot_lives,
+                cache: &mut w.slot_cache,
+            };
+            println!("  legend: O occupant D deploy P plane W segment-west-blocked . free; rows z from {:.1} up; cols x from {:.1}", c[1] + 4.0, c[0] - 4.0);
+            let mut zi = 4.0f32;
+            while zi >= -4.0 {
+                let mut line = String::new();
+                let mut xi = -4.0f32;
+                while xi <= 4.0 {
+                    let (x, z) = (c[0] + xi, c[1] + zi);
+                    let ch = if occ.blocks(seed, x, z, y) {
+                        'O'
+                    } else if sim_core::collide::deploy_blocked(seed, &w.haven, cols, x, z, y) {
+                        'D'
+                    } else if sim_core::collide::plane_blocked(seed, &w.haven, cols, x, z, y) {
+                        'P'
+                    } else if sim_core::collide::blocked(seed, &w.haven, cols, x, z, x - 0.09, z, y)
+                    {
+                        'W'
+                    } else {
+                        '.'
+                    };
+                    line.push(ch);
+                    xi += 0.25;
+                }
+                println!("  z {:7.2} {line}", c[1] + zi);
+                zi -= 0.25;
+            }
+        }
+    }
+    if arg("--dump", 0.0) > 0.0 {
+        let w = &island.core.world;
+        let p = &w.players[0];
+        let (fx, fz) = (
+            p.body.qx as f32 * sim_core::movement::POS_XZ_Q,
+            p.body.qz as f32 * sim_core::movement::POS_XZ_Q,
+        );
+        println!(
+            "founder at ({fx:.2},{fz:.2}) y {:.2} ground {:.2}",
+            p.body.qy as f32 * sim_core::movement::POS_Y_Q,
+            sim_core::terrain::ground(cfg.seed, &w.haven, fx, fz)
+        );
+        for i in 0..bots {
+            let q = &w.players[i];
+            println!(
+                "  {} at ({:.2},{:.2}) y {:.2}",
+                names[i].as_str(),
+                q.body.qx as f32 * sim_core::movement::POS_XZ_Q,
+                q.body.qz as f32 * sim_core::movement::POS_XZ_Q,
+                q.body.qy as f32 * sim_core::movement::POS_Y_Q
+            );
+        }
+        let core = island.seats[0].bot.core().unwrap();
+        for r in core.pieces.entries() {
+            let (ax, az) = sim_core::build::anchor(r.cx, r.cz, r.loc);
+            if (ax - fx).hypot(az - fz) < 14.0 {
+                let d = core.piece_defs.pieces[r.row as usize];
+                println!("  piece shape {} mat {} cell ({},{}) level {} loc {} at ({ax:.1},{az:.1}) hp {}", d.shape, d.material, r.cx, r.cz, r.level, r.loc, r.hp);
+            }
+        }
+        for r in core.deploys.entries() {
+            let (ax, az) = sim_core::build::anchor(r.cx, r.cz, r.loc);
+            if (ax - fx).hypot(az - fz) < 14.0 {
+                let d = core.deploy_defs.defs[r.row as usize];
+                println!("  deploy arch {} cell ({},{}) level {} loc {} at ({ax:.1},{az:.1}) open {:?} lock {}", d.arch, r.cx, r.cz, r.level, r.loc, r.open, r.has_lock);
+            }
+        }
+        {
+            // the chain, as the server walks it
+            let plan = island.seats[0].bot.builder().plan().unwrap();
+            let c = [(plan.cx as f32 + 1.0) * 3.0, (plan.cz as f32 + 1.0) * 3.0];
+            let chain = [
+                [-1.5f32, -1.5],
+                [-1.5, -2.42],
+                [-0.3, -2.42],
+                [-0.3, -0.65],
+                [1.5, -0.65],
+                [1.5, 0.65],
+                [0.65, 0.65],
+                [0.65, 1.5],
+                [-1.0, 1.5],
+                [-2.0, 1.5],
+                [-3.0, 1.5],
+            ];
+            let seed = cfg.seed;
+            let plate = core.pieces.cols().plate(plan.cx, plan.cz);
+            println!(
+                "  floor y {:.2} plate {:?}",
+                sim_core::build::column_floor_y(
+                    seed,
+                    &w.haven,
+                    plan.cx,
+                    plan.cz,
+                    plate.unwrap_or(0)
+                ),
+                plate
+            );
+            for (i, d) in chain.iter().enumerate() {
+                let (x, z) = (c[0] + d[0], c[1] + d[1]);
+                println!(
+                    "  chain {i} ({x:.2},{z:.2}) ground {:.2}",
+                    sim_core::terrain::ground(seed, &w.haven, x, z)
+                );
+            }
+            // things in the scatter near
+            let table = sim_core::terrain::ScatterTable::alpha_default();
+            let (ccx, ccz) = (
+                (c[0] / sim_core::terrain::CELL_SIZE) as i32,
+                (c[1] / sim_core::terrain::CELL_SIZE) as i32,
+            );
+            for dx in -2..=2 {
+                for dz in -2..=2 {
+                    let s = sim_core::terrain::scatter(seed, &table, &w.haven, ccx + dx, ccz + dz);
+                    if !matches!(s.occupant, sim_core::terrain::Occupant::None) {
+                        println!(
+                            "  scatter {:?} at ({:.1},{:.1}) y {:.1} scale {:.2}",
+                            s.occupant, s.x, s.z, s.y, s.scale
+                        );
+                    }
+                }
+            }
+        }
+        println!(
+            "founder plan {:?} region {:?} passing {} route blocked {:?}",
+            island.seats[0].bot.builder().plan().map(|p| (p.cx, p.cz)),
+            {
+                let v = island.seats[0].view.get(island.seats[0].id).copied();
+                v.map(|b| island.seats[0].bot.builder().region(&b))
+            },
+            island.seats[0].bot.builder().passing(),
+            island.seats[0].bot.route().blocked_by().map(|b| b.0)
+        );
+    }
+    println!("--- goal minutes by role");
+    let mut by: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
+    for i in 0..bots {
+        let r = island.seats[i]
+            .bot
+            .role()
+            .map_or("solo", |r| r.name())
+            .to_string();
+        for (k, v) in &time[i] {
+            *by.entry(r.clone())
+                .or_default()
+                .entry(k.clone())
+                .or_default() += v;
+        }
+    }
+    for (r, m) in &by {
+        let tot: u64 = m.values().sum();
+        let mut v: Vec<_> = m.iter().collect();
+        v.sort_by_key(|x| std::cmp::Reverse(*x.1));
+        println!(
+            "{r}: {}",
+            v.iter()
+                .take(18)
+                .map(|(k, n)| format!("{k} {:.0}%", **n as f64 * 100.0 / tot as f64))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    println!("--- goal ends");
+    let mut v: Vec<_> = ends.into_iter().collect();
+    v.sort_by_key(|x| std::cmp::Reverse(x.1));
+    for ((g, w), n) in v.iter().take(70) {
+        println!("{n:5} {g:14} {w}");
+    }
+    let w = &island.core.world;
+    println!("--- works");
+    for k in 0..w.works_def.count as usize {
+        println!(
+            "{k} state {} got {:?}",
+            w.works.w[k].state, w.works.w[k].got
+        );
+    }
+    println!(
+        "pieces {} deploys {}",
+        w.pieces.entries().len(),
+        w.deploys.entries().len()
+    );
+    Ok(())
+}

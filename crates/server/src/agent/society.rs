@@ -39,14 +39,17 @@ pub const GATHER_M: f32 = 40.0;
 /// How close a member walks to its founder for the invite, metres: inside
 /// the agent's invite reach (`explorer::INVITE_REACH_M`).
 pub const GATHER_STOP_M: f32 = 2.0;
+/// Farther than this from whoever it is to meet, it runs, metres.
+pub const GATHER_HURRY_M: f32 = 12.0;
 /// A crewmate keeping up with its team stops this near them, metres: close
 /// enough to be shown home, far enough to stay off the building site (a
 /// body standing where a wall goes stalls the founder's build).
 pub const KEEP_UP_M: f32 = 18.0;
 /// After a session's welcome the founder waits at THE GATE for its crew
-/// at most this long before it starts on the base; a crewmate who comes
-/// later walks to wherever its founder says it is ([`Board::founder`]).
-pub const FOUNDING_SECS: u32 = 8 * 60;
+/// at most this long before it starts on the base: the longest run in from
+/// the beach, with a fight or a drink on the way. A crewmate who comes later
+/// walks to wherever its founder says it is ([`Board::founder`]).
+pub const FOUNDING_SECS: u32 = 12 * 60;
 
 /// The patrol: a ring of posts this far from home's middle, metres — outside
 /// a starter base and its yard, inside the reach of a shout.

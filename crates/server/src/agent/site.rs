@@ -265,10 +265,28 @@ fn terrain_hides(seed: u64, haven: &Haven, from: [f32; 3], to: [f32; 3]) -> bool
 /// and the cells whose low edges close it (`sim_core::bots::STARTER`).
 const PLOT_COLUMNS: [(u16, u16); 5] = [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1)];
 
+/// The most the front sill may stand over the ground outside it, metres: a
+/// hair under what a body steps up (`movement::STEP_UP`).
+pub const SILL_MAX_M: f32 = 0.55;
+/// The front door's outside point, from the corner the core, the stair cell
+/// and the airlock share: a body's width out (the door opens toward -x).
+pub const DOOR_OUT_M: [f32; 2] = [-0.55, 1.5];
+
+/// How high the starter's front sill would stand over the ground outside
+/// it: the airlock takes the core's height, whatever the ground does.
+pub fn front_sill(seed: u64, haven: &Haven, cx: u16, cz: u16) -> f32 {
+    let (x, z) = (
+        (f32::from(cx) + 1.0) * BUILD_CELL_M + DOOR_OUT_M[0],
+        (f32::from(cz) + 1.0) * BUILD_CELL_M + DOOR_OUT_M[1],
+    );
+    sim_core::build::column_floor_y(seed, haven, cx, cz, 0) - terrain::ground(seed, haven, x, z)
+}
+
 /// Would the starter base go on this plot? Every cell of its footprint
 /// takes a foundation, off the roads and clear of the landmarks, no
-/// building this body has seen is within a claim's reach, and the ground
-/// is even enough that every wall latches to the core's plate.
+/// building this body has seen is within a claim's reach, the ground is
+/// even enough that every wall latches to the core's plate, and the front
+/// door is low enough to walk back in by.
 pub fn plot_goes(seed: u64, haven: &Haven, seen: &Seen, cx: u16, cz: u16) -> bool {
     if usize::from(cx) + 2 >= MAX_BUILD_COORD || usize::from(cz) + 1 >= MAX_BUILD_COORD {
         return false;
@@ -277,21 +295,22 @@ pub fn plot_goes(seed: u64, haven: &Haven, seen: &Seen, cx: u16, cz: u16) -> boo
     let even = PLOT_COLUMNS.iter().all(|&(dx, dz)| {
         (sim_core::build::terrain_band(seed, haven, cx + dx, cz + dz) - band).abs() <= 1
     });
-    even && STARTER_FOOTPRINT.iter().all(|&(dx, dz)| {
-        let (Some(x), Some(z)) = (
-            cx.checked_add_signed(i16::from(dx)),
-            cz.checked_add_signed(i16::from(dz)),
-        ) else {
-            return false;
-        };
-        let (mx, mz) = cell_mid(x, z);
-        usize::from(x) < MAX_BUILD_COORD
-            && usize::from(z) < MAX_BUILD_COORD
-            && foundation_goes(seed, haven, x, z)
-            && terrain::road_band(seed, haven, mx, mz) == RoadBand::Off
-            && !sim_core::landmark::covers(&haven.marks, mx, mz, PLOT_LANDMARK_KEEP_M)
-            && seen.clear_of(mx, mz, CLAIM_KEEP_M)
-    })
+    even && front_sill(seed, haven, cx, cz) <= SILL_MAX_M
+        && STARTER_FOOTPRINT.iter().all(|&(dx, dz)| {
+            let (Some(x), Some(z)) = (
+                cx.checked_add_signed(i16::from(dx)),
+                cz.checked_add_signed(i16::from(dz)),
+            ) else {
+                return false;
+            };
+            let (mx, mz) = cell_mid(x, z);
+            usize::from(x) < MAX_BUILD_COORD
+                && usize::from(z) < MAX_BUILD_COORD
+                && foundation_goes(seed, haven, x, z)
+                && terrain::road_band(seed, haven, mx, mz) == RoadBand::Off
+                && !sim_core::landmark::covers(&haven.marks, mx, mz, PLOT_LANDMARK_KEEP_M)
+                && seen.clear_of(mx, mz, CLAIM_KEEP_M)
+        })
 }
 
 /// The plot to build the starter on, near `from`: the one that goes

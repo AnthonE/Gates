@@ -23,7 +23,7 @@
 //! boxes sort themselves the way the team started them.
 
 use crate::agent::build::{box_look, e_picks_along, Looked, Stations};
-use crate::agent::doors::{nearest_door, Doors, Through, HOP_M, MAX_DOORS, MAX_TRIES};
+use crate::agent::doors::{nearest_door, way_in, Doors, Through, HOP_M, MAX_DOORS, MAX_TRIES};
 use crate::agent::hands::Hands;
 use crate::agent::home::HOLD_TICKS;
 use crate::agent::intent::{yaw_toward, Intent, Look};
@@ -1073,7 +1073,18 @@ impl HomeJob {
                     },
                     Trip::Point(p) => (p, STAY_NEAR_M),
                 };
-                let near = (goal[0] - x).hypot(goal[1] - z) <= stop;
+                let left = (goal[0] - x).hypot(goal[1] - z);
+                if left <= HOP_M {
+                    let mut skip = [None; 2 * MAX_DOORS];
+                    skip[..MAX_DOORS].copy_from_slice(&self.passed);
+                    skip[MAX_DOORS..].copy_from_slice(&self.tried);
+                    if let Some(door) = way_in(core, goal, &skip, x, z) {
+                        self.doors
+                            .begin_toward(door, core.pieces.cols(), goal, tick);
+                        return Deliver::IDLE;
+                    }
+                }
+                let near = left <= stop;
                 // A trip that stays is home only inside: a wall between it
                 // and the box is the base's outside, however near, and from
                 // there a raider hacking the far wall is never seen. Near but
