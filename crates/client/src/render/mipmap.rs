@@ -605,6 +605,8 @@ pub fn drain(
     assets: Res<AssetServer>,
 ) {
     let mut budget = TEXELS_PER_FRAME;
+    // What waited at this frame's start: a page lets its later models go by it.
+    super::asset_fetch::LINE.frame(pending.0.len());
     while budget > 0 {
         let Some(id) = pending.0.pop() else {
             return;

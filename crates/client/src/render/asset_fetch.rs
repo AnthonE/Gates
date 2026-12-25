@@ -21,7 +21,7 @@
 //! wasm-only and `client-web` registers it as the default source before
 //! `AssetPlugin`.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 /// How one try at a file failed.
@@ -98,6 +98,70 @@ pub fn want(path: &'static str) {
     }
 }
 
+/// The held-back files' queue once the world is up: in order, and only as fast
+/// as this machine takes them in. Let go by the clock alone, a page drawing
+/// two frames a second had a hundred models decoded before it had made mip
+/// chains for ten, and its heap went from 0.7 to 2 GB.
+pub struct Line {
+    asked: AtomicU32,
+    gone: AtomicU32,
+    /// Pictures held whole in the page's memory until they get their chain:
+    /// what `mipmap::drain` found this frame, and a model's worth for each
+    /// file let go since, whose pictures it has not seen yet.
+    waiting: AtomicU32,
+}
+
+/// How many pictures may be waiting when the next file goes: one frame's worth
+/// of the mip pass. And how many a model brings.
+const CALM: u32 = 4;
+const A_MODELS_MAPS: u32 = 4;
+
+impl Line {
+    pub const fn new() -> Self {
+        Self {
+            asked: AtomicU32::new(0),
+            gone: AtomicU32::new(0),
+            waiting: AtomicU32::new(0),
+        }
+    }
+
+    /// Join the queue: this file's number.
+    pub fn join(&self) -> u32 {
+        self.asked.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// How many files are still before number `turn`.
+    pub fn before(&self, turn: u32) -> u32 {
+        turn.saturating_sub(self.gone.load(Ordering::Relaxed))
+    }
+
+    /// Number `turn` goes, if it may: out of turn and out of room when it is
+    /// `wanted`.
+    pub fn go(&self, turn: u32, wanted: bool) -> bool {
+        let calm = self.waiting.load(Ordering::Relaxed) <= CALM;
+        if !wanted && (self.before(turn) > 0 || !calm) {
+            return false;
+        }
+        self.gone.fetch_add(1, Ordering::Relaxed);
+        self.waiting.fetch_add(A_MODELS_MAPS, Ordering::Relaxed);
+        true
+    }
+
+    /// A frame has begun with `n` pictures waiting for their chain.
+    pub fn frame(&self, n: usize) {
+        self.waiting.store(n as u32, Ordering::Relaxed);
+    }
+}
+
+impl Default for Line {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The page's own.
+pub static LINE: Line = Line::new();
+
 /// Did [`want`] name this file? `url` is the asset path under any root.
 pub fn wanted(url: &str) -> bool {
     let wanted = WANTED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -110,7 +174,7 @@ pub use wasm::{bytes, source};
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::Ordering;
     use std::sync::Arc;
 
     use bevy::asset::io::{
@@ -120,7 +184,7 @@ mod wasm {
     use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_futures::JsFuture;
 
-    use super::{later, retry_after_ms, wanted, Failed, HOLDING};
+    use super::{later, retry_after_ms, wanted, Failed, HOLDING, LINE};
     use crate::net::web::js_err;
 
     /// The default asset source for a page: files under `root`, relative to
@@ -177,22 +241,29 @@ mod wasm {
     const HOLD_POLL_MS: u32 = 250;
     const HOLD_MAX_MS: u32 = 60_000;
 
-    /// The gap between held-back files once they go. Each is parsed and its
-    /// maps decoded on the page's one thread, so a hundred at once would
+    /// The least gap between held-back files once they go. Each is parsed and
+    /// its maps decoded on the page's one thread, so a hundred at once would
     /// stall the first seconds of play.
     const HOLD_GAP_MS: u32 = 40;
 
-    /// Wait out the loading screen, then for this file's turn, or until
-    /// the player turns out to be carrying what it draws.
+    /// Wait out the loading screen, then for this file's turn ([`Line`]), or
+    /// until the player turns out to be carrying what it draws.
     async fn wait_for_world(url: &str) {
-        static TURN: AtomicU32 = AtomicU32::new(0);
         let mut waited = 0;
         while HOLDING.load(Ordering::Relaxed) && waited < HOLD_MAX_MS && !wanted(url) {
             sleep_ms(HOLD_POLL_MS).await;
             waited += HOLD_POLL_MS;
         }
-        if waited > 0 && !wanted(url) {
-            sleep_ms(TURN.fetch_add(1, Ordering::Relaxed) * HOLD_GAP_MS).await;
+        if waited == 0 || wanted(url) {
+            return;
+        }
+        let turn = LINE.join();
+        loop {
+            // The nearer its turn, the sooner it looks again.
+            sleep_ms(HOLD_GAP_MS * LINE.before(turn).clamp(1, 25)).await;
+            if LINE.go(turn, wanted(url)) {
+                return;
+            }
         }
     }
 

@@ -238,6 +238,35 @@ fn what_the_belt_carries_is_not_held_back() {
     assert!(!wanted("assets/models/held/hatchet.glb"));
 }
 
+/// However slowly a page draws, the models that wait for the world pile up no
+/// deeper than a few: every timer may fire between two of its frames, and each
+/// frame makes chains for four pictures.
+#[test]
+fn held_back_models_go_no_faster_than_they_are_taken_in() {
+    use client::render::asset_fetch::Line;
+    let line = Line::new();
+    let mut held: Vec<u32> = (0..100).map(|_| line.join()).collect();
+    assert_eq!((line.before(held[0]), line.before(held[9])), (0, 9));
+    // Its own hatchet jumps the queue, and takes nobody's turn away.
+    assert!(line.go(held.pop().unwrap(), true));
+    let (mut pile, mut deepest, mut frames) = (4usize, 0, 0);
+    while !held.is_empty() || pile > 0 {
+        line.frame(pile);
+        pile = pile.saturating_sub(4);
+        for _ in 0..50 {
+            held.retain(|turn| {
+                let went = line.go(*turn, false);
+                pile += 4 * usize::from(went);
+                !went
+            });
+        }
+        deepest = deepest.max(pile);
+        frames += 1;
+        assert!(frames < 400, "{} never went", held.len());
+    }
+    assert!(deepest <= 12, "{deepest} pictures waited at once");
+}
+
 /// Which files a page may leave until the world is on screen
 /// (`asset_fetch::later`). The tree itself is the table: a model added to the
 /// wrong side of it shows up here.

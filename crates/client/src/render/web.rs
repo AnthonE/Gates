@@ -602,10 +602,18 @@ pub fn heap_report(
     let heap_mb = core::arch::wasm32::memory_size(0) as f64 * 65536.0 / 1e6;
     #[cfg(not(target_arch = "wasm32"))]
     let heap_mb = 0.0;
+    // What the main world still holds of the pictures: their pixels are the
+    // GPU's once they are up, and a copy kept here is the heap.
+    let kept: usize = images
+        .iter()
+        .filter_map(|(_, i)| i.data.as_ref())
+        .map(Vec::len)
+        .sum();
     bevy::log::info!(
-        "web: heap {heap_mb:.0} MB · images {} · meshes {} · materials {} · audio {} installed \
+        "web: heap {heap_mb:.0} MB, {:.0} of it pictures · images {} · meshes {} · materials {} · audio {} installed \
          {} live {} thread {} blocks {} backlog alive {} {} dropped · entities {} · motion {} · \
          cursor {} · raw {} · dt {:.0} ms",
+        kept as f64 / 1e6,
         images.len(),
         meshes.len(),
         materials.len(),
