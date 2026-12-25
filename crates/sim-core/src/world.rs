@@ -4510,6 +4510,7 @@ impl World {
             );
             self.noises.push(crate::noise::Noise {
                 qx: crate::movement::quant_xz(x),
+                qy: crate::movement::quant_y(y),
                 qz: crate::movement::quant_xz(z),
                 sound: crate::noise::Sound::Blast,
                 at: tick,
@@ -8873,44 +8874,42 @@ impl World {
     /// The labs' seals, once a tick, [`Self::card_door_sweep`]'s rules. One
     /// whose time is up waits while somebody awake is past it or in its
     /// doorway, then shuts whole, puts whatever its leaf would hold out in
-    /// the hall, and has its keeper standing behind it again. A shut one
-    /// lets out whoever comes to it from inside (a sleeper woke in there),
-    /// and forgets damage that was not followed up.
+    /// the hall, and has its keeper standing behind it again. A shut one has
+    /// nobody awake past it, so only a breach ever opens it, and it forgets
+    /// damage that was not followed up.
     fn seal_sweep(&mut self) {
-        let marks = self.haven.marks;
         for k in 0..crate::limits::MAX_LABS {
-            let Some(at) = crate::lab::seal_at(&marks, k) else {
+            let Some(at) = crate::lab::seal_at(&self.haven.marks, k) else {
                 continue;
             };
             let was = self.seals[k];
-            // Whether somebody awake fits: `is(past, off)`, whether they are
-            // past the seal and how far off its leaf.
-            let anyone = |is: fn(bool, f32) -> bool| {
-                self.players.iter().any(|p| {
-                    if !p.active || p.dead || p.sleeping {
-                        return false;
-                    }
-                    let x = p.body.qx as f32 * crate::movement::POS_XZ_Q;
-                    let y = p.body.qy as f32 * crate::movement::POS_Y_Q;
-                    let z = p.body.qz as f32 * crate::movement::POS_XZ_Q;
-                    crate::lab::seal_dist(&marks, k, x, y + 0.9, z)
-                        .is_some_and(|off| is(crate::lab::in_vault(&marks, k, x, y, z), off))
-                })
-            };
             if was.open_until == 0 {
-                if anyone(|past, off| past && off <= crate::lab::LET_OUT_M) {
-                    self.seals[k].open_until = self.tick + crate::lab::LET_OUT_TICKS;
-                } else if was.dmg > 0
+                if was.dmg > 0
                     && self.tick >= was.hurt_at + u64::from(self.works_def.seal.mend_ticks)
                 {
                     self.seals[k] = crate::lab::Seal::default();
+                }
+                for slot in 0..MAX_PLAYERS {
+                    if self.past_seal(k, slot) {
+                        self.put_in_hall(&at, slot);
+                    }
                 }
                 continue;
             }
             if self.tick < was.open_until {
                 continue;
             }
-            if anyone(|past, off| past || off <= crate::collide::CAPSULE_RADIUS_M) {
+            let held = (0..MAX_PLAYERS).any(|slot| {
+                let p = &self.players[slot];
+                self.past_seal(k, slot)
+                    || p.active
+                        && !p.dead
+                        && !p.sleeping
+                        && self
+                            .off_seal(k, slot)
+                            .is_some_and(|d| d <= crate::collide::CAPSULE_RADIUS_M)
+            });
+            if held {
                 self.seals[k].open_until = self.tick + crate::limits::TICK_HZ as u64;
                 continue;
             }
@@ -8926,22 +8925,38 @@ impl World {
         }
     }
 
-    /// Put a body in a shut seal's leaf out in front of it: left there it
-    /// would walk on through (`monument::out_of_leaf` has why).
-    fn out_of_seal(&mut self, k: usize, at: &crate::lab::SealAt, slot: usize) {
-        let body = &mut self.players[slot].body;
-        let (x, y, z) = (
-            body.qx as f32 * crate::movement::POS_XZ_Q,
-            body.qy as f32 * crate::movement::POS_Y_Q,
-            body.qz as f32 * crate::movement::POS_XZ_Q,
-        );
-        let held = crate::lab::seal_dist(&self.haven.marks, k, x, y + 0.9, z)
-            .is_some_and(|d| d < crate::collide::CAPSULE_RADIUS_M);
-        if !held {
-            return;
+    /// Whether `slot` is somebody awake in what lab `k`'s seal keeps.
+    fn past_seal(&self, k: usize, slot: usize) -> bool {
+        let p = &self.players[slot];
+        p.active && !p.dead && !p.sleeping && {
+            let (x, y, z) = p.body.at_m();
+            crate::lab::in_vault(&self.haven.marks, k, x, y, z)
         }
+    }
+
+    /// How far a body's middle is off lab `k`'s seal, metres.
+    fn off_seal(&self, k: usize, slot: usize) -> Option<f32> {
+        let (x, y, z) = self.players[slot].body.at_m();
+        crate::lab::seal_dist(&self.haven.marks, k, x, y + 0.9, z)
+    }
+
+    /// Put a body a shut seal may not hold out in front of it: one in its
+    /// leaf, which would walk on through (`monument::out_of_leaf` has why),
+    /// and one that woke past it, or a night asleep in there would be worth
+    /// a breach.
+    fn out_of_seal(&mut self, k: usize, at: &crate::lab::SealAt, slot: usize) {
+        let in_leaf = self
+            .off_seal(k, slot)
+            .is_some_and(|d| d < crate::collide::CAPSULE_RADIUS_M);
+        if in_leaf || self.past_seal(k, slot) {
+            self.put_in_hall(at, slot);
+        }
+    }
+
+    /// Stand a body in the hall, a metre in front of a seal.
+    fn put_in_hall(&mut self, at: &crate::lab::SealAt, slot: usize) {
         let (x, y, z) = at.off(1.0, 0.0);
-        *body = crate::movement::Body {
+        self.players[slot].body = crate::movement::Body {
             qx: crate::movement::quant_xz(x),
             qy: crate::movement::quant_y(y),
             qz: crate::movement::quant_xz(z),
@@ -8962,8 +8977,9 @@ impl World {
     }
 
     /// A body arriving in the world (a restore, a sleeper woken) out of any
-    /// shut card door's leaf. `card_doors` is not saved, so after a restart
-    /// every door is shut on whoever slept in its doorway.
+    /// shut card door's leaf, and out from behind a shut seal. `card_doors`
+    /// is not saved, so after a restart every door is shut on whoever slept
+    /// in its doorway.
     fn out_of_shut_leaves(&mut self, slot: usize) {
         let z = self.haven.ziggurat;
         crate::monument::out_of_leaves(&z, !self.card_door_bits, &mut self.players[slot].body);
@@ -9680,9 +9696,11 @@ impl World {
         // noise is recorded off the charge while its address still exists.
         for c in self.charges.entries() {
             if c.fires_at <= tick {
-                let (x, z) = crate::charge::epicentre(&self.haven, &self.pieces, &self.deploys, c);
+                let (h, p, d) = (&self.haven, &self.pieces, &self.deploys);
+                let (x, z) = crate::charge::epicentre(h, p, d, c);
                 self.noises.push(crate::noise::Noise {
                     qx: crate::movement::quant_xz(x),
+                    qy: crate::movement::quant_y(crate::charge::floor_y(seed, h, p, d, c)),
                     qz: crate::movement::quant_xz(z),
                     sound: crate::noise::Sound::Blast,
                     at: tick,

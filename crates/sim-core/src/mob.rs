@@ -1657,20 +1657,16 @@ fn run_scale(def: &MobDef, frame: &InputFrame) -> f32 {
 }
 
 /// Whether an awake, living player is in the lab dweller `slot` lives in, or
-/// on its stair.
+/// on its stair. One waiting outside its door is not: whoever stands there as
+/// the Gate opens would walk into an empty lab.
 fn visited(haven: &Haven, players: &[Player; MAX_PLAYERS], slot: usize) -> bool {
     let Some((k, ..)) = crate::lab::dweller(slot - LAB_SLOT0) else {
         return false;
     };
     players.iter().any(|p| {
         p.active && !p.sleeping && !p.dead && {
-            let at = crate::lab::layer(
-                &haven.marks,
-                p.body.qx as f32 * POS_XZ_Q,
-                p.body.qy as f32 * POS_Y_Q,
-                p.body.qz as f32 * POS_XZ_Q,
-            );
-            crate::lab::lab_of(at) == Some(k)
+            let (x, y, z) = p.body.at_m();
+            crate::lab::within(&haven.marks, k, x, y, z)
         }
     })
 }

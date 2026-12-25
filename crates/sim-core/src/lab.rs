@@ -898,8 +898,7 @@ pub const fn lab_of(layer: u8) -> Option<usize> {
     }
 }
 
-/// Whether the point (`x`, `z`) lies over lab `k`'s rooms or its stair: what
-/// makes a noise there one its dwellers hear.
+/// Whether the point (`x`, `z`) lies over lab `k`'s rooms or its stair.
 pub fn over(marks: &[Landmark], k: usize, x: f32, z: f32) -> bool {
     at(marks, x, z, 0.0).is_some_and(|(_, j, lab, lx, lz)| j == k && lab.over_pit(lx, lz, 0.0))
 }
@@ -922,10 +921,21 @@ pub fn layer(marks: &[Landmark], x: f32, y: f32, z: f32) -> u8 {
 /// Whether a body with its feet at (`x`, `y`, `z`) is in a lab, or in the
 /// blockhouse over its stair: where a route is walked under the lid.
 pub fn inside(marks: &[Landmark], x: f32, y: f32, z: f32) -> bool {
-    at(marks, x, z, 0.0).is_some_and(|(m, _, lab, lx, lz)| {
-        let y = y - m.y;
-        lab.in_shaft(lx, y, lz) || y < BELOW_Y && lab.over_pit(lx, lz, 0.0)
-    })
+    lab_at(marks, x, y, z).is_some()
+}
+
+/// Whether such a body is in lab `k`: behind its door, so nobody waiting
+/// outside a shut one is. What its dwellers hear, and hatch out of sight of.
+pub fn within(marks: &[Landmark], k: usize, x: f32, y: f32, z: f32) -> bool {
+    lab_at(marks, x, y, z) == Some(k)
+}
+
+/// The lab a body with its feet at (`x`, `y`, `z`) is in, its blockhouse
+/// included and the walk up to it not.
+fn lab_at(marks: &[Landmark], x: f32, y: f32, z: f32) -> Option<usize> {
+    let (m, k, lab, lx, lz) = at(marks, x, z, 0.0)?;
+    let y = y - m.y;
+    (lab.in_shaft(lx, y, lz) || y < BELOW_Y && lab.over_pit(lx, lz, 0.0)).then_some(k)
 }
 
 /// How far down a lab a point is, 0 on the open island to 1 in the rooms:
@@ -1135,11 +1145,6 @@ impl SealDef {
         mend_ticks: 0,
     };
 }
-
-/// How close to a shut seal's inside somebody must come for it to let them
-/// out, metres, and for how long it then stands open, ticks.
-pub const LET_OUT_M: f32 = 1.2;
-pub const LET_OUT_TICKS: u64 = 10 * crate::limits::TICK_HZ as u64;
 
 /// Lab `k`'s seal as an address a charge is planted at: a deploy's in the
 /// corner of the build grid, which is sea, so no deployable has it.

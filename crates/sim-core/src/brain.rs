@@ -1419,7 +1419,8 @@ fn sense(ctx: &mut Ctx, slot: usize, def: &MobDef, mob: &mut Mob) {
         let lab = crate::lab::lab_of(layer).filter(|_| crate::mob::is_lab_slot(slot));
         let carries = |n: &crate::noise::Noise| {
             lab.is_none_or(|k| {
-                crate::lab::over(marks, k, n.qx as f32 * POS_XZ_Q, n.qz as f32 * POS_XZ_Q)
+                let y = n.qy as f32 * crate::movement::POS_Y_Q;
+                crate::lab::within(marks, k, n.qx as f32 * POS_XZ_Q, y, n.qz as f32 * POS_XZ_Q)
             })
         };
         let at = (mob.body.qx, mob.body.qz);

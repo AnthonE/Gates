@@ -86,6 +86,8 @@ impl Hearing {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Noise {
     pub qx: i32,
+    /// Only a lab's dwellers read it (`lab::within`): rock stops a noise.
+    pub qy: i32,
     pub qz: i32,
     pub sound: Sound,
     /// The tick it was made on.
@@ -110,6 +112,7 @@ impl Noises {
         Self {
             ring: [Noise {
                 qx: 0,
+                qy: 0,
                 qz: 0,
                 sound: Sound::Silence,
                 at: 0,
@@ -187,6 +190,7 @@ impl Noises {
                     };
                     self.push(Noise {
                         qx: body.qx,
+                        qy: body.qy,
                         qz: body.qz,
                         sound: shot_sound(e.c),
                         at: tick,
@@ -194,9 +198,10 @@ impl Noises {
                 }
                 // Where something struck the world; the position rides the
                 // event (x in `a` under the surface and the weapon kind —
-                // `world::impact_parts` — z in `b`).
+                // `world::impact_parts` — z in `b`, y in `c`).
                 EV_IMPACT => self.push(Noise {
                     qx: crate::world::impact_parts(e.a).2,
+                    qy: e.c as i32,
                     qz: e.b as i32,
                     sound: Sound::Strike,
                     at: tick,
@@ -215,6 +220,8 @@ impl Noises {
                     };
                     self.push(Noise {
                         qx: crate::movement::quant_xz(x),
+                        // Nothing is built down a lab, so it is over them.
+                        qy: i32::MAX,
                         qz: crate::movement::quant_xz(z),
                         sound: Sound::Strike,
                         at: tick,
@@ -272,6 +279,7 @@ mod tests {
         let mut n = Noises::new();
         n.push(Noise {
             qx: 1_000,
+            qy: 0,
             qz: 1_000,
             sound: Sound::Bow,
             at: 100,
@@ -300,6 +308,7 @@ mod tests {
         let mut n = Noises::new();
         n.push(Noise {
             qx: 0,
+            qy: 0,
             qz: 0,
             sound: Sound::Gun,
             at: 10,
@@ -323,6 +332,7 @@ mod tests {
             for (i, sound) in order.into_iter().enumerate() {
                 n.push(Noise {
                     qx: i as i32,
+                    qy: 0,
                     qz: 0,
                     sound,
                     at: 10,
@@ -339,6 +349,7 @@ mod tests {
         for i in 0..MAX_NOISES as u64 + 1 {
             n.push(Noise {
                 qx: i as i32,
+                qy: 0,
                 qz: 0,
                 sound: Sound::Blast,
                 at: 10 + i,
@@ -375,7 +386,7 @@ mod tests {
         // A hatchet blow: the weapon kind sits above x in `a`, and must not
         // move the noise.
         let a = crate::world::impact_a(crate::ranged::SURF_WORLD, crate::ranged::IMPACT_MELEE, 900);
-        ev.push(EV_IMPACT, a, 1_100, 0);
+        ev.push(EV_IMPACT, a, 1_100, -40i32 as u32);
         let mut n = Noises::new();
         n.record(5, &ev, &players, &mobs, &Pieces::new());
         let kinds: Vec<Sound> = n.ring[..6].iter().map(|x| x.sound).collect();
@@ -392,7 +403,8 @@ mod tests {
         );
         assert_eq!((n.ring[0].qx, n.ring[0].qz), (500, 700));
         assert_eq!((n.ring[4].qx, n.ring[4].qz), (4_000, 5_000));
-        assert_eq!((n.ring[5].qx, n.ring[5].qz), (900, 1_100));
+        let struck = n.ring[5];
+        assert_eq!((struck.qx, struck.qy, struck.qz), (900, -40, 1_100));
     }
 
     /// **A hammer is heard.** A foundation placed is a strike at its cell's

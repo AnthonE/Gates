@@ -10944,7 +10944,7 @@ pub fn observe(
         }
     }
     // A bench repair, at a workbench in reach with something worn the pack
-    // pays to mend.
+    // pays to mend, or a charge off a cell, anywhere.
     if let Some(b) = body {
         let (x, z) = (b.qx as f32 * POS_XZ_Q, b.qz as f32 * POS_XZ_Q);
         if let Some((_, item)) = repair_pick(core, x, z) {

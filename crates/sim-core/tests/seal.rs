@@ -225,7 +225,7 @@ fn a_satchel_on_the_seal_is_not_felt_behind_it() {
         loc,
     };
     // Asleep past the leaf, a metre and a half off it: awake it would be
-    // let out.
+    // put out in the hall.
     w.players[1].sleeping = true;
     tick(&mut w, &m, HALL, (1.5, -3.8), &[plant]);
     for _ in 0..FUSE + 2 {
@@ -238,10 +238,17 @@ fn a_satchel_on_the_seal_is_not_felt_behind_it() {
 
 /// **It never shuts on anybody awake**, in the room or in the doorway; a
 /// sleeper does not hold it, and one left in the leaf is put out in the
-/// hall. Whoever wakes in there walks to the door and is let out.
+/// hall. Whoever wakes past it is put out there too, and it stays shut, or
+/// a night in there would be worth a breach: no fresh warden and no crates.
 #[test]
-fn the_seal_waits_for_the_awake_and_lets_out_who_wakes_inside() {
+fn the_seal_waits_for_the_awake_and_puts_out_who_wakes_inside() {
     let (mut w, m) = raid();
+    w.mob = MobContent::probe_fixture();
+    let warden = mob::LAB_SLOT0 + lab::keeper(K).unwrap();
+    for (s, d) in w.mobs.m.iter_mut().enumerate() {
+        d.homed = s == warden;
+        d.alive = false;
+    }
     for _ in 0..4 {
         blow(&mut w, &m);
     }
@@ -256,16 +263,36 @@ fn the_seal_waits_for_the_awake_and_lets_out_who_wakes_inside() {
     }
     assert!(!open(&w), "a sleeper held it");
 
-    w.players[1].sleeping = false;
-    for _ in 0..TICK_HZ {
-        tick(&mut w, &m, AWAY, VAULT, &[]);
+    // The warden dies; the sleeper comes back in, across the room and then
+    // against the leaf.
+    w.mobs.m[warden].alive = false;
+    w.mobs.m[warden].respawn_at = u64::MAX;
+    for at in [VAULT, (1.5, -2.7)] {
+        w.players[1].sleeping = true;
+        tick(&mut w, &m, AWAY, at, &[]);
+        let (_, lz) = local(&m, &w.players[1].body);
+        assert!(lz < -2.3, "a sleeper was put out");
+        w.tick(&[Command::Wake { id: 2, sleeper: 2 }]);
+        assert!(!w.players[1].sleeping);
+        let (_, lz) = local(&m, &w.players[1].body);
+        assert!(lz > -1.8, "awake past a shut seal at {lz:.2}");
+        for _ in 0..12 * TICK_HZ {
+            w.tick(&[]);
+            assert!(!open(&w), "it opened to somebody inside");
+        }
     }
-    assert!(!open(&w), "it opened to somebody across the room");
-    tick(&mut w, &m, AWAY, (1.5, -3.2), &[]);
-    tick(&mut w, &m, AWAY, (1.5, -3.2), &[]);
-    assert!(open(&w), "walled in");
+    // However somebody awake gets in there (an admin's teleport), the same.
+    w.players[1].body = at(&m, VAULT);
+    w.tick(&[]);
+    let (_, lz) = local(&m, &w.players[1].body);
+    assert!(lz > -1.8 && !open(&w), "walled in at {lz:.2}");
+    assert!(!w.mobs.m[warden].alive, "the warden came back unbreached");
 
     // Left asleep in the doorway as it shuts.
+    for _ in 0..4 {
+        blow(&mut w, &m);
+    }
+    assert!(open(&w));
     w.players[1].sleeping = true;
     let leaf = (1.5, -2.1);
     while open(&w) {

@@ -636,7 +636,7 @@ fn posed_gone(pieces: &Pieces, c: &ChargeRec) -> bool {
 /// The floor under a charge's storey: its column's, or its posed piece's
 /// building's, or its posed doorway's — and on a body deployable, the floor
 /// it stands on (`deploy::built_floor`, a slab the grid cannot name too).
-fn floor_y(
+pub(crate) fn floor_y(
     seed: u64,
     haven: &crate::terrain::Haven,
     pieces: &Pieces,

@@ -592,6 +592,26 @@ fn the_dwellers_stand_up_in_their_labs_once_the_gate_opens_and_stay() {
     }
 }
 
+/// Somebody waiting at a lab's shut door as the Gate opens finds it lived in:
+/// the walk up to the door is not the lab.
+#[test]
+fn a_lab_is_not_empty_for_whoever_waited_at_its_door() {
+    for (k, lab) in LABS.iter().enumerate() {
+        let mut w = World::new(SHIPPED);
+        w.mob = MobContent::probe_fixture();
+        w.tick(&[Command::Join { id: 1 }]);
+        let m = *lab::host(&w.haven.marks, k).unwrap();
+        let step = (lab.door.0, 0.1, lab.door.1 - 0.5);
+        hold(&mut w, &m, step, 0, 0);
+        open_gate(&mut w);
+        hold(&mut w, &m, step, 0, 0);
+        let up = dwellers(&w)
+            .filter(|(s, d)| d.alive && lab::dweller(s - mob::LAB_SLOT0).unwrap().0 == k)
+            .count();
+        assert_eq!(up, lab.dwell.len(), "lab {k}");
+    }
+}
+
 /// **Nothing down there notices a player through the rock**, nor one on
 /// another level: a player on the court over the deep lab's hall, then in
 /// its lower hall, draws none of the hall's dwellers; one in the hall does.
@@ -718,12 +738,13 @@ fn a_lurcher_loses_who_stops_and_goes_to_the_last_step() {
     assert!(nearest < 1.3, "stopped {nearest:.1} m from the last step");
 }
 
-/// What a lab's dwellers hear is their own lab: a shot on the island over
-/// one, inside every range, is not gone to, and one in its corridor is.
+/// What a lab's dwellers hear is their own lab: a shot on the island beside
+/// one or right over its rooms, inside every range, is not gone to, and one
+/// in its corridor is.
 #[test]
 fn a_dweller_hears_its_own_lab_and_not_the_island_over_it() {
     use sim_core::noise::{Noise, Sound};
-    let heard = |lx: f32, lz: f32| {
+    let heard = |lx: f32, ly: f32, lz: f32| {
         let (mut w, m, slot) = alone_with(1, 0);
         let (x, z) = landmark::to_world(&m, lx, lz);
         // Somebody near enough to keep it awake, and up on the surface.
@@ -731,6 +752,7 @@ fn a_dweller_hears_its_own_lab_and_not_the_island_over_it() {
         for _ in 0..TICK_HZ {
             w.noises.push(Noise {
                 qx: quant_xz(x),
+                qy: quant_y(m.y + ly),
                 qz: quant_xz(z),
                 sound: Sound::Gun,
                 at: w.tick,
@@ -742,8 +764,9 @@ fn a_dweller_hears_its_own_lab_and_not_the_island_over_it() {
         }
         false
     };
-    assert!(!heard(-4.5, 6.0), "heard a shot on the island");
-    assert!(heard(8.0, -1.0), "deaf to a shot in its corridor");
+    assert!(!heard(-4.5, 0.1, 6.0), "heard a shot on the island");
+    assert!(!heard(8.0, 0.1, -1.0), "heard one through its ceiling");
+    assert!(heard(8.0, FLOOR_Y, -1.0), "deaf to a shot in its corridor");
 }
 
 /// **Nothing stands up in front of a looter.** A dweller due again waits
