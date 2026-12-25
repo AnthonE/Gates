@@ -60,13 +60,15 @@ pub fn status(b: &WireBeacon, tick: f64) -> String {
     }
 }
 
-/// The compass pin: `SUPPLY CRATE  340m  ·  OPENS IN 1:12`.
+/// The compass pin, short beside its picture as every mark on that row is:
+/// how far, and the time left, `340m · 1:12`.
 pub fn pin_text(b: &WireBeacon, tick: f64, dist_m: f32) -> String {
-    format!(
-        "{CRATE_NAME}  {}  ·  {}",
-        super::death::short_distance(dist_m),
-        status(b, tick)
-    )
+    let far = super::death::short_distance(dist_m);
+    match stage(b, tick) {
+        Stage::Coming => far,
+        Stage::Falling | Stage::Locked => format!("{far} · {}", clock(lock_left(b, tick))),
+        Stage::Open => format!("{far} · OPEN"),
+    }
 }
 
 /// The toast as slot `slot` changes (`ClientCore::pop_beacon_event`), if that
@@ -109,7 +111,7 @@ mod tests {
         assert_eq!(at(b.opens_at - 1), (Stage::Locked, "OPENS IN 0:01".into()));
         assert_eq!(
             pin_text(&b, (down + 48 * TICK_HZ) as f64, 340.2),
-            "SUPPLY CRATE  340m  ·  OPENS IN 1:12"
+            "340m · 1:12"
         );
         let cell = super::super::map::grid_label(2_048.0, 2_048.0);
         let coming = toast(0, BEACON_COMING, &b).unwrap();

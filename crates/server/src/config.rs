@@ -679,7 +679,7 @@ pub fn parse_min_client(s: &str) -> Result<u32, String> {
 /// wipe, far past anything the arc or the blight still changes.
 pub const DEV_ARC_HOUR_MAX: u32 = 24 * 90;
 
-/// How far north (−z, the capture probe's yaw 0) of `dev_spawn` a dev supply
+/// How far north (+z, the way a fresh view looks) of `dev_spawn` a dev supply
 /// drop comes down.
 pub const DEV_AIRDROP_AHEAD_M: f32 = 26.0;
 
@@ -2442,6 +2442,18 @@ mod auth_cfg_tests {
 
     /// The spectator door is shut unless the operator opens it, and opening
     /// it takes every default at once (`NETCODE.md` §2.3).
+    #[test]
+    fn dev_airdrop_is_off_by_default_and_refuses_a_bad_wait() {
+        let base = "bind = \"127.0.0.1:0\"\nseed = 1\n";
+        assert_eq!(parse_shard_toml(base).unwrap().dev_airdrop_s, None);
+        let soon = parse_shard_toml(&format!("{base}dev_airdrop_s = 60\n")).unwrap();
+        assert_eq!(soon.dev_airdrop_s, Some(60));
+        for bad in ["-1", "86401", "soon"] {
+            let err = parse_shard_toml(&format!("{base}dev_airdrop_s = {bad}\n")).unwrap_err();
+            assert!(err.contains("dev_airdrop_s"), "{err}");
+        }
+    }
+
     #[test]
     fn dev_arc_hour_is_off_by_default_and_refuses_a_bad_hour() {
         let base = "bind = \"127.0.0.1:1\"\nseed = 7\n";

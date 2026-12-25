@@ -615,16 +615,16 @@ pub fn stream(
         let feet = feet.map(|f| if down { f.with_y(l.ground) } else { f });
         let since_drop = ((tick - b.at as f64) / TICK_HZ as f64) as f32;
         let since_land = ((tick - lands_at(&rec) as f64) / TICK_HZ as f64) as f32;
-        // It swings under the canopy, wider as it starts, and hangs still
-        // once it is down.
+        // It swings under the canopy, wider as it starts, turning slowly, and
+        // steadies onto the facing it lies at in the last second and a half.
         let swing = if down {
             Quat::IDENTITY
         } else {
-            let a = 0.07 + 0.12 * (-since_drop * 0.15).exp();
+            let a = (0.07 + 0.12 * (-since_drop * 0.15).exp()) * (-since_land / 1.5).min(1.0);
             Quat::from_euler(
                 EulerRot::XYZ,
                 a * (since_drop * 1.15).sin(),
-                0.05 * since_drop,
+                0.05 * since_land,
                 a * 0.8 * (since_drop * 0.93 + 1.0).cos(),
             )
         };
@@ -663,10 +663,10 @@ pub fn stream(
                 -(l.up.x * side.x + l.up.z * side.z) / l.up.y,
                 side.z,
             );
-            let at = Vec3::Y * CANOPY_UP * (1.0 - k) + fall * k + Vec3::Y * 0.06;
+            let at = Vec3::Y * CANOPY_UP * (1.0 - k) + fall * k + Vec3::Y * 0.12;
             let tf = Transform::from_translation(at)
                 .with_rotation(Quat::IDENTITY.slerp(Quat::from_rotation_arc(Vec3::Y, l.up), k))
-                .with_scale(Vec3::new(1.0 + 0.1 * k, 1.0 - 0.93 * k, 1.0 - 0.12 * k));
+                .with_scale(Vec3::new(1.0 + 0.1 * k, 1.0 - 0.87 * k, 1.0 - 0.12 * k));
             (tf, k <= 0.0)
         };
         set(l.canopy, Some(cloth), true);

@@ -5522,7 +5522,7 @@ fn sim_thread(
         def.first = core.world.tick + u64::from(s) * u64::from(sim_core::limits::TICK_HZ);
         def.jitter = 0;
         def.min_awake = 0;
-        def.near = dev_spawn.map(|(x, z)| (x, z - crate::config::DEV_AIRDROP_AHEAD_M));
+        def.near = dev_spawn.map(|(x, z)| (x, z + crate::config::DEV_AIRDROP_AHEAD_M));
     }
     drop(world_blob);
     // A world nobody has salted draws its secret now (`sim_core::mech`): a

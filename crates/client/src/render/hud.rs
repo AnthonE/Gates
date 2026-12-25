@@ -1811,8 +1811,8 @@ pub struct PinMarkBadge(usize);
 #[derive(Component)]
 pub struct PinMarkText(usize);
 
-/// An announced thing's pin (`sim_core::beacon`), for its slot: a row of its
-/// own under your marks, since it says how long is left as well as how far.
+/// An announced thing's pin (`sim_core::beacon`), for its slot, on the same
+/// row: how far, and how long until it opens.
 #[derive(Component)]
 pub struct BeaconPin(usize);
 #[derive(Component)]
@@ -2778,7 +2778,7 @@ pub fn setup(mut commands: Commands, server: Res<AssetServer>) {
                     Node {
                         position_type: PositionType::Absolute,
                         left: Val::Px(0.0),
-                        top: Val::Px(COMPASS_MARK_PX + 4.0),
+                        top: Val::Px(0.0),
                         flex_direction: FlexDirection::Row,
                         align_items: AlignItems::Center,
                         column_gap: Val::Px(4.0),
