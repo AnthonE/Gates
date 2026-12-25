@@ -91,6 +91,16 @@ impl Stop {
 
 #[tokio::main]
 async fn main() {
+    // DESIGN.md L7: a dead sim or store thread ends the process, and systemd
+    // brings the shard back off its last save. Left to unwind, the thread
+    // would go alone: a frozen island whose status page still answers.
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        print(info);
+        if matches!(std::thread::current().name(), Some("sim" | "store")) {
+            std::process::abort();
+        }
+    }));
     // `shard [config]` serves. `shard --close-wipe N [config]` closes wipe N
     // on a stopped shard's files and exits (`close_only`). `shard
     // --check-saves [config]` says whether this build loads the live saves,
@@ -206,6 +216,9 @@ async fn main() {
             "⚠ dev_arc_hour = {h}: a fresh world starts {h} hours into its wipe (a saved \
              world keeps its own clock) — a DEV shard, never a public one"
         );
+    }
+    if let Some(t) = &cfg.dev_panic {
+        println!("⚠ dev_panic: the {t} thread will panic — a DEV shard, never a public one");
     }
     // What this shard IS, before what it loaded. Three numbers and they are
     // three different questions (`protocol::version`): the build is what to

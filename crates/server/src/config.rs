@@ -131,6 +131,9 @@ pub struct ShardConfig {
     /// the blight (`sim_core::blight`) find the island as it would stand
     /// then. A loaded world keeps its own clock. Default `None`, hour 0.
     pub dev_arc_hour: Option<u32>,
+    /// Dev-only: `dev_panic = "sim"` (or `"store"`) panics that thread once
+    /// the shard is up, for `tests/crash_exit.rs`. Default `None`.
+    pub dev_panic: Option<String>,
     /// Where `content/*.toml` lives (CLAUDE.md wall 7). Default `content`
     /// resolves against the CWD, which the repo commands make the repo
     /// root. The shard binary refuses to boot on invalid content.
@@ -479,6 +482,7 @@ impl ShardConfig {
             dev_heli: true,
             dev_works_lit: false,
             dev_arc_hour: None,
+            dev_panic: None,
             content_dir: "content".into(),
             save_file: None,
             world_file: None,
@@ -725,6 +729,7 @@ pub fn parse_shard_toml(text: &str) -> Result<ShardConfig, String> {
     let mut dev_heli: Option<bool> = None;
     let mut dev_works_lit: Option<bool> = None;
     let mut dev_arc_hour: Option<u32> = None;
+    let mut dev_panic: Option<String> = None;
     let mut cert_pem: Option<String> = None;
     let mut key_pem: Option<String> = None;
     let mut save_file: Option<String> = None;
@@ -990,6 +995,15 @@ pub fn parse_shard_toml(text: &str) -> Result<ShardConfig, String> {
                         })?,
                 );
             }
+            "dev_panic" => match value {
+                "sim" | "store" => dev_panic = Some(value.to_string()),
+                other => {
+                    return Err(format!(
+                        "shard.toml line {}: dev_panic must be sim or store, got `{other}`",
+                        n + 1
+                    ))
+                }
+            },
             "require_auth" => match value {
                 "true" => require_auth = Some(true),
                 "false" => require_auth = Some(false),
@@ -1800,6 +1814,7 @@ pub fn parse_shard_toml(text: &str) -> Result<ShardConfig, String> {
         dev_heli: dev_heli.unwrap_or(true),
         dev_works_lit: dev_works_lit.unwrap_or(false),
         dev_arc_hour,
+        dev_panic,
         content_dir: content_dir.unwrap_or_else(|| "content".into()),
         save_file,
         world_file,

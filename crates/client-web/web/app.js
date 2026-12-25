@@ -1326,6 +1326,19 @@ window.gatesShown = () => {
   setTimeout(() => { h.hidden = true; }, 400);
 };
 
+/* The module died without a panic: file the report no panic hook wrote, and
+   say so over the frozen frame. The module stays callable after a trap, but
+   anything may fail inside it now. */
+function died(mod, err) {
+  if (window.gatesTrapped) return;
+  window.gatesTrapped = true;
+  const trap = err instanceof WebAssembly.RuntimeError;
+  const head = trap ? err.message : `${(err && err.name) || "Error"}: ${(err && err.message) || err}`;
+  const msg = `${head}\n${String((err && err.stack) || "").slice(0, 1500)}`;
+  try { if (mod.report_trap) mod.report_trap(msg); } catch (x) { /* the module is gone too far */ }
+  window.gatesPanic(msg);
+}
+
 async function load(gfx, sizes) {
   const m = MODULES[gfx];
   dl.got = 0;
@@ -1348,9 +1361,7 @@ async function load(gfx, sizes) {
   window.gatesWasm = await mod.default({ module_or_path: res });
   window.gatesGfx = gfx;
   /* A trap with no panic behind it (out of memory, a stack overflow) reaches
-     here as a bare `RuntimeError` and nothing else: no panic hook ran, so no
-     report went. File one, and say so over the frozen frame. The module stays
-     callable after a trap, but anything may fail inside it now.
+     here as a bare `RuntimeError` and nothing else.
      A JS exception thrown through the module (a browser call wasm-bindgen
      does not `catch`) is the same death: it unwinds the wasm frames without
      Rust's drops, so winit's runner stays borrowed and the next event panics
@@ -1359,18 +1370,19 @@ async function load(gfx, sizes) {
      `[wasm code]`). */
   window.addEventListener("error", (e) => {
     const err = e.error;
-    if (!err || window.gatesTrapped) return;
-    const trap = err instanceof WebAssembly.RuntimeError;
-    const stack = String(err.stack || "");
-    if (!trap && !/wasm:\/\/|wasm-function\[|\[wasm code\]/.test(stack)) return;
+    if (!err) return;
+    if (!(err instanceof WebAssembly.RuntimeError)
+      && !/wasm:\/\/|wasm-function\[|\[wasm code\]/.test(String(err.stack || ""))) return;
     /* wasm-bindgen refusing a callback it had already let go of throws from a
        wasm frame too, but nothing ran and nothing died. */
     if (/closure invoked recursively|FnOnce called more than once/.test(String(err.message))) return;
-    window.gatesTrapped = true;
-    const head = trap ? err.message : `${err.name || "Error"}: ${err.message}`;
-    const msg = `${head}\n${stack.slice(0, 1500)}`;
-    try { if (mod.report_trap) mod.report_trap(msg); } catch (x) { /* the module is gone too far */ }
-    window.gatesPanic(msg);
+    died(mod, err);
+  });
+  /* The same trap inside a future or an `async` caller is a rejection, never
+     an `error`. Traps only: a pointer lock or a clipboard the browser refused
+     rejects with a wasm frame in its stack too, and the game lives. */
+  window.addEventListener("unhandledrejection", (e) => {
+    if (e.reason instanceof WebAssembly.RuntimeError) died(mod, e.reason);
   });
   return mod;
 }
@@ -2010,7 +2022,12 @@ async function enter(g, audio, row) {
   /* Safety net: the game calls `gatesShown` once it has drawn. A module
      that never does (an older build) must not leave this over the canvas. */
   setTimeout(() => window.gatesShown(), 45000);
-  g.play("#gates");
+  try {
+    g.play("#gates");
+  } catch (err) {
+    died(glue, err);   /* all of Bevy's start-up ran in there */
+    throw err;
+  }
 }
 
 /* ── fullscreen that Esc does not end ───────────────────────────────────────
