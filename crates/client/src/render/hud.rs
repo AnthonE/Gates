@@ -3743,6 +3743,8 @@ pub fn feedback(
             Some(sim_core::mob::MOB_WOLF) => "a wolf".to_string(),
             Some(sim_core::mob::MOB_STRAY) => "a stray".to_string(),
             Some(sim_core::mob::MOB_CARRIER) => "a carrier".to_string(),
+            Some(sim_core::mob::MOB_LURCHER) => "a lurcher".to_string(),
+            Some(sim_core::mob::MOB_WARDEN) => "the warden".to_string(),
             Some(_) => "a pig".to_string(),
             None => crate::ui::names::shown(core, id),
         };
@@ -4296,6 +4298,7 @@ pub fn prompt(
                 s if !s.is_empty() => s,
                 _ => match swing_prompt_weak(&swung.0, in_weak.0) {
                     s if !s.is_empty() => s,
+                    _ if near.1 => crate::ui::structure::SEAL_LINE.to_string(),
                     _ => side_line(&near.0),
                 },
             }
@@ -5406,11 +5409,17 @@ pub fn pickups(
 
 /// The cell an event's piece address stands in: the address's own, or —
 /// for a spelled id (freeform W2, `build::spell_id`) — the cell the mirror
-/// files that piece under.
+/// files that piece under — or, for a lab's seal, the cell it stands over.
 fn cell_of(
     core: &client_core::core::ClientCore,
     (cx, cz, level, loc): (u16, u16, u8, u8),
 ) -> (u16, u16) {
+    if let Some(at) = sim_core::lab::seal_of(true, (cx, cz, level, loc))
+        .and_then(|k| sim_core::lab::seal_at(&core.haven().marks, k))
+    {
+        let cell = |v: f32| sim_core::build::build_cell_of(v).max(0) as u16;
+        return (cell(at.x), cell(at.z));
+    }
     if sim_core::build::spelled_id(cx, cz, level, loc).is_none() {
         return (cx, cz);
     }

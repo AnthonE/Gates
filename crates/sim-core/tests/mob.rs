@@ -64,13 +64,14 @@ fn armed(seed: u64) -> World {
 /// they were not written about. A test that takes whatever is in slot 0 and
 /// calls it a pig is a test with an expiry date.
 /// The enrolled slots that hatch on an armed tick: every one but the
-/// strays, which wait behind their vault doors until THE SEVERED GATE opens
-/// (`tests/stray.rs`).
+/// strays and the labs' dwellers, which wait behind their doors until THE
+/// SEVERED GATE opens (`tests/stray.rs`, `tests/lab.rs`).
 fn hatchable(w: &World) -> usize {
     w.mobs
         .m
         .iter()
-        .filter(|m| m.homed && m.kind != mob::MOB_STRAY)
+        .enumerate()
+        .filter(|(s, m)| m.homed && !mob::is_stray_slot(*s))
         .count()
 }
 

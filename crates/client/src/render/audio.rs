@@ -2041,17 +2041,24 @@ pub fn feed(
         if feed.applied2 & client_core::core::APPLIED2_CHARGE != 0 {
             let (cx, cz, level, loc, _row, fuse) = core.charge_placed;
             if fuse > 0 {
-                let plate = core.pieces.cols().plate(cx, cz).unwrap_or(0);
-                // The piece it is stuck to: a spelled id names one the grid
-                // cannot (freeform W2), and the mirror says where it is.
-                let at = super::structures::addr_root(
-                    world.seed,
-                    &world.haven,
-                    core.pieces.store(),
-                    (cx, cz, level, loc),
-                    plate,
-                )
-                .translation;
+                let seal = sim_core::lab::seal_of(core.charge_deploy, (cx, cz, level, loc))
+                    .and_then(|k| sim_core::lab::seal_at(&world.haven.marks, k));
+                let at = if let Some(s) = seal {
+                    Vec3::new(s.x, s.floor_y, s.z)
+                } else {
+                    let plate = core.pieces.cols().plate(cx, cz).unwrap_or(0);
+                    // The piece it is stuck to: a spelled id names one the
+                    // grid cannot (freeform W2), and the mirror says where
+                    // it is.
+                    super::structures::addr_root(
+                        world.seed,
+                        &world.haven,
+                        core.pieces.store(),
+                        (cx, cz, level, loc),
+                        plate,
+                    )
+                    .translation
+                };
                 sound.play(Request::at(Cue::Fuse, [at.x, at.y + 1.0, at.z]));
             }
         }
@@ -2460,6 +2467,14 @@ pub fn voices(
         let p = t.translation;
         let at = [p.x, p.y + super::mobs::voice_h_of(slot), p.z];
         seen.now.push((animal.0, Vec3::from_array(at)));
+        // The warden's tread, twice a stride, at its feet. There is one on
+        // the island, so one step is all there is to remember.
+        if sim_core::mob::kind_of(slot) == sim_core::mob::MOB_WARDEN && gait.speed > 0.3 {
+            let step = (gait.phase / std::f32::consts::PI) as u8;
+            if std::mem::replace(&mut seen.tread, step) != step {
+                sound.play(Request::at(Cue::WardenStep, [p.x, p.y, p.z]));
+            }
+        }
         // A blow landed on it (`EV_HIT` is the striker's fact, so this is
         // your own): its pain, from it.
         if feed.hit_victims().contains(&animal.0) {
@@ -2535,6 +2550,8 @@ pub struct HerdSeen {
     last: Vec<(u32, Vec3)>,
     missing: Vec<(u32, Vec3, u8)>,
     died: Vec<(u32, Vec3)>,
+    /// Which foot the warden last put down.
+    tread: u8,
 }
 
 impl HerdSeen {
@@ -2545,6 +2562,7 @@ impl HerdSeen {
             last,
             missing,
             died,
+            ..
         } = self;
         died.clear();
         for &(id, at) in last.iter() {

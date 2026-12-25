@@ -175,6 +175,15 @@ impl Body {
             grounded: true,
         }
     }
+
+    /// Where its feet are, metres.
+    pub fn at_m(&self) -> (f32, f32, f32) {
+        (
+            self.qx as f32 * POS_XZ_Q,
+            self.qy as f32 * POS_Y_Q,
+            self.qz as f32 * POS_XZ_Q,
+        )
+    }
 }
 
 /// Can the capsule move from height `from_y` onto ground at `to_ground`,

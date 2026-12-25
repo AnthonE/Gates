@@ -146,8 +146,13 @@ impl Species {
     pub fn of(id: u32) -> Species {
         match mob::slot_of_id(id) {
             None => Species::Player,
-            // A stray is drawn and fights as a wolf, and reads as one.
-            Some(slot) if matches!(mob::kind_of(slot), mob::MOB_WOLF | mob::MOB_STRAY) => {
+            // What else hunts people reads as a wolf.
+            Some(slot)
+                if matches!(
+                    mob::kind_of(slot),
+                    mob::MOB_WOLF | mob::MOB_STRAY | mob::MOB_LURCHER | mob::MOB_WARDEN
+                ) =>
+            {
                 Species::Wolf
             }
             Some(_) => Species::Pig,

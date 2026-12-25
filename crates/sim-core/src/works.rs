@@ -244,6 +244,8 @@ pub struct WorksContent {
     pub convoy_work: u8,
     pub convoy_carriers: u8,
     pub convoy_every: u64,
+    /// The steel door inside a lab (`lab::Seal`).
+    pub seal: crate::lab::SealDef,
 }
 
 impl WorksContent {
@@ -284,6 +286,7 @@ impl WorksContent {
         convoy_work: NO_CONVOY,
         convoy_carriers: 0,
         convoy_every: 0,
+        seal: crate::lab::SealDef::INERT,
     };
 
     /// One work over the gather fixture's items, for the gates: it opens at

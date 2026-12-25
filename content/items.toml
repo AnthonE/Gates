@@ -2059,10 +2059,10 @@ description = "A quarter more rounds in the magazine."
 # gear starts dropping"). It comes only out of the sealed vaults
 # (`loot.toml` `loot.vault`), which stay shut until THE SEVERED GATE opens,
 # so none exists before the Gate does. Each piece tops its band on the
-# craftable ladder and pays for it in wear: no recipe makes one, so nothing
-# can mend one (`craft::repair_item` prices a repair off the recipe), and
-# what is worn out is gone. That is v0 of the charge ARC M3 names; the
-# charge itself, and what fills it, waits for M3.
+# craftable ladder and pays for it in wear: no recipe makes one, so no bench
+# mends one (`craft::repair_item` prices a repair off the recipe). Its
+# condition is its charge, and only a Warm Cell puts any back (`charged_by`),
+# which only what lives in the labs carries (`mobs.toml`).
 
 [[item]]
 id = "item.strange_blade"
@@ -2072,9 +2072,11 @@ tier = 2
 rarity = "very_rare"
 slot = "hand"
 class = "weapons"
-description = "From a sealed door. Keener and longer than any blade made here. It dulls fast; nothing mends it."
+description = "From a sealed door. Keener and longer than any blade made here. Dulls fast. No bench mends it."
 # 200 points at weapons.toml's 4 a blow: fifty landed hits, a fight or two.
 condition_max = 20000
+charged_by = "item.strange_cell"
+charge_pct = 50
 
 [[item]]
 id = "item.strange_helm"
@@ -2084,10 +2086,12 @@ tier = 2
 rarity = "very_rare"
 slot = "head"
 class = "clothing"
-description = "From a sealed door. Better than any helmet made here. It wears thin; nothing mends it."
+description = "From a sealed door. Better than any helmet made here. Wears thin. No bench mends it."
 # The coffee can's 200 points at a quarter more protection, so it wears a
 # quarter faster for the same fights (`combat::wear_worn`).
 condition_max = 20000
+charged_by = "item.strange_cell"
+charge_pct = 50
 
 [[item]]
 id = "item.strange_draught"
@@ -2111,3 +2115,13 @@ rarity = "very_rare"
 slot = "hand"
 class = "tools"
 description = "Purple smoke. A plane drops a crate where you set it off, and the whole island is told."
+
+[[item]]
+id = "item.strange_cell"
+name = "Warm Cell"
+stack = 5
+tier = 2
+rarity = "very_rare"
+slot = "none"
+class = "items"
+description = "Cut out of what lives behind the steel doors. Warm in the hand. Strange gear runs on it."

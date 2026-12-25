@@ -82,6 +82,24 @@ pub fn container_index(name: &str) -> Option<usize> {
 }
 
 /// Gatherable index (`sim_core::gather::node_index`) of each archetype.
+fn species_of(id: &str) -> Result<u8, String> {
+    use sim_core::mob::{MOB_CARRIER, MOB_LURCHER, MOB_STAG, MOB_STRAY, MOB_WARDEN};
+    Ok(match id {
+        "mob.pig" => MOB_PIG,
+        "mob.wolf" => MOB_WOLF,
+        "mob.stag" => MOB_STAG,
+        "mob.stray" => MOB_STRAY,
+        "mob.carrier" => MOB_CARRIER,
+        "mob.lurcher" => MOB_LURCHER,
+        "mob.warden" => MOB_WARDEN,
+        other => {
+            return Err(format!(
+                "bake: mobs names species `{other}`, which the sim has no roster kind for"
+            ))
+        }
+    })
+}
+
 fn node_slot(a: NodeArchetype) -> usize {
     let o = match a {
         NodeArchetype::Stump => return sim_core::gather::STUMP_NODE,
@@ -348,6 +366,27 @@ impl Content {
                     self.balance.globals.item_repair_cost_pct
                 )
             })?;
+        let mut rows = cc.charges.iter_mut();
+        for i in &self.items {
+            let Some(cell) = &i.charged_by else { continue };
+            let row = rows.next().ok_or_else(|| {
+                format!(
+                    "bake: `{}` is one charged item past the sim's {}",
+                    i.id,
+                    sim_core::limits::MAX_CHARGED
+                )
+            })?;
+            *row = sim_core::craft::ChargeDef {
+                gear: self.item_index(&i.id).expect("own id resolves"),
+                cell: self
+                    .item_index(cell)
+                    .ok_or_else(|| format!("bake: `{}` charged by unknown `{cell}`", i.id))?,
+                points: u16::try_from(i.condition_max * i.charge_pct / 100)
+                    .ok()
+                    .filter(|&p| p > 0)
+                    .ok_or_else(|| format!("bake: `{}` charge_pct {}", i.id, i.charge_pct))?,
+            };
+        }
         Ok(cc)
     }
 
@@ -2591,6 +2630,26 @@ impl Content {
                 wc.convoy_every = w.convoy_minutes as u64 * 60 * TICK_HZ as u64;
             }
         }
+        let s = &self.seal;
+        let ticks = |m: u32| (1..=600).contains(&m).then(|| m * 60 * TICK_HZ);
+        wc.seal = match (
+            u16::try_from(s.hp),
+            ticks(s.open_minutes),
+            ticks(s.mend_minutes),
+        ) {
+            (Ok(hp), Some(open_ticks), Some(mend_ticks)) if hp > 0 => sim_core::lab::SealDef {
+                hp,
+                open_ticks,
+                mend_ticks,
+            },
+            _ => {
+                return Err(format!(
+                    "arc: [seal] hp {} for {} min, mending in {}: hp is 1–65535 and each \
+                     span 1–600 minutes",
+                    s.hp, s.open_minutes, s.mend_minutes
+                ))
+            }
+        };
         wc.count = self.works.len() as u8;
         for (i, e) in self.arc_effects.iter().enumerate() {
             let unlock = self
@@ -3235,18 +3294,7 @@ impl Content {
             let Some(text) = &m.genome else {
                 continue;
             };
-            let kind = match m.id.as_str() {
-                "mob.pig" => MOB_PIG,
-                "mob.wolf" => MOB_WOLF,
-                "mob.stag" => sim_core::mob::MOB_STAG,
-                "mob.stray" => sim_core::mob::MOB_STRAY,
-                "mob.carrier" => sim_core::mob::MOB_CARRIER,
-                other => {
-                    return Err(format!(
-                        "bake: mobs names species `{other}`, which the sim has no roster kind for"
-                    ))
-                }
-            };
+            let kind = species_of(&m.id)?;
             let genome =
                 sim_core::genome::Genome::decode(sim_core::brain::WOLF_NET_PREFIX, text.as_bytes())
                     .map_err(|e| format!("bake: mob `{}` genome: {e:?}", m.id))?;
@@ -3261,18 +3309,7 @@ impl Content {
     pub fn bake_mobs(&self) -> Result<MobContent, String> {
         let mut mc = MobContent::EMPTY;
         for m in &self.mobs {
-            let which = match m.id.as_str() {
-                "mob.pig" => MOB_PIG as usize,
-                "mob.wolf" => MOB_WOLF as usize,
-                "mob.stag" => sim_core::mob::MOB_STAG as usize,
-                "mob.stray" => sim_core::mob::MOB_STRAY as usize,
-                "mob.carrier" => sim_core::mob::MOB_CARRIER as usize,
-                other => {
-                    return Err(format!(
-                        "bake: mobs names species `{other}`, which the sim has no roster kind for"
-                    ))
-                }
-            };
+            let which = species_of(&m.id)? as usize;
             if mc.defs[which].hp != 0 {
                 return Err(format!("bake: duplicate mob row for `{}`", m.id));
             }
@@ -3371,6 +3408,7 @@ impl Content {
                     .ok_or_else(|| format!("bake: mob `{}` howl cooldown overflows", m.id))?,
                 orbit_cm: m.orbit_m as i64 * 100,
                 sleep_pct: m.sleep_pct as u8,
+                ear: m.hunts_by_ear,
                 hear: sim_core::noise::Hearing {
                     gun_cm: m.hear_m.gun as i64 * 100,
                     bow_cm: m.hear_m.bow as i64 * 100,

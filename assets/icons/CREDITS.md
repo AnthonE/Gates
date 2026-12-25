@@ -256,3 +256,4 @@ more (`ci/bake_icons.py` fetches from GitHub).
 | `still_helm.png` | `lorc/visored-helm`, the coffee can's recoloured |
 | `signal_can.png` | `ci/icons/signal_can.py` (ours) |
 | `bright_draught.png` | `lorc/standing-potion`, the tonic's recoloured |
+| `warm_cell.png` | `ci/icons/strange_gear.py` (ours) |

@@ -225,6 +225,9 @@ static RECORDED: &[(Cue, &[Rec])] = &[
     (Cue::Brush, takes!("freesound", "brush", 0 1 2 3)),
     (Cue::TorchOut, takes!("pd", "torch_out", 0 1)),
     (Cue::Bellow, takes!("pd", "bellow", 0 1 2 3)),
+    (Cue::LurcherClick, takes!("pd", "lurcher", 0 1 2 3)),
+    (Cue::WardenGrunt, takes!("pd", "warden", 0 1 2)),
+    (Cue::WardenStep, takes!("pd", "warden_step", 0 1 2)),
     (Cue::Snort, takes!("freesound", "snort", 0 1 2)),
     (
         Cue::Bird,

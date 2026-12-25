@@ -699,7 +699,9 @@ pub static WOLF_NET: Design = Design {
 /// hunter takes a net: a guard keeps its post's rule table, and a net
 /// installed on prey's row drives nothing.
 pub fn design_for(slot: usize, def: &MobDef, net: bool) -> &'static Design {
-    if crate::mob::guard_site_of(slot).is_some() || crate::mob::is_lab_slot(slot) {
+    // A lab's dwellers keep their rooms as a guard keeps its post, but for
+    // the ones that hunt by ear: those roam and go to what they hear.
+    if crate::mob::guard_site_of(slot).is_some() || (crate::mob::is_lab_slot(slot) && !def.ear) {
         &GUARD
     } else if crate::mob::is_stray_slot(slot) {
         &STRAY
@@ -1190,7 +1192,10 @@ fn far_from_home(seed: u64, slot: usize, def: &MobDef, mob: &Mob) -> bool {
 fn leash(slot: usize, def: &MobDef) -> (i64, f32) {
     match crate::mob::guard_leash_cm(slot) {
         Some(cm) => (cm, terrain::LAND_MIN_H),
-        None if crate::mob::is_lab_slot(slot) => (crate::lab::LEASH_CM, terrain::LAND_MIN_H),
+        // Its row's leash if that is the shorter: the warden keeps close.
+        None if crate::mob::is_lab_slot(slot) => {
+            (crate::lab::LEASH_CM.min(def.roam_cm), terrain::LAND_MIN_H)
+        }
         None => (def.roam_cm, terrain::BEACH_MAX_H),
     }
 }
@@ -1288,7 +1293,9 @@ fn nearest_watcher(players: &[Player; MAX_PLAYERS], mob: &Mob) -> i64 {
 /// half the radius (the reference wolf's two numbers), and outside the cone
 /// not at all until close enough to touch. That last clause is the
 /// reference's `ignoreNonVisionSneakers` and the whole of how a hunter gets
-/// behind a boar (`ANIMALS.md` §9.5 item 6). Asleep, it all halves.
+/// behind a boar (`ANIMALS.md` §9.5 item 6). Asleep, it all halves. One that
+/// hunts by ear (`MobDef::ear`) notices a player walking or running and
+/// nobody else.
 ///
 /// Memory is `target` plus `roused_until`, refreshed while the target is
 /// noticed and left to run out when it is not — so a chase outlasts the
@@ -1303,10 +1310,18 @@ fn sense(ctx: &mut Ctx, slot: usize, def: &MobDef, mob: &mut Mob) {
         mob.target = NO_TARGET;
     }
     let calm = tick < mob.calm_until;
+    let marks = &ctx.ground.haven.marks;
+    let mine = feet(mob);
+    let layer = crate::lab::layer(marks, mine.0, mine.1, mine.2);
     // The hour's radius (`/time` moves the hour), shrunk by fog and rain
-    // the way the dark already shrinks it (weather v0). Asleep, everything
-    // is noticed at half of that.
-    let awake_r = def.spook_at(ctx.day_tick) * ctx.sense_pm as i64 / 1000;
+    // the way the dark already shrinks it (weather v0), neither of which
+    // gets down a lab. Asleep, everything is noticed at half of that.
+    let sense_pm = if layer == crate::lab::OPEN {
+        ctx.sense_pm
+    } else {
+        1000
+    };
+    let awake_r = def.spook_at(ctx.day_tick) * sense_pm as i64 / 1000;
     let r = if mob.state == Sleep {
         awake_r / 2
     } else {
@@ -1319,14 +1334,11 @@ fn sense(ctx: &mut Ctx, slot: usize, def: &MobDef, mob: &mut Mob) {
     // and a sleeping animal still notices at half. What the player buys with
     // it is `fire`'s side: a wolf that sees the light keeps off it.
     let lit_r = {
-        let day_r = def.spook_cm * ctx.sense_pm as i64 / 1000;
+        let day_r = def.spook_cm * sense_pm as i64 / 1000;
         let day_r = if mob.state == Sleep { day_r / 2 } else { day_r };
         day_r.max(r)
     };
     let (fx, fz) = yaw_dir(mob.yaw);
-    let marks = &ctx.ground.haven.marks;
-    let mine = feet(mob);
-    let layer = crate::lab::layer(marks, mine.0, mine.1, mine.2);
     let mut best: Option<(i64, u16)> = None;
     for (i, p) in ctx.players.iter().enumerate() {
         if calm || !p.active || p.sleeping || p.dead || p.safe {
@@ -1355,14 +1367,17 @@ fn sense(ctx: &mut Ctx, slot: usize, def: &MobDef, mob: &mut Mob) {
         }
         let buttons = p.frame.buttons;
         let moving = p.frame.move_z != 0 || p.frame.move_x != 0;
-        let lit = ctx.lit[i];
+        let lit = ctx.lit[i] && !def.ear;
         let base = if lit { lit_r } else { r };
         // Crouch is asked first (v83): a crouched body moves at the crouch
         // speed whatever else is held (`movement::step`), so a crouch-sprint
         // is a stalk, not a run. `Player::crouched` is the stance every
         // rule reads — grounded and upright, so a crouch held mid-jump or
         // while downed is no sneak.
-        let radius = if p.crouched() {
+        let radius = if def.ear && (!moving || p.crouched()) {
+            // Not a step to hear: only walked into.
+            BUMP_CM
+        } else if p.crouched() {
             let (dx, dz) = (dqx as f32, dqz as f32);
             let cone = def.sight_dot_pm as f32 * 0.001;
             let seen = fx * dx + fz * dz >= cone * (dx * dx + dz * dz).sqrt();
@@ -1398,9 +1413,19 @@ fn sense(ctx: &mut Ctx, slot: usize, def: &MobDef, mob: &mut Mob) {
         best = pack_call(ctx, slot, def, mob);
     }
     // Hearing: the newest noise this animal is inside its species' range of
-    // goes into position memory. A sulk hears nothing, as it sees nothing.
+    // goes into position memory. A sulk hears nothing, as it sees nothing,
+    // and nothing down a lab hears the island over it.
     if !calm {
-        if let Some(n) = ctx.noises.heard(tick, mob.body.qx, mob.body.qz, &def.hear) {
+        let lab = crate::lab::lab_of(layer).filter(|_| crate::mob::is_lab_slot(slot));
+        let carries = |n: &crate::noise::Noise| {
+            lab.is_none_or(|k| {
+                let y = n.qy as f32 * crate::movement::POS_Y_Q;
+                crate::lab::within(marks, k, n.qx as f32 * POS_XZ_Q, y, n.qz as f32 * POS_XZ_Q)
+            })
+        };
+        let at = (mob.body.qx, mob.body.qz);
+        let heard = ctx.noises.heard_where(tick, at.0, at.1, &def.hear, carries);
+        if let Some(n) = heard {
             mob.poi_qx = n.qx;
             mob.poi_qz = n.qz;
             mob.poi_until = tick + NOISE_MEMORY_TICKS;
@@ -1412,6 +1437,13 @@ fn sense(ctx: &mut Ctx, slot: usize, def: &MobDef, mob: &mut Mob) {
         }
         mob.target = t;
         mob.roused_until = tick + def.flee_ticks as u64;
+        if def.ear {
+            // Where the last step was: it goes there when they stop.
+            let p = &ctx.players[t as usize].body;
+            mob.poi_qx = p.qx;
+            mob.poi_qz = p.qz;
+            mob.poi_until = tick + NOISE_MEMORY_TICKS;
+        }
     }
 }
 
@@ -2042,6 +2074,14 @@ fn roam_point(ctx: &mut Ctx, slot: usize, def: &MobDef, mob: &Mob) -> Option<(f3
         let dist = (lo + ((h >> 8) & 0xFFFF) as f32 / 65536.0 * span).min(lim);
         let (px, pz) = (cx + dx * dist, cz + dz * dist);
         if (px - hx) * (px - hx) + (pz - hz) * (pz - hz) > lim * lim {
+            continue;
+        }
+        // A lab's dweller wanders its rooms and its stair, never out of the
+        // door.
+        let lab = slot
+            .checked_sub(crate::mob::LAB_SLOT0)
+            .and_then(crate::lab::dweller);
+        if lab.is_some_and(|d| !crate::lab::over(&ctx.ground.haven.marks, d.0, px, pz)) {
             continue;
         }
         // Nothing wanders into the town.

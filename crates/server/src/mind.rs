@@ -327,8 +327,9 @@ pub enum Goal {
     /// answer only, never a plan step.
     GiveBag(u8),
     /// Mend the worst-worn thing the pack can pay to mend at the workbench
-    /// in reach (`ActionMsg::RepairItem`, the item card's Repair). Offered
-    /// while one stands in reach and something worn would mend there.
+    /// in reach (`ActionMsg::RepairItem`, the item card's Repair), or charge
+    /// strange gear off a Warm Cell, bench or none. Offered while either
+    /// would go through.
     Repair,
     /// `follow`, after a stranger whose nametag it aimed at within
     /// [`NEAR_AIM_M`] lately: the one `team.near` lists at this slot, from 1
@@ -791,8 +792,9 @@ impl Goal {
                 "Give teammate {k} (team.teammates' {k}th) my nearest sleeping bag: it becomes \
                  theirs to wake on, and mine no longer."
             ),
-            Goal::Repair => "Repair the worst-worn thing you carry at the workbench here, for a \
-                 share of its recipe."
+            Goal::Repair => "Repair what repair_would_mend names: the worst-worn thing you carry, \
+                 at the workbench here, for a share of its recipe; or strange gear under half its \
+                 charge, which needs no bench and uses up one Warm Cell."
                 .into(),
         }
     }
@@ -2272,7 +2274,8 @@ pub struct Summary {
     pub bench: bool,
     pub furnace: bool,
     /// What `repair` would mend now at the workbench in reach (the
-    /// worst-worn thing the pack pays for); `Name::EMPTY` for nothing.
+    /// worst-worn thing the pack pays for), or charge anywhere;
+    /// `Name::EMPTY` for nothing.
     pub repair_item: Name,
     /// Barrels and crates it knows of and has not emptied.
     pub loot: Sighting,

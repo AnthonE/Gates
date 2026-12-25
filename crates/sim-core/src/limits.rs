@@ -375,6 +375,9 @@ pub const PENDING_REMOVALS_CAP: usize = 256;
 /// beside its empty-hand code (`protocol::HELD_NONE`). Every per-item table
 /// in `World` grows with it.
 pub const MAX_ITEM_DEFS: usize = 192;
+/// Items refilled by a cell rather than mended (`craft::ChargeDef`). The bake
+/// refuses a fifth.
+pub const MAX_CHARGED: usize = 4;
 
 /// Rounds one weapon may list in `weapons.toml`'s `ammo` (`RangedDef::ammo`).
 ///
@@ -1576,10 +1579,10 @@ const _: () = assert!(MAX_MOBS <= 256);
 pub const MAX_STRAYS: usize = 12;
 
 /// What is kept in the labs under the island (`lab.rs`, `ARC.md` act IV):
-/// a block of slots at the top of the strays' (`mob::LAB_SLOT0`), each homed
-/// in a room and leashed to its lab, standing up only once THE SEVERED GATE
-/// opens the doors. On top of [`MAX_STRAYS`], so the roaming count is
-/// unmoved. The prefabs use 14 (`lab::dweller`; a const block there holds
+/// a block of slots at the top of the strays' (`mob::LAB_SLOT0`), each of
+/// the species its room keeps, homed there and leashed to its lab, standing
+/// up only once THE SEVERED GATE opens the doors. On top of [`MAX_STRAYS`],
+/// so the roaming count is unmoved. The prefabs use 14 (`lab::dweller`; a const block there holds
 /// them to this). Proposed default.
 pub const MAX_LAB_DWELLERS: usize = 16;
 

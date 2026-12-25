@@ -11043,6 +11043,12 @@ impl ShardCore {
         level: u8,
         loc: u8,
     ) -> Option<(u32, (i64, i64))> {
+        // A lab's seal stands nowhere near its address (`lab::seal_addr`).
+        if let Some(at) = sim_core::lab::seal_of(deploy, (cx, cz, level, loc))
+            .and_then(|k| sim_core::lab::seal_at(&self.world.haven.marks, k))
+        {
+            return Some((0, ((at.x * 100.0) as i64, (at.z * 100.0) as i64)));
+        }
         if deploy {
             if let Some(d) = self.world.deploys.find(cx, cz, level, loc) {
                 let (x, z) = interest::deploy_cell(d, &self.world.pieces);
@@ -12062,6 +12068,55 @@ mod tests {
         let on64 = |m: f32| (i64::from(q(m)) * 3 / 100).div_euclid(64) * 64 + 32;
         let want: Vec<_> = dzs.iter().map(|&dz| (on64(cx), on64(cz + dz))).collect();
         assert_eq!(got, want, "a band edge sits on the source");
+    }
+
+    /// A fuse on a lab's seal is told to whoever is by the seal, not to the
+    /// corner of the map its address names (`lab::seal_addr`).
+    #[test]
+    fn a_fuse_on_a_seal_is_heard_at_the_seal() {
+        use sim_core::lab;
+        const SHIPPED: u64 = 20_260_731;
+        let told = |far: bool| {
+            let stats = ShardStats::default();
+            let mut core = Box::new(ShardCore::new(SHIPPED));
+            assert!(core.connect(0, PLAYER));
+            core.tick_bare(&stats, |_, _, _| true);
+            let w = core.live_wslot(0).expect("joined");
+            let marks = core.world.haven.marks;
+            let k = (0..sim_core::limits::MAX_LABS)
+                .find(|&k| lab::seal_at(&marks, k).is_some())
+                .expect("a seal");
+            let (x, y, z) = lab::seal_at(&marks, k).unwrap().off(4.0, 0.0);
+            let (x, y, z) = if far { (6.0, 0.0, 6.0) } else { (x, y, z) };
+            core.world.players[w].body = sim_core::movement::Body {
+                qx: sim_core::movement::quant_xz(x),
+                qy: sim_core::movement::quant_y(y),
+                qz: sim_core::movement::quant_xz(z),
+                qvy: 0,
+                grounded: true,
+            };
+            for _ in 0..3 {
+                core.tick_bare(&stats, |_, _, _| true);
+            }
+            let (cx, cz, level, loc) = lab::seal_addr(k);
+            core.world.tick(&[]);
+            core.world.events.push(
+                EV_CHARGE_PLACED,
+                sim_core::gather::cell_key(cx, cz),
+                STRUCT_DEPLOY_BIT | u32::from(level) << 16 | u32::from(loc) << 8,
+                300,
+            );
+            let mut heard = false;
+            core.pump_events(&stats, &mut |lane, slot, bytes: &[u8]| {
+                heard |= lane == Lane::Event
+                    && slot == 0
+                    && matches!(decode_event(bytes), Ok(EventMsg::ChargePlaced { .. }));
+                true
+            });
+            heard
+        };
+        assert!(told(false), "the hall never heard the fuse");
+        assert!(!told(true), "told in the corner of the map");
     }
 
     /// A core with one connected client, its join landed, and the event

@@ -327,6 +327,7 @@ fn a_gunshot_sends_a_pig_running_and_brings_a_wolf_to_look() {
         let at = w.tick;
         w.noises.push(Noise {
             qx: p.qx,
+            qy: p.qy,
             qz: p.qz,
             sound: Sound::Gun,
             at,

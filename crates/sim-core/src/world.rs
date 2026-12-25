@@ -2663,8 +2663,11 @@ pub struct World {
     /// When each card door shuts, a tick (0 = shut). Transient: neither
     /// hashed nor saved — a loaded world's doors are shut.
     pub card_doors: [u64; crate::monument::CARD_DOORS],
+    /// The labs' seals (`lab::Seal`): what is left of each and until when it
+    /// stands open. Hashed once one has been hurt, and saved.
+    pub seals: [crate::lab::Seal; crate::limits::MAX_LABS],
     /// `card_doors` as `kit::blocks_local`'s open mask, refreshed at the top
-    /// of the tick and on a swipe.
+    /// of the tick, on a swipe and when a seal blows.
     pub card_door_bits: u32,
     /// Baked melee rows + max hp (combat.rs). Construction input too; the
     /// inert default leaves the world unable to hurt anyone.
@@ -2952,6 +2955,7 @@ impl World {
             arc: Box::default(),
             cards: [crate::gather::NO_ITEM; crate::monument::CARD_DOORS],
             card_doors: [0; crate::monument::CARD_DOORS],
+            seals: [crate::lab::Seal::default(); crate::limits::MAX_LABS],
             card_door_bits: 0,
             combat: CombatContent::EMPTY,
             backpack: BackpackContent::EMPTY,
@@ -3571,6 +3575,17 @@ impl World {
     /// or the inner wall behind it. True when nothing stands at the address:
     /// `charge::place` names that refusal.
     fn charge_seen(&self, slot: usize, deploy: bool, addr: (u16, u16, u8, u8)) -> bool {
+        if let Some(at) = self.seal_named(deploy, addr) {
+            let (eye, _) = self.hand(slot);
+            return crate::reach::sight(
+                self.seed,
+                &self.haven,
+                self.pieces.cols(),
+                self.card_door_bits,
+                eye,
+                at.off(crate::lab::SEAL_FACE_M, 1.1),
+            );
+        }
         if deploy {
             let Some(rec) = self.deploys.find(addr.0, addr.1, addr.2, addr.3) else {
                 return true;
@@ -4506,6 +4521,7 @@ impl World {
             );
             self.noises.push(crate::noise::Noise {
                 qx: crate::movement::quant_xz(x),
+                qy: crate::movement::quant_y(y),
                 qz: crate::movement::quant_xz(z),
                 sound: crate::noise::Sound::Blast,
                 at: tick,
@@ -4543,6 +4559,7 @@ impl World {
             );
         }
         self.arrows.clear_booms();
+        self.hurt_seals(&mobs.seals);
         for &(victim, owner, range_cm) in kills.entries() {
             let slot = victim as usize;
             if self.players[slot].active && self.players[slot].hp == 0 && !self.players[slot].dead {
@@ -7692,6 +7709,9 @@ impl World {
                         self.events
                             .push(EV_BUILD_REFUSED, id, crate::build::REFUSE_B_REACH, 0);
                     } else {
+                        let seal = self
+                            .seal_named(deploy, (cx, cz, level, loc))
+                            .map(|at| (at.x, at.z));
                         crate::charge::place(
                             &self.build,
                             &self.deploy,
@@ -7706,6 +7726,7 @@ impl World {
                             cz,
                             level,
                             loc,
+                            seal,
                             &mut self.events,
                         );
                     }
@@ -8863,19 +8884,166 @@ impl World {
     }
 
     /// The open mask every collision reads (`kit::blocks_local`): the card
-    /// doors swiped open, and the labs' while THE SEVERED GATE is open
-    /// (`lab::door_bits`).
+    /// doors swiped open, the labs' while THE SEVERED GATE is open
+    /// (`lab::door_bits`), and a seal that has been blown.
     fn door_bits(&self) -> u32 {
-        crate::monument::open_bits(&self.card_doors, self.tick)
-            | crate::lab::door_bits(self.works.gate_open(&self.works_def))
+        let mut bits = crate::monument::open_bits(&self.card_doors, self.tick)
+            | crate::lab::door_bits(self.works.gate_open(&self.works_def));
+        for (k, s) in self.seals.iter().enumerate() {
+            if s.open_until != 0 {
+                bits |= crate::lab::seal_bit(k);
+            }
+        }
+        bits
+    }
+
+    /// The shut seal a charge's address names, if this island has it.
+    fn seal_named(&self, deploy: bool, addr: (u16, u16, u8, u8)) -> Option<crate::lab::SealAt> {
+        let k = crate::lab::seal_of(deploy, addr)?;
+        if self.seals[k].open_until != 0 {
+            return None;
+        }
+        crate::lab::seal_at(&self.haven.marks, k)
+    }
+
+    /// Take a tick's blasts off the shut seals; one that has had enough
+    /// stands open for `SealDef::open_ticks`.
+    fn hurt_seals(&mut self, owed: &[u16; crate::limits::MAX_LABS]) {
+        let def = self.works_def.seal;
+        for (s, &dmg) in self.seals.iter_mut().zip(owed) {
+            if dmg == 0 || def.hp == 0 || s.open_until != 0 {
+                continue;
+            }
+            s.dmg = s.dmg.saturating_add(dmg);
+            s.hurt_at = self.tick;
+            if s.dmg >= def.hp {
+                s.dmg = 0;
+                s.open_until = self.tick + u64::from(def.open_ticks.max(1));
+            }
+        }
+        self.card_door_bits = self.door_bits();
+    }
+
+    /// The labs' seals, once a tick, [`Self::card_door_sweep`]'s rules. One
+    /// whose time is up waits while somebody awake is past it or in its
+    /// doorway, then shuts whole, puts whatever its leaf would hold out in
+    /// the hall, and has its keeper standing behind it again. A shut one has
+    /// nobody awake past it, so only a breach ever opens it, and it forgets
+    /// damage that was not followed up.
+    fn seal_sweep(&mut self) {
+        for k in 0..crate::limits::MAX_LABS {
+            let Some(at) = crate::lab::seal_at(&self.haven.marks, k) else {
+                continue;
+            };
+            let was = self.seals[k];
+            if was.open_until == 0 {
+                if was.dmg > 0
+                    && self.tick >= was.hurt_at + u64::from(self.works_def.seal.mend_ticks)
+                {
+                    self.seals[k] = crate::lab::Seal::default();
+                }
+                for slot in 0..MAX_PLAYERS {
+                    if self.past_seal(k, slot) {
+                        self.put_in_hall(&at, slot);
+                    }
+                }
+                continue;
+            }
+            if self.tick < was.open_until {
+                continue;
+            }
+            let held = (0..MAX_PLAYERS).any(|slot| {
+                let p = &self.players[slot];
+                self.past_seal(k, slot)
+                    || p.active
+                        && !p.dead
+                        && !p.sleeping
+                        && self
+                            .off_seal(k, slot)
+                            .is_some_and(|d| d <= crate::collide::CAPSULE_RADIUS_M)
+            });
+            if held {
+                self.seals[k].open_until = self.tick + crate::limits::TICK_HZ as u64;
+                continue;
+            }
+            self.seals[k] = crate::lab::Seal::default();
+            for slot in 0..MAX_PLAYERS {
+                if self.players[slot].active {
+                    self.out_of_seal(k, &at, slot);
+                }
+            }
+            if let Some(i) = crate::lab::keeper(k) {
+                self.keeper_back(mob::LAB_SLOT0 + i);
+            }
+        }
+    }
+
+    /// Whether `slot` is somebody awake in what lab `k`'s seal keeps.
+    fn past_seal(&self, k: usize, slot: usize) -> bool {
+        let p = &self.players[slot];
+        p.active && !p.dead && !p.sleeping && {
+            let (x, y, z) = p.body.at_m();
+            crate::lab::in_vault(&self.haven.marks, k, x, y, z)
+        }
+    }
+
+    /// How far a body's middle is off lab `k`'s seal, metres.
+    fn off_seal(&self, k: usize, slot: usize) -> Option<f32> {
+        let (x, y, z) = self.players[slot].body.at_m();
+        crate::lab::seal_dist(&self.haven.marks, k, x, y + 0.9, z)
+    }
+
+    /// Put a body a shut seal may not hold out in front of it: one in its
+    /// leaf, which would walk on through (`monument::out_of_leaf` has why),
+    /// and one that woke past it, or a night asleep in there would be worth
+    /// a breach.
+    fn out_of_seal(&mut self, k: usize, at: &crate::lab::SealAt, slot: usize) {
+        let in_leaf = self
+            .off_seal(k, slot)
+            .is_some_and(|d| d < crate::collide::CAPSULE_RADIUS_M);
+        if in_leaf || self.past_seal(k, slot) {
+            self.put_in_hall(at, slot);
+        }
+    }
+
+    /// Stand a body in the hall, a metre in front of a seal.
+    fn put_in_hall(&mut self, at: &crate::lab::SealAt, slot: usize) {
+        let (x, y, z) = at.off(1.0, 0.0);
+        self.players[slot].body = crate::movement::Body {
+            qx: crate::movement::quant_xz(x),
+            qy: crate::movement::quant_y(y),
+            qz: crate::movement::quant_xz(z),
+            qvy: 0,
+            grounded: true,
+        };
+    }
+
+    /// Stand a seal's keeper up at its post, whole, wherever it was.
+    fn keeper_back(&mut self, slot: usize) {
+        if !self.mobs.m[slot].homed || !self.works.gate_open(&self.works_def) {
+            return;
+        }
+        let def = self.mob_now().def(self.mobs.m[slot].kind);
+        if def.hp > 0 {
+            mob::post(self.seed, &self.haven, slot, &mut self.mobs.m[slot], &def);
+        }
     }
 
     /// A body arriving in the world (a restore, a sleeper woken) out of any
-    /// shut card door's leaf. `card_doors` is not saved, so after a restart
-    /// every door is shut on whoever slept in its doorway.
+    /// shut card door's leaf, and out from behind a shut seal. `card_doors`
+    /// is not saved, so after a restart every door is shut on whoever slept
+    /// in its doorway.
     fn out_of_shut_leaves(&mut self, slot: usize) {
         let z = self.haven.ziggurat;
         crate::monument::out_of_leaves(&z, !self.card_door_bits, &mut self.players[slot].body);
+        for k in 0..crate::limits::MAX_LABS {
+            if self.seals[k].open_until != 0 {
+                continue;
+            }
+            if let Some(at) = crate::lab::seal_at(&self.haven.marks, k) {
+                self.out_of_seal(k, &at, slot);
+            }
+        }
     }
 
     pub fn tick(&mut self, commands: &[Command]) {
@@ -8884,6 +9052,7 @@ impl World {
         self.trust.clear(self.tick);
         self.safe_zone();
         self.card_door_sweep();
+        self.seal_sweep();
         // Every tick, not only after a sweep: the labs' bit follows the Gate.
         self.card_door_bits = self.door_bits();
         // The tick's structural removal budget is minted **before** the
@@ -9580,9 +9749,11 @@ impl World {
         // noise is recorded off the charge while its address still exists.
         for c in self.charges.entries() {
             if c.fires_at <= tick {
-                let (x, z) = crate::charge::epicentre(&self.pieces, &self.deploys, c);
+                let (h, p, d) = (&self.haven, &self.pieces, &self.deploys);
+                let (x, z) = crate::charge::epicentre(h, p, d, c);
                 self.noises.push(crate::noise::Noise {
                     qx: crate::movement::quant_xz(x),
+                    qy: crate::movement::quant_y(crate::charge::floor_y(seed, h, p, d, c)),
                     qz: crate::movement::quant_xz(z),
                     sound: crate::noise::Sound::Blast,
                     at: tick,
@@ -9650,6 +9821,7 @@ impl World {
                 self.die(slot, owner, DEATH_BY_CHARGE, NO_ITEM, range_cm);
             }
         }
+        self.hurt_seals(&blast_mobs.seals);
         // The blast's animals, on the arrow's path: they run or turn on
         // the planter, the planter gets the hitmarker, the dead drop meat.
         for slot in 0..crate::limits::MAX_MOBS {
@@ -10899,6 +11071,12 @@ impl World {
         if self.beacons != crate::beacon::Beacons::default() {
             for b in self.beacons.b.iter() {
                 h.update(&b.to_bytes());
+            }
+        }
+        // The labs' seals, the same rule.
+        if self.seals != [crate::lab::Seal::default(); crate::limits::MAX_LABS] {
+            for s in self.seals.iter() {
+                h.update(&s.to_bytes());
             }
         }
         // The sentries' brains, the heli's rule: one only once it has a

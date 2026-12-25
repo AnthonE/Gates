@@ -635,6 +635,8 @@ pub fn brain_line(
         sim_core::mob::MOB_STAG => "stag",
         sim_core::mob::MOB_STRAY => "stray",
         sim_core::mob::MOB_CARRIER => "carrier",
+        sim_core::mob::MOB_LURCHER => "lurcher",
+        sim_core::mob::MOB_WARDEN => "warden",
         sim_core::mob::MOB_HELI => "heli",
         sim_core::mob::MOB_SENTRY => "guard",
         _ => "mob",

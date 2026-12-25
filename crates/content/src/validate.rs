@@ -159,6 +159,25 @@ pub fn structural(c: &Content) -> Result<(), String> {
                 u16::MAX
             ));
         }
+        // A charge is a second way to mend: on a thing that wears, that no
+        // recipe makes (or it would have two prices), by a thing that does
+        // not wear itself.
+        match &i.charged_by {
+            None if i.charge_pct == 0 => {}
+            Some(cell)
+                if (1..=100).contains(&i.charge_pct)
+                    && i.condition_max > 0
+                    && c.item(cell).is_some_and(|x| x.condition_max == 0)
+                    && !c.recipes.iter().any(|r| r.output == i.id) => {}
+            _ => {
+                return Err(format!(
+                    "item `{}`: charged_by {:?} at charge_pct {} — a charge puts back 1–100 \
+                     per cent of an item that wears and no recipe makes, out of one that \
+                     does not wear",
+                    i.id, i.charged_by, i.charge_pct
+                ))
+            }
+        }
     }
     for g in &c.gatherables {
         check_id(&g.id, "gather.", "gatherable")?;

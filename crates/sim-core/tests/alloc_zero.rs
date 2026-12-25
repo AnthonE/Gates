@@ -1243,6 +1243,12 @@ fn test_alloc_zero() {
         "no stray came out inside the counted window — the hatch at a vault \
          fell out of the alloc gate"
     );
+    for kind in [sim_core::mob::MOB_LURCHER, sim_core::mob::MOB_WARDEN] {
+        assert!(
+            world.mobs.m.iter().any(|m| m.alive && m.kind == kind),
+            "no dweller of species {kind} stood up inside the counted window"
+        );
+    }
     assert!(
         placed_in_window > 0,
         "no piece was placed inside the counted window — the build write path \

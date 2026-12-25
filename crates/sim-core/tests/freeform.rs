@@ -710,7 +710,7 @@ fn a_door_hangs_in_a_triangles_doorway() {
         deploy: true,
         ..Default::default()
     };
-    let (ex, ez) = sim_core::charge::epicentre(&w.pieces, &w.deploys, &charge);
+    let (ex, ez) = sim_core::charge::epicentre(&w.haven, &w.pieces, &w.deploys, &charge);
     assert!(
         sim_core::fmath::hypot(ex - mx, ez - mz) < 1e-3,
         "the blast centres on the doorway"

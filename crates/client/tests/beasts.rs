@@ -71,12 +71,13 @@ fn vertices(rel: &str) -> Vec<[f32; 3]> {
         .collect()
 }
 
-/// A carrier's load sits on the back of every tier's stag, and a stray's
-/// eyes are set in the skull of the wolf it wears: both are numbers read off
-/// models somebody can re-make.
+/// A carrier's load sits on the back of every tier's stag, a stray's eyes
+/// and a lurcher's ears are set in the skull of the wolf they wear, and a
+/// warden's plates lie along the pig's back: all numbers read off models
+/// somebody can re-make.
 #[test]
 fn the_load_sits_on_the_stag_and_the_eyes_in_the_wolf() {
-    use client::render::{carrier, stray};
+    use client::render::{carrier, dwellers, guise, stray};
     for (glb, y) in BEAST_GLB[FEL_STAG].iter().zip(carrier::BACK_Y) {
         let back = vertices(glb)
             .iter()
@@ -89,14 +90,58 @@ fn the_load_sits_on_the_stag_and_the_eyes_in_the_wolf() {
         );
     }
     let e = stray::EYE_AT;
-    let near = vertices(BEAST_GLB[FEL_WOLF][stray::TIER])
-        .iter()
-        .map(|v| {
-            let d = [v[0].abs() - e.x, v[1] - e.y, v[2] - e.z];
-            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
-        })
-        .fold(f32::MAX, f32::min);
-    assert!(near < stray::EYE_R_M * 2.0, "{near} m off the skull");
+    let near = |e: bevy::prelude::Vec3| {
+        vertices(BEAST_GLB[FEL_WOLF][guise::TIER])
+            .iter()
+            .map(|v| {
+                let d = [v[0].abs() - e.x, v[1] - e.y, v[2] - e.z];
+                (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+            })
+            .fold(f32::MAX, f32::min)
+    };
+    let off = near(e);
+    assert!(off < stray::EYE_R_M * 2.0, "{off} m off the skull");
+    let off = near(dwellers::EAR_AT);
+    assert!(off < 0.04, "an ear {off} m off the skull");
+    // A corner that is no number takes the whole mesh off the screen.
+    let [stone, glow] = dwellers::plate_meshes();
+    for mesh in [dwellers::ear_mesh(), stone, glow] {
+        let at = mesh
+            .attribute(bevy::prelude::Mesh::ATTRIBUTE_POSITION)
+            .and_then(|a| a.as_float3())
+            .expect("positions");
+        assert!(at.iter().flatten().all(|v| v.is_finite()));
+    }
+    let pig = vertices(BEAST_GLB[FEL_PIG][guise::TIER]);
+    for [z0, z1, y0, y1] in dwellers::PLATES {
+        for (z, y) in [(z0, y0), (z1, y1)] {
+            let back = pig
+                .iter()
+                .filter(|v| v[0].abs() < 0.06 && (v[2] - z).abs() < 0.04)
+                .map(|v| v[1])
+                .fold(0.0, f32::max);
+            assert!((back - y).abs() < 0.04, "back at {back}, plate at {y}");
+        }
+    }
+    // And both lie where the carcass does.
+    use bevy::prelude::{Transform, Vec3};
+    let onto = |glb: &str, at: Vec3, (h, half): (f32, f32)| {
+        let p = dwellers::lain(Transform::from_translation(at), h, half).translation;
+        vertices(glb)
+            .iter()
+            .map(|v| Vec3::from_array(*v).distance(p))
+            .fold(f32::MAX, f32::min)
+    };
+    for [z0, z1, y0, y1] in dwellers::PLATES {
+        for (z, y) in [(z0, y0), (z1, y1)] {
+            let glb = BEAST_CARCASS_GLB[FEL_PIG][guise::TIER];
+            let off = onto(glb, Vec3::new(0.0, y, z), dwellers::PIG_LAIN);
+            assert!(off < 0.08, "a dead warden's plate {off} m off at {z}");
+        }
+    }
+    let glb = BEAST_CARCASS_GLB[FEL_WOLF][guise::TIER];
+    let off = onto(glb, dwellers::EAR_AT, dwellers::WOLF_LAIN);
+    assert!(off < 0.08, "a dead lurcher's ear {off} m off");
 }
 
 fn arc(states: &[(u8, u8)]) -> ArcView {

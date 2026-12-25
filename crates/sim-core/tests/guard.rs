@@ -610,7 +610,8 @@ fn guards_are_on_top_of_the_density() {
             .mobs
             .m
             .iter()
-            .filter(|m| m.homed && m.kind == mob::MOB_STRAY)
+            .enumerate()
+            .filter(|(s, m)| m.homed && mob::is_stray_slot(*s))
             .count();
         assert_eq!(
             w.mobs.alive(),

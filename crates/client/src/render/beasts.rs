@@ -32,6 +32,7 @@ use sim_core::mob;
 
 use super::fx::pool::Particle;
 use super::fx::{atlas, Fx};
+use super::guise::Coat;
 use super::mobs::{Animal, Gait};
 use super::{Eye, Net};
 
@@ -93,8 +94,8 @@ pub fn fel_species(slot: usize) -> Option<usize> {
 /// The fel species a sim species code draws as (`WireBag::species`).
 pub fn fel_species_of_kind(kind: u8) -> Option<usize> {
     match kind {
-        mob::MOB_PIG => Some(FEL_PIG),
-        mob::MOB_WOLF | mob::MOB_STRAY => Some(FEL_WOLF),
+        mob::MOB_PIG | mob::MOB_WARDEN => Some(FEL_PIG),
+        mob::MOB_WOLF | mob::MOB_STRAY | mob::MOB_LURCHER => Some(FEL_WOLF),
         mob::MOB_STAG | mob::MOB_CARRIER => Some(FEL_STAG),
         _ => None,
     }
@@ -284,9 +285,9 @@ pub struct Beasts {
     /// A turned animal has been seen (`mobs::stream`), so the top tier is
     /// wanted whatever the island's: fetched only once one turns.
     pub want_top: bool,
-    /// A stray has been seen: it wears the wolf's plain model whatever the
-    /// island's tier (`stray::TIER`).
-    pub want_plain_wolf: bool,
+    /// A species that wears another's plain model whatever the island's tier
+    /// (`guise::TIER`) has been seen, by the model it wears.
+    pub want_plain: [bool; FEL_SPECIES],
 }
 
 impl Beasts {
@@ -323,12 +324,12 @@ pub fn build(
         rigs,
         reported,
         want_top,
-        want_plain_wolf,
+        want_plain,
     } = &mut *beasts;
     let top = if *want_top { TIERS - 1 } else { tier };
     for (sp, row) in rigs.iter_mut().enumerate() {
-        let plain = if *want_plain_wolf && sp == FEL_WOLF {
-            super::stray::TIER
+        let plain = if want_plain[sp] {
+            super::guise::TIER
         } else {
             tier
         };
@@ -505,7 +506,7 @@ fn desync(e: Entity) -> f32 {
 /// rate that plants its feet.
 pub fn drive(
     beasts: Res<Beasts>,
-    animals: Query<(&Gait, &Skinned, Has<super::stray::Stray>), With<Animal>>,
+    animals: Query<(&Gait, &Skinned, Option<&Coat>), With<Animal>>,
     mut players: Query<(
         &mut BeastPlayer,
         &mut AnimationPlayer,
@@ -513,14 +514,16 @@ pub fn drive(
     )>,
 ) {
     for (mut bp, mut player, mut transitions) in &mut players {
-        let Ok((gait, s, stray)) = animals.get(bp.root) else {
+        let Ok((gait, s, coat)) = animals.get(bp.root) else {
             continue;
         };
         let rig = &beasts.rigs[s.species][s.tier];
         if !rig.ready() {
             continue;
         }
-        let mps = CLIP_MPS[s.species];
+        // A bigger animal's stride covers more ground.
+        let stride = coat.map_or(1.0, |c| c.scale().z);
+        let mps = CLIP_MPS[s.species].map(|v| v * stride);
         let mut want = wants(gait, mps, bp.clip);
         if !rig.has[want.slot()] {
             want = BeastClip::Idle;
@@ -547,10 +550,13 @@ pub fn drive(
             }
             bp.clip = Some(want);
         }
-        let rate = if stray && want == BeastClip::Idle {
-            super::stray::STILL_RATE
-        } else {
-            rate_of(want, gait.speed, mps)
+        let rate = match coat {
+            Some(c) if want == BeastClip::Idle => match c {
+                Coat::Stray => super::stray::STILL_RATE,
+                Coat::Lurcher => super::dwellers::LURCHER_STILL_RATE,
+                Coat::Warden => super::dwellers::WARDEN_STILL_RATE,
+            },
+            _ => rate_of(want, gait.speed, mps),
         };
         if let Some(a) = player.animation_mut(rig.nodes[want.slot()]) {
             a.set_speed(rate);

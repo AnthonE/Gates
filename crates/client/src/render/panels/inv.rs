@@ -282,10 +282,11 @@ fn info_card(
             }
         }
     }
-    // A worn thing in the pack is mended at a bench (`craft::repair_item`):
-    // the card offers it and says the price, or that nothing ever will.
+    // A worn thing in the pack is mended at a bench, or refilled from a cell
+    // (`craft::repair_item`): the card offers it and says the price, or that
+    // nothing ever will.
     let mend = if kind == CONT_SELF {
-        info::repair(&core.recipes, row.cond_max, stack)
+        info::repair(&core.recipes, &row, stack)
     } else {
         info::Repair::Nothing
     };
@@ -301,7 +302,7 @@ fn info_card(
             room: split_slot(&core.inv).is_some(),
             attachable: kind == CONT_SELF && core.attachable(stack.item).is_some(),
             fitted,
-            repair: matches!(mend, info::Repair::Quote { .. }),
+            repair: matches!(mend, info::Repair::Quote { .. } | info::Repair::Charge(_)),
         },
     );
     col.spawn((
@@ -2535,31 +2536,33 @@ pub fn drag_pointer(
 fn send_repair(ui: &mut Ui, net: &super::super::Net, slot: usize) {
     let core = &net.session.core;
     let stack = core.inv[slot];
-    let info::Repair::Quote { recipe, rows, n } = info::repair(
-        &core.recipes,
-        core.catalog.cond_max(stack.item as usize),
-        stack,
-    ) else {
-        ui.say("there is nothing to repair on that");
-        return;
+    let mend = info::repair(&core.recipes, &core.catalog.row(stack.item as usize), stack);
+    let why = match mend {
+        info::Repair::Charge(cell) => info::charge_blocked(&core.inv, &core.catalog, cell),
+        info::Repair::Quote { recipe, rows, n } => {
+            let pos = core.predict.position();
+            let best = sim_core::deploy::best_bench_in(
+                core.deploys.entries(),
+                &core.deploy_defs,
+                pos[0],
+                pos[2],
+                sim_core::craft::STATION_RADIUS_M,
+            );
+            info::repair_blocked(
+                &core.recipes,
+                core.known(),
+                best,
+                &core.inv,
+                &core.catalog,
+                recipe,
+                &rows[..n],
+            )
+        }
+        info::Repair::Nothing | info::Repair::Never => {
+            Some("there is nothing to repair on that".to_string())
+        }
     };
-    let pos = core.predict.position();
-    let best = sim_core::deploy::best_bench_in(
-        core.deploys.entries(),
-        &core.deploy_defs,
-        pos[0],
-        pos[2],
-        sim_core::craft::STATION_RADIUS_M,
-    );
-    if let Some(why) = info::repair_blocked(
-        &core.recipes,
-        core.known(),
-        best,
-        &core.inv,
-        &core.catalog,
-        recipe,
-        &rows[..n],
-    ) {
+    if let Some(why) = why {
         ui.say(why);
         return;
     }
@@ -2567,7 +2570,12 @@ fn send_repair(ui: &mut Ui, net: &super::super::Net, slot: usize) {
     match protocol::encode_action_repair_item(slot as u8, &mut buf) {
         Ok(len) => match net.session.send_action(&buf[..len]) {
             Ok(()) => ui.say(format!(
-                "repairing {}",
+                "{} {}",
+                if matches!(mend, info::Repair::Charge(_)) {
+                    "charging"
+                } else {
+                    "repairing"
+                },
                 research_ui::stack_label(&core.catalog, &core.research, stack)
             )),
             Err(e) => ui.say(e.to_string()),

@@ -128,6 +128,14 @@ pub struct Item {
     /// `condition_max = 0`: one field cannot be both.
     #[serde(default)]
     pub cond_carries: Option<CondCarries>,
+    /// The item that refills this one's condition, one a go
+    /// (`sim_core::craft::ChargeDef`), where no recipe makes it and so no
+    /// bench can mend it. Absent is an item that takes no charge.
+    #[serde(default)]
+    pub charged_by: Option<String>,
+    /// How much of `condition_max` one puts back, per cent.
+    #[serde(default)]
+    pub charge_pct: u32,
 }
 
 /// An item whose stack `cond` is data (`sim_core::gather::GatherContent::cond_cap`).
@@ -1255,6 +1263,10 @@ pub struct Mob {
     /// out, to bed down rather than roam. Only a design with a way into
     /// sleep asks (the boar's; a hunter never beds down).
     pub sleep_pct: u32,
+    /// It hunts by ear alone (`MobDef::ear`): someone standing still or
+    /// crouched is nobody to it. Absent is an animal with eyes.
+    #[serde(default)]
+    pub hunts_by_ear: bool,
     /// How far it hears each kind of noise, metres (`sim-core/src/noise.rs`).
     pub hear_m: Hearing,
     /// A bred brain choosing this species' fights (`sim-core/src/genome.rs`,
@@ -2030,6 +2042,19 @@ pub struct Offer {
     /// A world unlock the offer waits on (`content/arc.toml`).
     #[serde(default)]
     pub unlock: Option<String>,
+}
+
+/// `content/arc.toml` `[seal]`: the steel door inside a lab
+/// (`sim_core::lab::Seal`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Seal {
+    /// Structure damage that opens it.
+    pub hp: u32,
+    /// How long it then stands open.
+    pub open_minutes: u32,
+    /// How long after the last hit damage short of that is gone.
+    pub mend_minutes: u32,
 }
 
 /// `content/arc.toml` `[standings]`: what a wipe's players are ranked on

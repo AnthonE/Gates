@@ -6,7 +6,7 @@
 )]
 
 use sim_core::collide::ColIndex;
-use sim_core::input::{InputFrame, BTN_JUMP, BTN_SPRINT};
+use sim_core::input::{InputFrame, BTN_CROUCH, BTN_JUMP, BTN_SPRINT};
 use sim_core::lab::{self, FLOOR_Y, LABS, LAB_DOOR_BIT};
 use sim_core::landmark::{self, Landmark};
 use sim_core::limits::{MAX_LABS, TICK_HZ};
@@ -592,6 +592,26 @@ fn the_dwellers_stand_up_in_their_labs_once_the_gate_opens_and_stay() {
     }
 }
 
+/// Somebody waiting at a lab's shut door as the Gate opens finds it lived in:
+/// the walk up to the door is not the lab.
+#[test]
+fn a_lab_is_not_empty_for_whoever_waited_at_its_door() {
+    for (k, lab) in LABS.iter().enumerate() {
+        let mut w = World::new(SHIPPED);
+        w.mob = MobContent::probe_fixture();
+        w.tick(&[Command::Join { id: 1 }]);
+        let m = *lab::host(&w.haven.marks, k).unwrap();
+        let step = (lab.door.0, 0.1, lab.door.1 - 0.5);
+        hold(&mut w, &m, step, 0, 0);
+        open_gate(&mut w);
+        hold(&mut w, &m, step, 0, 0);
+        let up = dwellers(&w)
+            .filter(|(s, d)| d.alive && lab::dweller(s - mob::LAB_SLOT0).unwrap().0 == k)
+            .count();
+        assert_eq!(up, lab.dwell.len(), "lab {k}");
+    }
+}
+
 /// **Nothing down there notices a player through the rock**, nor one on
 /// another level: a player on the court over the deep lab's hall, then in
 /// its lower hall, draws none of the hall's dwellers; one in the hall does.
@@ -617,6 +637,208 @@ fn a_dweller_notices_nobody_through_rock() {
     assert!(!noticed(0.06), "noticed on the court");
     assert!(!noticed(lab::DEEP_Y), "noticed a level down");
     assert!(noticed(FLOOR_Y), "not noticed in its own hall");
+}
+
+/// A shard with the Gate open, player 1 on it, and one dweller up: dweller
+/// `n` of lab `k`, alone, with nobody home in any other slot.
+fn alone_with(k: usize, n: usize) -> (World, Landmark, usize) {
+    let mut w = World::new(SHIPPED);
+    w.mob = MobContent::probe_fixture();
+    open_gate(&mut w);
+    w.tick(&[Command::Join { id: 1 }]);
+    let slot = mob::LAB_SLOT0 + LABS[..k].iter().map(|l| l.dwell.len()).sum::<usize>() + n;
+    assert!(w.mobs.m[slot].alive);
+    for (s, m) in w.mobs.m.iter_mut().enumerate() {
+        if s != slot {
+            m.homed = false;
+            m.alive = false;
+        }
+    }
+    let m = *lab::host(&w.haven.marks, k).unwrap();
+    (w, m, slot)
+}
+
+/// One tick with player 1 held at local (`lx`, `lz`) of the lab's floor,
+/// walking on the spot if `gait` says so.
+fn hold(w: &mut World, m: &Landmark, at: (f32, f32, f32), gait: i8, buttons: u8) {
+    w.players[0].body = stand(m, at.0, at.1, at.2);
+    let seq = w.tick as u16;
+    w.tick(&[Command::Input {
+        id: 1,
+        frame: InputFrame {
+            seq,
+            buttons,
+            move_z: gait,
+            ..InputFrame::default()
+        },
+        favour: 0,
+    }]);
+}
+
+/// How far dweller `slot` stands from local (`lx`, `lz`), metres.
+fn off(w: &World, m: &Landmark, slot: usize, at: (f32, f32, f32)) -> f32 {
+    let (x, _, z) = local(m, &w.mobs.m[slot].body);
+    ((x - at.0).powi(2) + (z - at.2).powi(2)).sqrt()
+}
+
+/// **The lurcher hunts by ear.** Seven metres down the corridor a player on
+/// the move is run at; one standing, or walking crouched, is nobody, even
+/// with a torch alight, until it walks into them.
+#[test]
+fn a_lurcher_hears_steps_and_nothing_else() {
+    let at = (2.0, FLOOR_Y, -0.8);
+    let noticed = |gait: i8, buttons: u8| {
+        let (mut w, m, slot) = alone_with(1, 0);
+        assert_eq!(w.mobs.m[slot].kind, mob::MOB_LURCHER);
+        for _ in 0..20 * TICK_HZ {
+            let near = off(&w, &m, slot, at) < 1.3;
+            hold(&mut w, &m, at, gait, buttons);
+            if near {
+                // It roams: walked into is noticed, and rightly.
+                return false;
+            }
+            if w.mobs.m[slot].target == 0 {
+                return true;
+            }
+        }
+        false
+    };
+    assert!(noticed(127, 0), "walked past it unheard");
+    assert!(!noticed(0, 0), "heard standing still");
+    assert!(!noticed(127, BTN_CROUCH), "heard crouched");
+}
+
+/// **It loses you when the steps stop, and comes to the last one.** Chased
+/// to a few metres, a player who stops and is three metres aside a moment
+/// later is forgotten inside two seconds; the lurcher goes on to where they
+/// were and finds nobody.
+#[test]
+fn a_lurcher_loses_who_stops_and_goes_to_the_last_step() {
+    let last = (2.5, FLOOR_Y, -1.6);
+    let aside = (6.8, FLOOR_Y, 0.3);
+    let (mut w, m, slot) = alone_with(1, 0);
+    let mut t = 0;
+    while w.mobs.m[slot].target != 0 || off(&w, &m, slot, last) > 4.5 {
+        hold(&mut w, &m, last, 127, 0);
+        t += 1;
+        assert!(t < 10 * TICK_HZ, "it never came");
+    }
+    for _ in 0..2 * TICK_HZ {
+        hold(&mut w, &m, aside, 0, 0);
+    }
+    assert!(
+        w.mobs.m[slot].roused_until <= w.tick,
+        "still after a player who stands still"
+    );
+    let mut nearest = f32::MAX;
+    for _ in 0..4 * TICK_HZ {
+        nearest = nearest.min(off(&w, &m, slot, last));
+        hold(&mut w, &m, aside, 0, 0);
+    }
+    assert!(nearest < 1.3, "stopped {nearest:.1} m from the last step");
+}
+
+/// What a lab's dwellers hear is their own lab: a shot on the island beside
+/// one or right over its rooms, inside every range, is not gone to, and one
+/// in its corridor is.
+#[test]
+fn a_dweller_hears_its_own_lab_and_not_the_island_over_it() {
+    use sim_core::noise::{Noise, Sound};
+    let heard = |lx: f32, ly: f32, lz: f32| {
+        let (mut w, m, slot) = alone_with(1, 0);
+        let (x, z) = landmark::to_world(&m, lx, lz);
+        // Somebody near enough to keep it awake, and up on the surface.
+        w.players[0].body = stand(&m, 0.0, 0.1, 6.0);
+        for _ in 0..TICK_HZ {
+            w.noises.push(Noise {
+                qx: quant_xz(x),
+                qy: quant_y(m.y + ly),
+                qz: quant_xz(z),
+                sound: Sound::Gun,
+                at: w.tick,
+            });
+            w.tick(&[]);
+            if w.mobs.m[slot].poi_until > w.tick {
+                return true;
+            }
+        }
+        false
+    };
+    assert!(!heard(-4.5, 0.1, 6.0), "heard a shot on the island");
+    assert!(!heard(8.0, 0.1, -1.0), "heard one through its ceiling");
+    assert!(heard(8.0, FLOOR_Y, -1.0), "deaf to a shot in its corridor");
+}
+
+/// **Nothing stands up in front of a looter.** A dweller due again waits
+/// while somebody awake is anywhere in its lab, and is up soon after they
+/// have gone; somebody in another lab, or asleep in this one, holds nothing.
+#[test]
+fn a_lab_refills_once_it_is_empty() {
+    let up_with = |k: usize, sleeping: bool| {
+        let (mut w, _, slot) = alone_with(1, 0);
+        let m = *lab::host(&w.haven.marks, k).unwrap();
+        w.mobs.m[slot].alive = false;
+        w.mobs.m[slot].respawn_at = w.tick;
+        for _ in 0..5 * TICK_HZ {
+            w.players[0].sleeping = sleeping;
+            hold(&mut w, &m, (6.0, FLOOR_Y, -4.0), 0, 0);
+        }
+        let there = w.mobs.m[slot].alive;
+        // Up the stair and away.
+        for _ in 0..2 * TICK_HZ {
+            hold(&mut w, &m, (0.0, 0.1, 60.0), 0, 0);
+        }
+        assert!(w.mobs.m[slot].alive, "the lab never refilled");
+        there
+    };
+    assert!(!up_with(1, false), "it stood up in front of a looter");
+    assert!(up_with(0, false));
+    assert!(up_with(1, true));
+}
+
+/// A lurcher roams its lab and never out of the door of it, though its leash
+/// is long enough to.
+#[test]
+fn a_lurcher_never_roams_out_of_its_lab() {
+    for (k, n) in [(1, 0), (2, 3)] {
+        let (mut w, m, slot) = alone_with(k, n);
+        assert_eq!(w.mobs.m[slot].kind, mob::MOB_LURCHER);
+        let home = LABS[k].dwell[n];
+        let mut far = 0.0f32;
+        for t in 0..400 * TICK_HZ {
+            // On the surface over it: near enough to keep it awake, unheard.
+            hold(&mut w, &m, (0.0, 0.1, 6.0), 0, 0);
+            let (x, y, z) = local(&m, &w.mobs.m[slot].body);
+            assert!(
+                LABS[k].over_pit(x, z, 0.0),
+                "lab {k}: out at ({x:.1}, {y:.1}, {z:.1}), {:?} at {t}",
+                w.mobs.m[slot].state
+            );
+            far = far.max(off(&w, &m, slot, (home.0, home.1, home.2)));
+        }
+        assert!(far > 6.0, "lab {k}: it never roamed: {far:.1} m");
+    }
+}
+
+/// The warden keeps close: left at the foot of the far stair it walks back
+/// to its room, and on its rounds it never passes its own row's leash.
+#[test]
+fn the_warden_keeps_close_to_its_room() {
+    let (mut w, m, slot) = alone_with(2, 4);
+    assert_eq!(w.mobs.m[slot].kind, mob::MOB_WARDEN);
+    let home = LABS[2].dwell[4];
+    w.mobs.m[slot].body = stand(&m, 2.5, lab::DEEP_Y, 6.0);
+    let reach = w.mob.def(mob::MOB_WARDEN).roam_cm as f32 * 0.01;
+    for t in 0..90 * TICK_HZ {
+        // Overhead on the court: near enough to keep it awake, and unheard.
+        hold(&mut w, &m, (0.0, 0.1, 0.0), 0, 0);
+        let d = off(&w, &m, slot, (home.0, home.1, home.2));
+        assert!(
+            t < 20 * TICK_HZ || d < reach + 0.5,
+            "{d:.1} m from its room at tick {t}"
+        );
+    }
+    assert!(w.mobs.m[slot].alive);
 }
 
 /// A lab's boxes collide only where the door is shut: the leaf stops a body

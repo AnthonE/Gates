@@ -16,8 +16,8 @@
 //! - **the rooms** are `kit.rs` boxes in the host's frame ([`Lab::parts`]),
 //!   the collision and the drawing at once. The outer doors share bit
 //!   [`LAB_DOOR_BIT`] of the card-door mask; a lab may have an inner door of
-//!   its own, its seal, on a bit of its own ([`seal_bit`]). None has one yet:
-//!   the deep's inner doorway ([`SEAL_LEAF`]) stands open;
+//!   its own, its seal, on a bit of its own ([`seal_bit`]). The deep has the
+//!   one there is, and nothing but explosives opens it ([`Seal`]);
 //! - **the crates** are scatter slots seated on a lab's floor
 //!   (`terrain::scatter`), so looting, refills and the wire are every
 //!   crate's.
@@ -101,7 +101,7 @@ pub struct Lab {
     pub lights: &'static [(f32, f32, f32, u8)],
     /// The seal's leaf, if it has one.
     pub seal: Option<[f32; 6]>,
-    /// What the seal keeps shut, or would: local `[x0, y0, z0, x1, y1, z1]`.
+    /// What the seal keeps shut: local `[x0, y0, z0, x1, y1, z1]`.
     pub vault: [f32; 6],
 }
 
@@ -384,9 +384,9 @@ const fn down(i: u32) -> KitPart {
     )
 }
 
-/// The deep's inner doorway, open: where a seal's leaf would hang.
+/// The seal's leaf, in the deep's inner doorway.
 pub const SEAL_LEAF: [f32; 6] = [0.3, DEEP_Y, -2.25, 2.7, -10.0, -1.95];
-const DEEP_BODY: [KitPart; 38] = [
+const DEEP_BODY: [KitPart; 39] = [
     // The lower floor, and the upper one with the stairwell's hole in it.
     b(-7.0, PIT2, -7.0, 7.0, DEEP_Y, 7.0, M::Concrete),
     b(-4.4, DEEP_CEIL, -7.0, 7.0, FLOOR_Y, 7.0, M::Concrete),
@@ -405,7 +405,8 @@ const DEEP_BODY: [KitPart; 38] = [
     b(5.0, FLOOR_Y, -1.2, 7.0, CEIL_Y, -0.8, M::Concrete),
     b(-4.4, FLOOR_Y, -0.8, -4.0, CEIL_Y, 7.0, M::Concrete),
     // Lower: the wall beside the flight, open at its foot, and the inner
-    // room's, whose doorway stands open ([`SEAL_LEAF`]).
+    // room's, its doorway shut by the seal.
+    leaf(SEAL_LEAF, SEAL_DOOR),
     b(-4.4, PIT2, -1.9, -4.0, DEEP_CEIL, 4.4, M::Concrete),
     b(-7.0, PIT2, -2.3, 0.3, DEEP_CEIL, -1.9, M::Concrete),
     b(2.7, PIT2, -2.3, 7.0, DEEP_CEIL, -1.9, M::Concrete),
@@ -435,7 +436,7 @@ const DEEP_BODY: [KitPart; 38] = [
     down(8),
     down(9),
 ];
-const DEEP_PARTS: [KitPart; SHAFT + 38] = join(shaft(ROOMS_DOOR.0, ROOMS_DOOR.1, PIT1), DEEP_BODY);
+const DEEP_PARTS: [KitPart; SHAFT + 39] = join(shaft(ROOMS_DOOR.0, ROOMS_DOOR.1, PIT1), DEEP_BODY);
 const DEEP_WALKS: [Walk; 7] = walks(
     shaft_walks(ROOMS_DOOR.0, ROOMS_DOOR.1),
     [
@@ -449,7 +450,7 @@ const DEEP_WALKS: [Walk; 7] = walks(
     ],
 );
 
-use crate::mob::MOB_STRAY;
+use crate::mob::{MOB_LURCHER, MOB_STRAY, MOB_WARDEN};
 
 /// Every prefab, one of each on an island that has its host.
 pub static LABS: [Lab; MAX_LABS] = [
@@ -472,7 +473,7 @@ pub static LABS: [Lab; MAX_LABS] = [
         dwell: &[
             (-3.5, FLOOR_Y, -4.0, MOB_STRAY),
             (3.5, FLOOR_Y, -3.5, MOB_STRAY),
-            (-3.5, FLOOR_Y, 3.5, MOB_STRAY),
+            (-3.5, FLOOR_Y, 3.5, MOB_LURCHER),
             (3.5, FLOOR_Y, 3.0, MOB_STRAY),
         ],
         lights: &[
@@ -501,11 +502,11 @@ pub static LABS: [Lab; MAX_LABS] = [
             (9.9, FLOOR_Y, -0.3, 0, Occupant::EliteCrate),
         ],
         dwell: &[
-            (-4.5, FLOOR_Y, -0.9, MOB_STRAY),
-            (4.5, FLOOR_Y, -0.9, MOB_STRAY),
-            (-9.5, FLOOR_Y, -11.0, MOB_STRAY),
-            (-2.8, FLOOR_Y, -6.0, MOB_STRAY),
-            (2.8, FLOOR_Y, -6.0, MOB_STRAY),
+            (-4.5, FLOOR_Y, -0.9, MOB_LURCHER),
+            (4.5, FLOOR_Y, -0.9, MOB_LURCHER),
+            (-9.5, FLOOR_Y, -11.0, MOB_LURCHER),
+            (-2.8, FLOOR_Y, -6.0, MOB_LURCHER),
+            (2.8, FLOOR_Y, -6.0, MOB_LURCHER),
         ],
         lights: &[(0.5, -2.0, -18.5, 60), (9.6, -4.9, -0.6, 25)],
         seal: None,
@@ -532,8 +533,8 @@ pub static LABS: [Lab; MAX_LABS] = [
             (-3.5, FLOOR_Y, -4.0, MOB_STRAY),
             (1.5, FLOOR_Y, 3.5, MOB_STRAY),
             (3.0, DEEP_Y, 4.5, MOB_STRAY),
-            (-2.0, DEEP_Y, 1.0, MOB_STRAY),
-            (0.0, DEEP_Y, -4.8, MOB_STRAY),
+            (-2.0, DEEP_Y, 1.0, MOB_LURCHER),
+            (0.0, DEEP_Y, -4.8, MOB_WARDEN),
         ],
         lights: &[
             (5.7, -2.0, -13.0, 100),
@@ -542,7 +543,7 @@ pub static LABS: [Lab; MAX_LABS] = [
             (1.5, -9.1, -1.2, 100),
             (0.0, -9.1, -4.6, 40),
         ],
-        seal: None,
+        seal: Some(SEAL_LEAF),
         vault: [-7.0, DEEP_Y, -7.0, 7.0, DEEP_CEIL, -2.3],
     },
 ];
@@ -888,6 +889,20 @@ pub const fn under(k: usize) -> u8 {
     1 + 2 * k as u8
 }
 
+/// The lab a [`layer`] is in, stair and all.
+pub const fn lab_of(layer: u8) -> Option<usize> {
+    if layer == OPEN {
+        None
+    } else {
+        Some((layer as usize - 1) / 2)
+    }
+}
+
+/// Whether the point (`x`, `z`) lies over lab `k`'s rooms or its stair.
+pub fn over(marks: &[Landmark], k: usize, x: f32, z: f32) -> bool {
+    at(marks, x, z, 0.0).is_some_and(|(_, j, lab, lx, lz)| j == k && lab.over_pit(lx, lz, 0.0))
+}
+
 /// The layer of a body with its feet at (`x`, `y`, `z`).
 pub fn layer(marks: &[Landmark], x: f32, y: f32, z: f32) -> u8 {
     let Some((m, k, lab, lx, lz)) = at(marks, x, z, 0.0) else {
@@ -906,10 +921,21 @@ pub fn layer(marks: &[Landmark], x: f32, y: f32, z: f32) -> u8 {
 /// Whether a body with its feet at (`x`, `y`, `z`) is in a lab, or in the
 /// blockhouse over its stair: where a route is walked under the lid.
 pub fn inside(marks: &[Landmark], x: f32, y: f32, z: f32) -> bool {
-    at(marks, x, z, 0.0).is_some_and(|(m, _, lab, lx, lz)| {
-        let y = y - m.y;
-        lab.in_shaft(lx, y, lz) || y < BELOW_Y && lab.over_pit(lx, lz, 0.0)
-    })
+    lab_at(marks, x, y, z).is_some()
+}
+
+/// Whether such a body is in lab `k`: behind its door, so nobody waiting
+/// outside a shut one is. What its dwellers hear, and hatch out of sight of.
+pub fn within(marks: &[Landmark], k: usize, x: f32, y: f32, z: f32) -> bool {
+    lab_at(marks, x, y, z) == Some(k)
+}
+
+/// The lab a body with its feet at (`x`, `y`, `z`) is in, its blockhouse
+/// included and the walk up to it not.
+fn lab_at(marks: &[Landmark], x: f32, y: f32, z: f32) -> Option<usize> {
+    let (m, k, lab, lx, lz) = at(marks, x, z, 0.0)?;
+    let y = y - m.y;
+    (lab.in_shaft(lx, y, lz) || y < BELOW_Y && lab.over_pit(lx, lz, 0.0)).then_some(k)
 }
 
 /// How far down a lab a point is, 0 on the open island to 1 in the rooms:
@@ -1034,13 +1060,19 @@ pub const fn dweller(i: usize) -> Option<(usize, usize, u8)> {
     None
 }
 
+/// The dweller that keeps lab `k`'s seal (its warden), by its place in the
+/// labs' block.
+pub fn keeper(k: usize) -> Option<usize> {
+    (0..MAX_LAB_DWELLERS).find(|&i| dweller(i).is_some_and(|d| d.0 == k && d.2 == MOB_WARDEN))
+}
+
 /// Dwellers a lab, and their species, as consts, since `mob::kind_of` is
 /// one: `Lab::dwell` again, which `tests/lab.rs` holds them to.
 const LAB_DWELLERS: [usize; MAX_LABS] = [4, 5, 5];
 const DWELLER_KINDS: [[u8; 5]; MAX_LABS] = [
-    [MOB_STRAY, MOB_STRAY, MOB_STRAY, MOB_STRAY, MOB_STRAY],
-    [MOB_STRAY, MOB_STRAY, MOB_STRAY, MOB_STRAY, MOB_STRAY],
-    [MOB_STRAY, MOB_STRAY, MOB_STRAY, MOB_STRAY, MOB_STRAY],
+    [MOB_STRAY, MOB_STRAY, MOB_LURCHER, MOB_STRAY, MOB_STRAY],
+    [MOB_LURCHER; 5],
+    [MOB_STRAY, MOB_STRAY, MOB_STRAY, MOB_LURCHER, MOB_WARDEN],
 ];
 
 /// Dweller `i`'s home in world space, feet and all, if its lab is here.
@@ -1055,6 +1087,148 @@ pub fn dweller_home(marks: &[Landmark], i: usize) -> Option<(f32, f32, f32)> {
 /// How far from its home a dweller goes, centimetres: its lab and the
 /// stair, from any room.
 pub const LEASH_CM: i64 = 2_400;
+
+// ── The seal ───────────────────────────────────────────────────────────────
+
+/// One lab's seal as the world keeps it: what explosives have taken off it,
+/// when they last did, and until when it stands open. All zero is a whole,
+/// shut door.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Seal {
+    pub dmg: u16,
+    pub hurt_at: u64,
+    /// The tick it shuts on; 0 while it is shut.
+    pub open_until: u64,
+}
+
+pub const SEAL_BYTES: usize = 2 + 8 + 8;
+
+impl Seal {
+    pub fn to_bytes(&self) -> [u8; SEAL_BYTES] {
+        let mut b = [0u8; SEAL_BYTES];
+        b[0..2].copy_from_slice(&self.dmg.to_le_bytes());
+        b[2..10].copy_from_slice(&self.hurt_at.to_le_bytes());
+        b[10..18].copy_from_slice(&self.open_until.to_le_bytes());
+        b
+    }
+
+    pub fn from_bytes(b: &[u8; SEAL_BYTES]) -> Self {
+        let u64_at = |i: usize| {
+            let mut w = [0u8; 8];
+            w.copy_from_slice(&b[i..i + 8]);
+            u64::from_le_bytes(w)
+        };
+        Self {
+            dmg: u16::from_le_bytes([b[0], b[1]]),
+            hurt_at: u64_at(2),
+            open_until: u64_at(10),
+        }
+    }
+}
+
+/// What a seal costs and how long a breach lasts (`content/arc.toml`
+/// `[seal]`, baked).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SealDef {
+    /// Structure damage that opens it. Zero is a door nothing opens.
+    pub hp: u16,
+    /// How long it then stands open…
+    pub open_ticks: u32,
+    /// …and how long after the last hit damage short of that is gone.
+    pub mend_ticks: u32,
+}
+
+impl SealDef {
+    pub const INERT: Self = Self {
+        hp: 0,
+        open_ticks: 0,
+        mend_ticks: 0,
+    };
+}
+
+/// Lab `k`'s seal as an address a charge is planted at: a deploy's in the
+/// corner of the build grid, which is sea, so no deployable has it.
+pub const fn seal_addr(k: usize) -> (u16, u16, u8, u8) {
+    (1 + k as u16, 0, 0, SEAL_LOC)
+}
+const SEAL_LOC: u8 = 15;
+
+/// The lab whose seal an address names, if it names one.
+pub fn seal_of(deploy: bool, (cx, cz, level, loc): (u16, u16, u8, u8)) -> Option<usize> {
+    let k = (cx as usize).wrapping_sub(1);
+    (deploy && (cz, level, loc) == (0, 0, SEAL_LOC))
+        .then(|| LABS.get(k)?.seal.map(|_| k))
+        .flatten()
+}
+
+/// Where a seal's leaf stands, world space: its middle on the plane, the
+/// floor under it, and which way is out of what it keeps (a unit vector).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SealAt {
+    pub x: f32,
+    pub z: f32,
+    pub floor_y: f32,
+    pub out: (f32, f32),
+}
+
+impl SealAt {
+    /// The point `out_m` off the leaf's middle on the outer side, `up` over
+    /// the floor.
+    pub fn off(&self, out_m: f32, up: f32) -> (f32, f32, f32) {
+        (
+            self.x + self.out.0 * out_m,
+            self.floor_y + up,
+            self.z + self.out.1 * out_m,
+        )
+    }
+}
+
+/// How far off its middle the leaf's outer face is reached for, metres.
+pub const SEAL_FACE_M: f32 = 0.45;
+
+/// Lab `k`'s seal, if the island has the lab and the lab a seal. Every leaf
+/// is thin along local z.
+pub fn seal_at(marks: &[Landmark], k: usize) -> Option<SealAt> {
+    let lab = LABS.get(k)?;
+    let (m, b, v) = (host(marks, k)?, lab.seal?, lab.vault);
+    let (lx, lz) = ((b[0] + b[3]) * 0.5, (b[2] + b[5]) * 0.5);
+    let side = if lz > (v[2] + v[5]) * 0.5 { 1.0 } else { -1.0 };
+    let (x, z) = landmark::to_world(m, lx, lz);
+    let (ox, oz) = landmark::to_world(m, lx, lz + side);
+    Some(SealAt {
+        x,
+        z,
+        floor_y: m.y + b[1],
+        out: (ox - x, oz - z),
+    })
+}
+
+/// How far a point is from lab `k`'s leaf, metres.
+pub fn seal_dist(marks: &[Landmark], k: usize, x: f32, y: f32, z: f32) -> Option<f32> {
+    let (m, b) = (host(marks, k)?, LABS.get(k)?.seal?);
+    let (lx, lz) = landmark::to_local(m, x, z);
+    let p = [lx, y - m.y, lz];
+    let mut d2 = 0.0;
+    for i in 0..3 {
+        let d = p[i] - p[i].clamp(b[i], b[i + 3]);
+        d2 += d * d;
+    }
+    Some(d2.sqrt())
+}
+
+/// Whether a body with its feet at (`x`, `y`, `z`) is in what lab `k`'s seal
+/// keeps, its doorway not included.
+pub fn in_vault(marks: &[Landmark], k: usize, x: f32, y: f32, z: f32) -> bool {
+    let (Some(m), Some(lab)) = (host(marks, k), LABS.get(k)) else {
+        return false;
+    };
+    let (lx, lz) = landmark::to_local(m, x, z);
+    let (v, y) = (lab.vault, y - m.y);
+    lab.seal.is_some()
+        && (v[0]..=v[3]).contains(&lx)
+        && (v[1] - 0.5..=v[4]).contains(&y)
+        && (v[2]..=v[5]).contains(&lz)
+}
 
 /// The labs' bit of the open mask: their doors stand open while THE SEVERED
 /// GATE does (`works::gate_open_of`), the rule the vaults open by.

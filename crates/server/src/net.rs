@@ -793,6 +793,13 @@ pub fn bake_catalog(
                 hurl_ticks: combat
                     .held_hurl(idx as u16)
                     .map_or(0, |(h, _)| h.windup_ticks),
+                // What refills it (v159), the bake's own pair
+                // (`craft::ChargeDef`).
+                charged_by: item
+                    .charged_by
+                    .as_ref()
+                    .and_then(|c| content.item_index(c))
+                    .map_or(0, |i| i as u8 + 1),
                 gun,
                 // An attachment (v144): its bit and slot off the sim's
                 // table, the view's half (kick, zoom, laser, light) off the

@@ -3666,7 +3666,9 @@ fn the_shipped_wolf_hunts_a_narrower_circle_after_dusk() {
 /// fixture with it.
 #[test]
 fn the_brain_numbers_bake_to_what_the_code_had() {
-    use sim_core::mob::{MobContent, MOB_CARRIER, MOB_PIG, MOB_STAG, MOB_STRAY, MOB_WOLF};
+    use sim_core::mob::{
+        MobContent, MOB_CARRIER, MOB_LURCHER, MOB_PIG, MOB_STAG, MOB_STRAY, MOB_WARDEN, MOB_WOLF,
+    };
     let c = Content::load_dir(&content_dir()).expect("shipped content must load");
     let mc = c.bake_mobs().expect("shipped animals must bake");
     let fx = MobContent::probe_fixture();
@@ -3679,6 +3681,7 @@ fn the_brain_numbers_bake_to_what_the_code_had() {
             d.howl_ticks,
             d.orbit_cm,
             d.sleep_pct,
+            d.ear,
             d.hear,
         )
     };
@@ -3689,6 +3692,8 @@ fn the_brain_numbers_bake_to_what_the_code_had() {
         (MOB_STAG, MOB_PIG),
         (MOB_STRAY, MOB_STRAY),
         (MOB_CARRIER, MOB_CARRIER),
+        (MOB_LURCHER, MOB_LURCHER),
+        (MOB_WARDEN, MOB_WARDEN),
     ] {
         assert_eq!(
             brain(mc.def(kind)),
@@ -5938,7 +5943,7 @@ fn strange_gear_comes_only_out_of_the_vaults() {
         }
         assert!(
             !c.recipes.iter().any(|r| r.output == id),
-            "a recipe makes `{id}`: then it could be mended, and made before the Gate"
+            "a recipe makes `{id}`: then a bench could mend it, and it could be made before the Gate"
         );
     }
     // Every file but the rows that define the gear, and the vault's own table.
@@ -5970,6 +5975,56 @@ fn strange_gear_comes_only_out_of_the_vaults() {
             );
         }
     }
+}
+
+/// **Strange gear runs on what lives in the labs, and on nothing else.** The
+/// Warm Cell drops from exactly the species `lab::dweller` names that live
+/// nowhere else, and no recipe, loot table, offer or second species touches
+/// it; the blade and the helm bake to half a charge a cell.
+#[test]
+fn a_warm_cell_comes_only_out_of_a_lab() {
+    use sim_core::mob;
+    const CELL: &str = "item.strange_cell";
+    let c = Content::load_dir(&content_dir()).expect("shipped content loads");
+    let cell = c.item_index(CELL).expect("the cell is an item");
+    let mc = c.bake_mobs().expect("shipped animals bake");
+    for kind in 0..mob::MOB_KINDS as u8 {
+        let homes: Vec<usize> = (0..sim_core::limits::MAX_MOBS)
+            .filter(|&s| mob::kind_of(s) == kind)
+            .collect();
+        let below = homes.iter().all(|&s| mob::is_lab_slot(s));
+        let drops = mc
+            .def(kind)
+            .loot
+            .iter()
+            .any(|s| s.item == cell && s.count > 0);
+        assert_eq!(drops, below, "species {kind}");
+        assert!(!below || mc.def(kind).per_km2_milli == 0);
+    }
+    for (file, text) in sources() {
+        if matches!(file, "items.toml" | "mobs.toml") {
+            continue;
+        }
+        assert!(!text.contains(&format!("\"{CELL}\"")), "{file} names it");
+    }
+    let cc = c.bake_craft().expect("recipes bake");
+    for id in ["item.strange_blade", "item.strange_helm"] {
+        let gear = c.item_index(id).unwrap();
+        let row = cc.charge_of(gear).expect("it takes a charge");
+        assert_eq!(row.cell, cell);
+        assert_eq!(
+            u32::from(row.points) * 2,
+            c.item(id).unwrap().condition_max,
+            "`{id}`"
+        );
+    }
+    assert_eq!(cc.charges.iter().filter(|r| r.points > 0).count(), 2);
+    refuses(
+        "items.toml",
+        "charge_pct = 50",
+        "charge_pct = 0",
+        "a charge puts back 1–100",
+    );
 }
 
 /// The same, through the sim's own roll: every baked table opened a few

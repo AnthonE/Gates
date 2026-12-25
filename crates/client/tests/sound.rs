@@ -2478,6 +2478,9 @@ fn every_species_speaks_with_its_own_voice() {
                 mob::MOB_STAG | mob::MOB_CARRIER => {
                     assert_eq!(cue, Cue::Bellow, "stag slot {slot} says {cue:?}")
                 }
+                // The labs' two are told from the animals they are drawn from.
+                mob::MOB_LURCHER => assert_eq!(cue, Cue::LurcherClick),
+                mob::MOB_WARDEN => assert_eq!(cue, Cue::WardenGrunt),
                 _ => assert_eq!(cue, Cue::Snort, "pig slot {slot} says {cue:?}"),
             }
         }
@@ -2487,7 +2490,7 @@ fn every_species_speaks_with_its_own_voice() {
             _ => pigs += 1,
         }
     }
-    assert_eq!(seen.len(), 4, "the roster speaks {seen:?} - expected four");
+    assert_eq!(seen.len(), 6, "the roster speaks {seen:?} - expected six");
     assert!(
         wolves > 0 && pigs > 0 && stags > 0,
         "the roster is missing a species"
