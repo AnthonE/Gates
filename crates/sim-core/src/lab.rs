@@ -605,6 +605,17 @@ impl Lab {
         in_rect(r, lx - self.door.0, lz - self.door.1, 0.0)
     }
 
+    /// The blockhouse's inside, the stair's shaft under it: local
+    /// `[x0, z0, x1, z1]`.
+    pub const fn hollow(&self) -> [f32; 4] {
+        [
+            self.door.0 - 1.3,
+            self.door.1,
+            self.door.0 + 1.3,
+            self.door.1 + 9.7,
+        ]
+    }
+
     /// Whether a body at local (`lx`, `lz`), its feet `y` over the base, is
     /// inside the blockhouse or on the stair under it.
     fn in_shaft(&self, lx: f32, y: f32, lz: f32) -> bool {
@@ -910,6 +921,27 @@ pub fn depth(marks: &[Landmark], x: f32, y: f32, z: f32) -> f32 {
         _ => 0.0,
     }
 }
+
+/// How much of a lab's stair someone standing at (`x`, `y`, `z`) looks down,
+/// `0..=1`: all of it from inside the blockhouse, and less over
+/// [`STAIR_SEEN_M`] outside a doorway that stands open.
+pub fn stair_seen(marks: &[Landmark], doors: u32, x: f32, y: f32, z: f32) -> f32 {
+    let Some((m, _, lab, lx, lz)) = at(marks, x, z, 0.0) else {
+        return 0.0;
+    };
+    let (y, dz) = (y - m.y, lz - lab.door.1);
+    if lab.in_shaft(lx, y, lz) {
+        return 1.0;
+    }
+    if doors & LAB_DOOR_BIT == 0 || dz > 0.0 {
+        return 0.0;
+    }
+    let dx = (crate::fmath::fabs(lx - lab.door.0) - 1.3).max(0.0);
+    (1.0 - (dx * dx + dz * dz).sqrt() / STAIR_SEEN_M).max(0.0)
+}
+
+/// How far out of an open doorway its stair is still seen lit, metres.
+const STAIR_SEEN_M: f32 = 8.0;
 
 /// Whether two layers have rock between them: one in a lab's rooms, the
 /// other on the island over it (or in another lab's).

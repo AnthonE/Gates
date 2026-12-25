@@ -676,7 +676,7 @@ pub const NIGHT_AMBIENT_LUX: f32 = 60.0;
 
 /// The ambient left in a lab's rooms, lux: enough to tell a wall from a
 /// doorway between the lamps, whatever the hour or the moon. **(knob)**
-pub const BELOW_AMBIENT_LUX: f32 = NIGHT_AMBIENT_LUX * 0.25;
+pub const BELOW_AMBIENT_LUX: f32 = 200.0;
 
 /// How much of [`NIGHT_AMBIENT_LUX`] a moonless night keeps: starlight and
 /// the air's own glow. Low enough that a new moon is the night a torch is

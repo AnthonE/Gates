@@ -292,7 +292,7 @@ const GAP_RANGE_M: f32 = 9.0 * K;
 
 /// The seams' glow by day and at full night (linear), and what a surge adds.
 const LAPIS_DAY: LinearRgba = LinearRgba::rgb(0.25, 0.55, 1.6);
-const LAPIS_NIGHT: LinearRgba = LinearRgba::rgb(1.0, 2.3, 6.5);
+pub(super) const LAPIS_NIGHT: LinearRgba = LinearRgba::rgb(1.0, 2.3, 6.5);
 const LAPIS_SURGE: LinearRgba = LinearRgba::rgb(2.0, 4.0, 10.0);
 /// One breath of the seams, seconds, and how deep it goes.
 const BREATH_S: f32 = 5.5;

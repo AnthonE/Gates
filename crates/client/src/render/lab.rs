@@ -21,17 +21,24 @@ pub struct LabVisual;
 #[derive(Component)]
 pub struct LabDoor(u32);
 
-/// One of a lab's lamps, by its lumens before the eye's gain.
+/// One of a lab's lamps.
 #[derive(Component)]
-pub struct LabLamp(f32);
+pub struct LabLamp {
+    /// Its lumens before the eye's gain.
+    lumens: f32,
+    /// Over the stair, not in the rooms: seen from the doorway.
+    stair: bool,
+}
 
-/// The labs' lapis lines, which glow by the same gain.
+/// The labs' lapis lines.
 #[derive(Resource)]
 pub struct LabGlow {
     lapis: Handle<StandardMaterial>,
+    /// Their glow by day.
     base: LinearRgba,
-    /// The gain last written, so standing still costs nothing.
-    at: Option<f32>,
+    /// The room lamps', the stair lamps' and the lines' share last written,
+    /// so standing still costs nothing.
+    at: Option<[f32; 3]>,
 }
 
 /// The rooms' lamps: a cold work light. **(knob)**
@@ -103,10 +110,12 @@ pub fn spawn(
             }
         }
         for &(x, y, z, pct) in prefab.lights {
-            let lumens = LAMP_LUMENS * pct as f32 * 0.01;
             commands.spawn((
                 ChildOf(root),
-                LabLamp(lumens),
+                LabLamp {
+                    lumens: LAMP_LUMENS * pct as f32 * 0.01,
+                    stair: y > lab::CEIL_Y,
+                },
                 PointLight {
                     color: LAMP_COLOR,
                     intensity: 0.0,
@@ -135,29 +144,45 @@ pub fn doors(net: NonSend<super::Net>, mut q: Query<(&LabDoor, &mut Visibility)>
     }
 }
 
-/// The lamps and the lapis lines, opened by the dark eye's gain: at their
-/// own lumens the day's exposure draws them black. Only for an eye that has
-/// started down: they cast no shadows, so to one on the court over them they
-/// would light the keep's walls through its floor.
+/// The lamps, opened by the dark eye's gain: at their own lumens the day's
+/// exposure draws them black. They cast no shadows, so the rooms' are out
+/// until the eye has started down, or they would light the court over them
+/// through its floor; a stair's is lit for whoever looks down it. The lapis
+/// lines glow as the town's do at night: they are seen, and light nothing.
+#[allow(clippy::too_many_arguments)]
 pub fn lamps(
     gain: Res<super::rig::FlameGain>,
     weather: Option<Res<super::weather::WeatherNow>>,
+    world: Res<WorldId>,
+    eye: Res<super::Eye>,
+    net: NonSend<super::Net>,
     glow: Option<ResMut<LabGlow>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut q: Query<(&LabLamp, &mut PointLight)>,
 ) {
     let Some(mut glow) = glow else { return };
-    // Full a metre under the host's floor.
     let below = weather.map_or(0.0, |w| w.below);
-    let g = gain.0 * (below * 3.0).min(1.0);
-    if glow.at.is_some_and(|a| (a - g).abs() <= 0.01 * g) {
+    let seen = lab::stair_seen(
+        &world.haven.marks,
+        net.session.core.card_doors,
+        eye.pos.x,
+        eye.pos.y - super::EYE_HEIGHT,
+        eye.pos.z,
+    );
+    // Full a metre under the host's floor.
+    let rooms = gain.0 * (below * 3.0).min(1.0);
+    let now = [rooms, rooms.max(gain.0 * seen), below];
+    if glow
+        .at
+        .is_some_and(|was| (0..3).all(|i| (was[i] - now[i]).abs() <= 0.01 * now[i]))
+    {
         return;
     }
-    glow.at = Some(g);
+    glow.at = Some(now);
     for (lamp, mut l) in q.iter_mut() {
-        l.intensity = lamp.0 * g;
+        l.intensity = lamp.lumens * now[usize::from(lamp.stair)];
     }
     if let Some(m) = materials.get_mut(&glow.lapis) {
-        m.emissive = glow.base * g;
+        m.emissive = glow.base.mix(&super::gate_fx::LAPIS_NIGHT, below);
     }
 }
