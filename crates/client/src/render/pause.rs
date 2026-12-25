@@ -280,7 +280,7 @@ pub fn setup(
                     Verb::Disconnect if guest => LEAVE_GUEST,
                     _ => *detail,
                 };
-                ui::verb_row(root, i + 1, name, detail, *verb);
+                ui::verb_line(root, i + 1, name, detail, *verb);
             }
 
             root.spawn((

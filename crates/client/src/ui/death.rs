@@ -535,6 +535,23 @@ pub fn compass_mark(facing_deg: f32, from: (f32, f32), to: (f32, f32)) -> Compas
     }
 }
 
+/// How far each of the compass's marks moves right to stand clear of the ones
+/// before it, for marks at `(left, width)` px along the row; a width of zero is
+/// a mark that is not up. The leftmost keeps its true bearing.
+pub fn stand_clear<const N: usize>(marks: [(f32, f32); N], gap: f32) -> [f32; N] {
+    let mut order = core::array::from_fn::<usize, N, _>(|i| i);
+    order.sort_by(|&a, &b| marks[a].0.total_cmp(&marks[b].0));
+    let (mut shift, mut free) = ([0.0; N], f32::MIN);
+    for i in order {
+        let (left, width) = marks[i];
+        if width > 0.0 {
+            shift[i] = (free - left).max(0.0);
+            free = left + shift[i] + width + gap;
+        }
+    }
+    shift
+}
+
 /// The compass's short distance: `143m`, `1.2km`.
 pub fn short_distance(m: f32) -> String {
     if m >= 1000.0 {
@@ -547,6 +564,17 @@ pub fn short_distance(m: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two things on one bearing were one unreadable word.
+    #[test]
+    fn marks_on_one_bearing_stand_side_by_side() {
+        let far = (-300.0, 60.0);
+        let marks = [(10.0, 70.0), far, (0.0, 50.0), (4.0, 0.0), (12.0, 40.0)];
+        let s = stand_clear(marks, 6.0);
+        assert_eq!((s[1], s[2], s[3]), (0.0, 0.0, 0.0));
+        assert_eq!(marks[0].0 + s[0], 56.0, "clear of the one at 0");
+        assert_eq!(marks[4].0 + s[4], 132.0, "and the third of the second");
+    }
 
     fn catalog_with(idx: usize, name: &str) -> ItemCatalog {
         let mut c = ItemCatalog::EMPTY;

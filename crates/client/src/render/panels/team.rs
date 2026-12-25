@@ -65,9 +65,9 @@ pub fn build_team(commands: &mut Commands, ui: &Ui, core: &ClientCore) {
                 let who = crate::ui::names::shown(core, team.invite);
                 kit::line(p, format!("{who} invited you to their team."), 13.0, TEXT);
             } else {
-                kit::line(
+                kit::keyed(
                     p,
-                    "You're not on a team. Look at a player and press N to invite them.",
+                    "You're not on a team. Look at a player and press [N] to invite them.",
                     12.0,
                     TEXT_DIM,
                 );

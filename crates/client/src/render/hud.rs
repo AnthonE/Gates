@@ -1779,6 +1779,11 @@ pub struct HudTop;
 #[derive(Component)]
 pub struct HotbarRow;
 
+/// What the hand's aim draws: the crosshair, the prompt under it and the line
+/// bottom left. None of it is up while a panel has the mouse.
+#[derive(Component)]
+pub struct HudHand;
+
 /// Rust's death marker on the compass (operator, 2026-10-15): your last
 /// death, a skull riding the marker row over the bearing number at its
 /// bearing, with how far. Shown from the respawn until the next death moves
@@ -2401,6 +2406,7 @@ pub fn setup(mut commands: Commands, server: Res<AssetServer>) {
     // server list.
     commands.spawn((
         super::WorldEntity,
+        HudHand,
         Plan,
         Node {
             position_type: PositionType::Absolute,
@@ -2495,6 +2501,7 @@ pub fn setup(mut commands: Commands, server: Res<AssetServer>) {
     commands
         .spawn((
             super::WorldEntity,
+            HudHand,
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Percent(CROSSHAIR_CENTRE_PCT),
@@ -2569,6 +2576,7 @@ pub fn setup(mut commands: Commands, server: Res<AssetServer>) {
     // The toasts go further down, over the hotbar.
     commands.spawn((
         super::WorldEntity,
+        HudHand,
         PromptLine,
         Node {
             position_type: PositionType::Absolute,
@@ -2588,6 +2596,7 @@ pub fn setup(mut commands: Commands, server: Res<AssetServer>) {
     commands
         .spawn((
             super::WorldEntity,
+            HudHand,
             PlantInfoLine,
             Node {
                 position_type: PositionType::Absolute,
@@ -4645,6 +4654,28 @@ pub fn beacon_pins(
         if ink.0.alpha() != a {
             ink.0 = ink.0.with_alpha(a);
         }
+    }
+}
+
+/// Marks whose bearings are close stand side by side on the row instead of
+/// over each other. A transform, so that each mark's own system goes on
+/// writing where it truly lies.
+#[allow(clippy::type_complexity)]
+pub fn spread_marks(
+    mut marks: Query<
+        (&Node, &ComputedNode, &Visibility, &mut UiTransform),
+        Or<(With<PinMark>, With<BeaconPin>, With<DeathMark>)>,
+    >,
+) {
+    let mut at = [(0.0, 0.0); COMPASS_PINS + sim_core::limits::MAX_BEACONS + 1];
+    for ((node, laid, vis, _), at) in marks.iter().zip(&mut at) {
+        if let (Val::Px(left), true) = (node.left, *vis != Visibility::Hidden) {
+            *at = (left, laid.size().x * laid.inverse_scale_factor());
+        }
+    }
+    let shift = crate::ui::death::stand_clear(at, 8.0);
+    for ((.., mut turn), px) in marks.iter_mut().zip(shift) {
+        turn.set_if_neq(UiTransform::from_translation(Val2::px(px, 0.0)));
     }
 }
 

@@ -524,12 +524,24 @@ pub fn pop_in(
 
 /// The HUD under a page steps aside: the compass and the arc banner while
 /// the strip is up (it sits where they do — Rust hides its compass the same
-/// way), and the hotbar on the inventory page, whose belt row stands in its
-/// place.
+/// way), the hotbar on the inventory page, whose belt row stands in its
+/// place, and under any panel or wheel the crosshair, the prompt and the
+/// hand's line: the mouse is the panel's, and none of the three is true of it.
+/// The Esc menu and the settings take the top and the hand's marks too.
+#[allow(clippy::type_complexity)]
 pub fn hud_under_pages(
     ui: Res<Ui>,
-    mut top: Query<&mut Visibility, (With<super::hud::HudTop>, Without<super::hud::HotbarRow>)>,
+    screen: Res<State<super::Screen>>,
+    mut top: Query<&mut Visibility, With<super::hud::HudTop>>,
     mut bar: Query<&mut Visibility, (With<super::hud::HotbarRow>, Without<super::hud::HudTop>)>,
+    mut hand: Query<
+        &mut Visibility,
+        (
+            With<super::hud::HudHand>,
+            Without<super::hud::HotbarRow>,
+            Without<super::hud::HudTop>,
+        ),
+    >,
 ) {
     let page = ui.panel.page();
     let show = |hidden: bool| {
@@ -539,7 +551,11 @@ pub fn hud_under_pages(
             Visibility::Inherited
         }
     };
-    let want_top = show(crate::ui::nav::has_strip(page));
+    let away = matches!(
+        screen.get(),
+        super::Screen::Paused | super::Screen::Settings
+    );
+    let want_top = show(away || crate::ui::nav::has_strip(page));
     for mut v in &mut top {
         if *v != want_top {
             *v = want_top;
@@ -549,6 +565,12 @@ pub fn hud_under_pages(
     for mut v in &mut bar {
         if *v != want_bar {
             *v = want_bar;
+        }
+    }
+    let want_hand = show(away || ui.panel != Panel::None);
+    for mut v in &mut hand {
+        if *v != want_hand {
+            *v = want_hand;
         }
     }
 }
@@ -575,6 +597,7 @@ pub struct TipText;
 pub fn tooltip(
     ui: Res<Ui>,
     window: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    scale: Res<UiScale>,
     tips: Query<(&Interaction, &Tip, Option<&inv::SlotCell>)>,
     mut boxes: Query<(&mut Node, &ComputedNode), With<TipBox>>,
     mut texts: Query<&mut Text, With<TipText>>,
@@ -592,7 +615,9 @@ pub fn tooltip(
             .map(|(_, t, _)| t)
     };
     let win = window.single().ok();
-    let at = win.and_then(|w| w.cursor_position().map(|p| (p, w.width(), w.height())));
+    let at = win.and_then(|w| {
+        crate::render::ui::cursor(w, &scale).map(|p| (p, w.width() / scale.0, w.height() / scale.0))
+    });
     let (Some(tip), Some((p, w, h))) = (tip, at) else {
         if node.display != Display::None {
             node.display = Display::None;
@@ -1028,7 +1053,7 @@ pub fn register(app: &mut App) {
                 inv::table_clock,
                 rebuild,
                 inv::ghost_follow,
-                (pop_in, hud_under_pages),
+                pop_in,
                 tooltip,
             )
                 .chain()
@@ -1042,6 +1067,12 @@ pub fn register(app: &mut App) {
                 .before(super::pause::open)
                 .after(super::verbs::resolve)
                 .run_if(in_state(super::Screen::InWorld)),
+        )
+        // On every screen the world is up behind, not the world's own alone:
+        // the Esc menu's lines sat on the compass and the banner.
+        .add_systems(
+            Update,
+            hud_under_pages.after(rebuild).run_if(super::world_running),
         )
         // The tree's status line hears the sim — a node learned, or why not.
         // After the drain, because it reads this frame's `Feed`; before the

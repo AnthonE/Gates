@@ -100,16 +100,24 @@ pub type Inks<'w, 's> = Query<
     (
         &'static CardInk,
         Option<&'static mut TextColor>,
+        Option<&'static mut TextShadow>,
         Option<&'static mut BackgroundColor>,
     ),
 >;
+
+/// The words' shadow at full ink.
+const SHADOW_A: f32 = 0.75;
 
 /// Fade every piece to `alpha`: a line's text, or a rule's or the diamond's
 /// fill. Never both — a UI text carries a background too (`Node` requires
 /// one), and inking it drew the line as a solid bar.
 pub fn paint(alpha: f32, inks: &mut Inks) {
-    for (ink, text, bg) in inks {
+    for (ink, text, shadow, bg) in inks {
         let c = Color::srgba(ink.0[0], ink.0[1], ink.0[2], alpha);
+        // With its shadow, or the card came and went as black words.
+        if let Some(mut s) = shadow {
+            s.color = Color::srgba(0.0, 0.0, 0.0, SHADOW_A * alpha);
+        }
         if let Some(mut t) = text {
             t.0 = c;
         } else if let Some(mut b) = bg {
@@ -225,9 +233,9 @@ fn spawn_card(
     under_ink: [f32; 3],
 ) {
     let clear = |ink: [f32; 3]| TextColor(Color::srgba(ink[0], ink[1], ink[2], 0.0));
-    let shadow = TextShadow {
-        offset: Vec2::splat(2.0),
-        color: Color::srgba(0.0, 0.0, 0.0, 0.75),
+    let shadow = |px: f32| TextShadow {
+        offset: Vec2::splat(px),
+        color: Color::NONE,
     };
     commands
         .spawn((
@@ -251,17 +259,14 @@ fn spawn_card(
                 Text::new(eyebrow),
                 font_bold(15.0),
                 clear(LAPIS),
-                shadow,
+                shadow(2.0),
             ));
             card.spawn((
                 CardInk(title_ink),
                 Text::new(title),
                 font_bold(title_px),
                 clear(title_ink),
-                TextShadow {
-                    offset: Vec2::splat(3.0),
-                    color: Color::srgba(0.0, 0.0, 0.0, 0.7),
-                },
+                shadow(3.0),
             ));
             card.spawn(Node {
                 flex_direction: FlexDirection::Row,
@@ -299,7 +304,7 @@ fn spawn_card(
                 Text::new(under),
                 font(17.0),
                 clear(under_ink),
-                shadow,
+                shadow(2.0),
             ));
         });
 }

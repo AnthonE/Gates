@@ -812,6 +812,10 @@ pub(super) fn puff(
     });
 }
 
+/// How near the top of the screen the countdown goes, per cent: over a crate at
+/// your feet it stood in the compass and the banner under it.
+const WORDS_TOP_PCT: f32 = 16.0;
+
 /// The countdown over the crate, where the camera sees it.
 pub fn crate_words(
     net: NonSend<Net>,
@@ -843,7 +847,8 @@ pub fn crate_words(
                 if text.0 != line {
                     text.0 = line;
                 }
-                ui::place(&mut node, Val::Percent(px.x), Val::Percent(px.y));
+                let y = px.y.max(WORDS_TOP_PCT);
+                ui::place(&mut node, Val::Percent(px.x), Val::Percent(y));
                 vis.set_if_neq(Visibility::Inherited);
             }
             None => {

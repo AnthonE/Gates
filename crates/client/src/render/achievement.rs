@@ -57,6 +57,9 @@ pub struct PopState {
     showing: bool,
 }
 
+/// Under the strip a page puts across the top, whose last tab it covered.
+const TOP_PX: f32 = super::panels::STRIP_TOP_PX + super::panels::STRIP_BUTTON_H + 8.0;
+
 /// How visible the popup is `age` seconds in, and how far it has slid: both
 /// 0 to 1.
 pub fn beat(age: f32) -> (f32, f32) {
@@ -201,7 +204,7 @@ fn spawn_popup(commands: &mut Commands, a: &protocol::Achieved, icons: Option<&I
             PopEdge(EDGE),
             Node {
                 position_type: PositionType::Absolute,
-                top: Val::Px(24.0),
+                top: Val::Px(TOP_PX),
                 right: Val::Px(24.0 - SLIDE_PX),
                 width: Val::Px(WIDTH_PX),
                 flex_direction: FlexDirection::Row,

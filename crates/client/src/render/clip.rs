@@ -88,7 +88,10 @@ fn hand_over(tape: Vec<u8>, held: f64, screen: Option<u32>, toast: &mut super::h
         film.stdout(std::process::Stdio::null()).spawn()
     });
     match drawn {
-        Ok(_) => toast.say(format!("clip: the last {held:.0} s — {name} → .mp4")),
+        Ok(_) => toast.say(format!(
+            "clip: the last {held:.0} s, being made into {}",
+            name.replace(".rec", ".mp4")
+        )),
         Err(e) => {
             error!("gates: cannot start the clip's film: {e}");
             toast.say(format!(

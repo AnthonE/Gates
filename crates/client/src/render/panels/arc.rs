@@ -24,10 +24,11 @@ use client_core::arc::WorkView;
 use client_core::core::ClientCore;
 use sim_core::works::{
     ARG_ALL, NO_UNLOCK, OP_DEPOSIT, OP_EXTRACT, OP_FUEL, WORK_COUNTDOWN, WORK_LIT, WORK_OPEN,
+    WORK_SEALED,
 };
 
 const WORK_W: f32 = 680.0;
-const ISLAND_W: f32 = 640.0;
+const ISLAND_W: f32 = 860.0;
 /// A standings board's column, and the gap between two: two to a row.
 const BOARD_W: f32 = 296.0;
 const BOARD_GAP: f32 = 12.0;
@@ -418,6 +419,9 @@ fn name_bar(r: &mut ChildSpawnerCommands, name: String, pm: u32, fill: Color) {
     .with_children(|c| {
         c.spawn((
             Text::new(name.to_uppercase()),
+            // One line: a name of three words was measured as three, and its
+            // row stood taller than the rest.
+            TextLayout::new_with_no_wrap(),
             super::font_bold(13.0),
             TextColor(TEXT),
             Pickable::IGNORE,
@@ -658,41 +662,26 @@ fn works(p: &mut ChildSpawnerCommands, core: &ClientCore) {
         12.0,
         TEXT_DIM,
     );
-    let mut any = false;
-    for (k, w) in arc.known() {
-        any = true;
-        kit::section(p, w.name());
-        let state = WorkClock {
-            work: k as u8,
-            says: Says::State,
-        };
-        p.spawn((
-            Text::new(state.line(w, now(core))),
-            super::font_bold(13.0),
-            TextColor(TEXT),
-            state,
-        ));
-        match w.state {
-            WORK_COUNTDOWN => kit::bar_with(
-                p,
-                words::countdown_pm(w, now(core)).unwrap_or(0),
-                BAR_TANK,
-                None,
-                WorkFill(k as u8),
-            ),
-            WORK_LIT if w.def.fuel_max > 0 => kit::bar(p, words::tank_pct(w) * 10, BAR_TANK, None),
-            WORK_LIT => {}
-            _ => kit::bar(p, w.progress_pm(), BAR_FILL, None),
+    // Two works a row, as the boards are: seven in one column ran off the foot
+    // of the card, the last of them and what the island holds with it.
+    p.spawn(Node {
+        display: Display::Grid,
+        grid_template_columns: RepeatedGridTrack::flex(2, 1.0),
+        column_gap: Val::Px(24.0),
+        ..default()
+    })
+    .with_children(|grid| {
+        for (k, w) in arc.known() {
+            grid.spawn(Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(5.0),
+                min_width: Val::Px(0.0),
+                ..default()
+            })
+            .with_children(|p| work_card(p, core, k, w));
         }
-        let gives = words::gives_line(w);
-        if !gives.is_empty() {
-            kit::line(p, format!("gives everyone  {gives}"), 12.0, LINE_HOT);
-        }
-        if let Some(share) = words::share_line(w) {
-            kit::line(p, share, 11.0, TEXT_DIM);
-        }
-    }
-    if !any {
+    });
+    if arc.known().next().is_none() {
         kit::line(p, "no work has woken on this island yet", 13.0, TEXT_DIM);
     }
     kit::section(p, "THE ISLAND HOLDS");
@@ -709,6 +698,40 @@ fn works(p: &mut ChildSpawnerCommands, core: &ClientCore) {
         kit::line(p, "nothing yet — it starts broken", 12.0, TEXT_DIM);
     } else {
         kit::strong(p, held.join("  ·  "), 13.0, TEXT);
+    }
+}
+
+/// One work on the page: its name, its state, how full it is and what it gives.
+fn work_card(p: &mut ChildSpawnerCommands, core: &ClientCore, k: usize, w: &WorkView) {
+    kit::section(p, w.name());
+    let state = WorkClock {
+        work: k as u8,
+        says: Says::State,
+    };
+    p.spawn((
+        Text::new(state.line(w, now(core))),
+        super::font_bold(13.0),
+        TextColor(TEXT),
+        state,
+    ));
+    match w.state {
+        WORK_COUNTDOWN => kit::bar_with(
+            p,
+            words::countdown_pm(w, now(core)).unwrap_or(0),
+            BAR_TANK,
+            None,
+            WorkFill(k as u8),
+        ),
+        WORK_LIT if w.def.fuel_max > 0 => kit::bar(p, words::tank_pct(w) * 10, BAR_TANK, None),
+        WORK_LIT | WORK_SEALED => {}
+        _ => kit::bar(p, w.progress_pm(), BAR_FILL, None),
+    }
+    let gives = words::gives_line(w);
+    if !gives.is_empty() {
+        kit::line(p, format!("gives everyone  {gives}"), 12.0, LINE_HOT);
+    }
+    if let Some(share) = words::share_line(w) {
+        kit::line(p, share, 11.0, TEXT_DIM);
     }
 }
 
