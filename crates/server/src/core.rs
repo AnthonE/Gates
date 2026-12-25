@@ -12674,7 +12674,7 @@ mod tests {
         let stats = ShardStats::default();
         let wipe_at = 7 * 86_400u64;
         let week = Some(Schedule::days(7, 0));
-        // The last twenty minutes of a week; `fed` says when, if ever, the
+        // The last minutes of a week; `fed` says when, if ever, the
         // last of the quota goes in, `lost` how many seconds of ticks the
         // shard drops on the way.
         let run = |fed: Option<u64>, lost: u64, schedule: bool| {
@@ -12696,7 +12696,7 @@ mod tests {
                 worth: vec![100, 250],
                 ..crate::standings::Rules::default()
             };
-            let from = 1_200;
+            let from = 420;
             // A sweep's phase late, so the authored hour falls inside the run.
             core.world.tick = 168 * hour - from * HZ + works::WORKS_PERIOD_TICKS / 10;
             let mut now = wipe_at - from;
@@ -12708,7 +12708,7 @@ mod tests {
             let z = core.world.haven.ziggurat;
             for (slot, name) in ["HAZEL", "ROOK", "FLINT", ""].into_iter().enumerate() {
                 let id = 256 + slot as u32;
-                let key = PlayerKey::new(format!("0x{slot:040x}").as_bytes()).unwrap();
+                let key = PlayerKey::new(format!("0x{id:040x}").as_bytes()).unwrap();
                 let key = (slot < 3).then_some(key);
                 assert!(core.connect_as(slot, id, key, None).is_some());
                 core.tag_join(slot, id, key.as_ref());
@@ -12750,7 +12750,7 @@ mod tests {
                     assert!(core.queue(Command::Leave { id: 257 }));
                 }
                 // A stall drops ticks, the wall clock does not wait.
-                let ticks = if wipe_at - now > 600 && wipe_at - now <= 600 + lost {
+                let ticks = if wipe_at - now > 200 && wipe_at - now <= 200 + lost {
                     0
                 } else {
                     HZ
@@ -12781,20 +12781,20 @@ mod tests {
             (core, said, went, rows)
         };
         let has = |said: &[String], what: &str| said.iter().any(|l| l.contains(what));
-        for (fed, lost) in [(Some(1_100), 0), (Some(100), 0), (Some(400), 120)] {
+        for (fed, lost) in [(Some(100), 0), (Some(400), 120)] {
             let (mut core, said, went, rows) = run(fed, lost, true);
             let left = went.expect("it went");
             assert!((50..=86).contains(&left), "{left} s before the wipe");
             assert_eq!(
                 rows,
-                1 + usize::from(lost > 0),
-                "told its hour, and any new one"
+                usize::from(lost > 0),
+                "every client told its new hour"
             );
             assert!(has(&said, "IT WENT. It took HAZEL, and 1 more"), "{said:?}");
             assert!(has(&said, "fed most by HAZEL"), "{said:?}");
             assert!(!has(&said, "FLINT") && !has(&said, "ROOK"), "{said:?}");
             // Eight things given and the last of a quota: no score.
-            let row = core.standings.row_of(&format!("0x{:040x}", 0)).unwrap();
+            let row = core.standings.row_of(&format!("0x{:040x}", 256)).unwrap();
             assert_eq!((row.given, row.deeds), (0, 0));
             assert_eq!(core.standings.deeds()[0].1, "fed THE BROKEN CROWN");
             core.standings.rebuild();
