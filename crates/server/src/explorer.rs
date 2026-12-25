@@ -302,12 +302,18 @@ impl Strike {
 
 /// Failures of this goal for this reason are not counted: what flight, a
 /// fight and a meal answer is still there, and a look round that found
-/// nothing here is another place's look next time.
+/// nothing here is another place's look next time (a supply run's is not:
+/// two farmers looked for ore a day each out of two).
 fn never_struck(goal: Goal, why: Why) -> bool {
     matches!(
         goal,
         Goal::Flee | Goal::Fight | Goal::Eat | Goal::Drink | Goal::Heal | Goal::JoinTeam
-    ) || (why == Why::NotFound && Kind::of_goal(goal).is_some())
+    ) || (why == Why::NotFound
+        && Kind::of_goal(goal).is_some()
+        && !matches!(
+            goal,
+            Goal::SupplyWood | Goal::SupplyStone | Goal::SupplyOre | Goal::SupplyHemp
+        ))
 }
 /// A loot run reports back after this long.
 pub const LOOT_GOAL_SECS: u32 = 240;

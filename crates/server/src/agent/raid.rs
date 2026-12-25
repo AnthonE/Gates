@@ -1317,9 +1317,9 @@ impl RaidJob {
         let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
         if let Some((at, lid)) = self.chest {
             let key = box_key(at.cx, at.cz, at.level, at.loc);
-            let (eye, look) = box_look(core, seed, haven, at, body);
+            let looked = box_look(core, seed, haven, at, body);
             let intent = Intent {
-                look: Look::Point(look),
+                look: Look::Point(looked.at),
                 ..Intent::IDLE
             };
             match lid {
@@ -1367,9 +1367,8 @@ impl RaidJob {
                             at,
                             0.0,
                             Some(Looked {
-                                eye,
                                 pitch: hands.view().1,
-                                at: look,
+                                ..looked
                             }),
                         )
                     {

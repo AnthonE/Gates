@@ -1241,9 +1241,9 @@ impl HomeJob {
             return Deliver::IDLE;
         }
         let key = box_key(chest.cx, chest.cz, chest.level, chest.loc);
-        let (eye, look) = box_look(core, seed, haven, chest, body);
+        let looked = box_look(core, seed, haven, chest, body);
         let intent = Intent {
-            look: Look::Point(look),
+            look: Look::Point(looked.at),
             ..Intent::IDLE
         };
         let go = Deliver::Door(Through::Go(intent));
@@ -1265,9 +1265,8 @@ impl HomeJob {
                         chest,
                         0.0,
                         Some(Looked {
-                            eye,
                             pitch: hands.view().1,
-                            at: look,
+                            ..looked
                         }),
                     )
                 {

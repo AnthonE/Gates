@@ -33,9 +33,10 @@
 //! own doors is [`Passage`], a fixed walk through the airlock that opens
 //! each door on the way and shuts it behind.
 
+use crate::agent::crown;
 use crate::agent::hands::Hands;
 use crate::agent::home::{self, Home, HOLD_TICKS};
-use crate::agent::intent::{yaw_toward, Intent, Look};
+use crate::agent::intent::{pitch_toward, yaw_toward, Intent, Look};
 use crate::agent::lock::LockCode;
 use crate::agent::oven::Keep;
 use crate::agent::route::{Route, Step};
@@ -116,15 +117,23 @@ pub enum Milestone {
     Revolver,
     /// A roadsign vest (a blueprint), worn.
     Roadsign,
-    /// The walls in metal, a storey at a time: the rest of the week's work,
-    /// turn about with the works, the shop and the crown.
+    /// From here on, the rest of the week's work, turn about with the works,
+    /// the shop and the crown. A third storey over the whole of it, in stone.
+    Third,
+    /// The first two storeys' walls in metal.
     Metal,
+    /// A fourth storey, the last.
+    Fourth,
+    /// The walls of the upper two in metal.
+    Crest,
+    /// A keg of powder put by, for the last day's work.
+    Keg,
     /// Everything this body builds and makes for itself.
     Done,
 }
 
 impl Milestone {
-    pub const ALL: [Milestone; 20] = [
+    pub const ALL: [Milestone; 24] = [
         Milestone::Shell,
         Milestone::Doors,
         Milestone::Upstairs,
@@ -143,7 +152,11 @@ impl Milestone {
         Milestone::Gunpowder,
         Milestone::Revolver,
         Milestone::Roadsign,
+        Milestone::Third,
         Milestone::Metal,
+        Milestone::Fourth,
+        Milestone::Crest,
+        Milestone::Keg,
         Milestone::Done,
     ];
 
@@ -167,7 +180,11 @@ impl Milestone {
             Milestone::Gunpowder => "gunpowder",
             Milestone::Revolver => "revolver",
             Milestone::Roadsign => "roadsign_armor",
+            Milestone::Third => "third_storey",
             Milestone::Metal => "metal_walls",
+            Milestone::Fourth => "fourth_storey",
+            Milestone::Crest => "metal_tower",
+            Milestone::Keg => "powder_keg",
             Milestone::Done => "done",
         }
     }
@@ -179,10 +196,10 @@ impl Milestone {
             && !matches!(self, Milestone::Yard | Milestone::Loft)
     }
 
-    /// The base and the gear stand: what is left is its walls' next grade,
+    /// The base and the gear stand: what is left is what the base grows by,
     /// and the crew is free for the rest of the island.
     pub fn settled(self) -> bool {
-        self >= Milestone::Metal
+        self >= Milestone::Third
     }
 }
 
@@ -201,6 +218,9 @@ pub const KEY_LOCK_ITEM: &str = "Key Lock";
 pub const METAL_DOOR_ITEM: &str = "Metal Door";
 /// Boxes a base has.
 pub const BOXES: usize = 2;
+/// Powder put by for the last day, units: a base's sulfur otherwise lies in
+/// its box all week.
+const KEG: u32 = 500;
 /// Where the second one stands ([`Op::Shelf`]): along the stair cell's back
 /// wall, the first in front of it.
 const SHELF_POSE: sim_core::footprint::Pose = sim_core::footprint::Pose {
@@ -289,9 +309,9 @@ fn on_plot(plan: &BasePlan, cx: u16, cz: u16) -> bool {
 /// the blueprint's code locks wait for fragments, and a door anybody can
 /// open is no door. An optional op holds no milestone back: it is done when
 /// the pack pays for it on top of what the milestone in hand costs. Last,
-/// the walls in metal, one at a time. Thirty-six pieces at the most, so eleven crews
-/// come to some four hundred of the island's thousands (`limits.rs`).
-const LATER: [(Op, i8, i8, u8, u8, Milestone, bool); 66] = [
+/// two storeys more, the walls in metal, and a keg of powder. Sixty pieces at
+/// the most, so eleven crews come to 660 of the island's 32,768 (`limits.rs`).
+const LATER: [(Op, i8, i8, u8, u8, Milestone, bool); 107] = [
     (Op::Shelf, 1, 0, 0, LOC_PLANE, Milestone::Doors, false),
     (
         Op::Lock(KEY_LOCK_ITEM),
@@ -648,6 +668,114 @@ const LATER: [(Op, i8, i8, u8, u8, Milestone, bool); 66] = [
         false,
     ),
     (
+        Op::Raise(Part::Wall, MAT_STONE),
+        0,
+        0,
+        2,
+        LOC_EDGE_XLO,
+        Milestone::Third,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        0,
+        -1,
+        2,
+        LOC_EDGE_XLO,
+        Milestone::Third,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        2,
+        0,
+        2,
+        LOC_EDGE_XLO,
+        Milestone::Third,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        2,
+        -1,
+        2,
+        LOC_EDGE_XLO,
+        Milestone::Third,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        0,
+        1,
+        2,
+        LOC_EDGE_ZLO,
+        Milestone::Third,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        1,
+        1,
+        2,
+        LOC_EDGE_ZLO,
+        Milestone::Third,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        0,
+        -1,
+        2,
+        LOC_EDGE_ZLO,
+        Milestone::Third,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        1,
+        -1,
+        2,
+        LOC_EDGE_ZLO,
+        Milestone::Third,
+        false,
+    ),
+    (
+        Op::Raise(Part::Roof, MAT_STONE),
+        0,
+        0,
+        3,
+        LOC_PLANE,
+        Milestone::Third,
+        false,
+    ),
+    (
+        Op::Raise(Part::Roof, MAT_STONE),
+        1,
+        0,
+        3,
+        LOC_PLANE,
+        Milestone::Third,
+        false,
+    ),
+    (
+        Op::Raise(Part::Roof, MAT_STONE),
+        0,
+        -1,
+        3,
+        LOC_PLANE,
+        Milestone::Third,
+        false,
+    ),
+    (
+        Op::Raise(Part::Roof, MAT_STONE),
+        1,
+        -1,
+        3,
+        LOC_PLANE,
+        Milestone::Third,
+        false,
+    ),
+    (
         Op::Grade(MAT_METAL),
         1,
         1,
@@ -852,6 +980,267 @@ const LATER: [(Op, i8, i8, u8, u8, Milestone, bool); 66] = [
         1,
         LOC_EDGE_XLO,
         Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        0,
+        0,
+        3,
+        LOC_EDGE_XLO,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        0,
+        -1,
+        3,
+        LOC_EDGE_XLO,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        2,
+        0,
+        3,
+        LOC_EDGE_XLO,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        2,
+        -1,
+        3,
+        LOC_EDGE_XLO,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        0,
+        1,
+        3,
+        LOC_EDGE_ZLO,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        1,
+        1,
+        3,
+        LOC_EDGE_ZLO,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        0,
+        -1,
+        3,
+        LOC_EDGE_ZLO,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        1,
+        -1,
+        3,
+        LOC_EDGE_ZLO,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Raise(Part::Roof, MAT_STONE),
+        0,
+        0,
+        4,
+        LOC_PLANE,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Raise(Part::Roof, MAT_STONE),
+        1,
+        0,
+        4,
+        LOC_PLANE,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Raise(Part::Roof, MAT_STONE),
+        0,
+        -1,
+        4,
+        LOC_PLANE,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Raise(Part::Roof, MAT_STONE),
+        1,
+        -1,
+        4,
+        LOC_PLANE,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        0,
+        2,
+        LOC_EDGE_XLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        -1,
+        2,
+        LOC_EDGE_XLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        2,
+        0,
+        2,
+        LOC_EDGE_XLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        2,
+        -1,
+        2,
+        LOC_EDGE_XLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        1,
+        2,
+        LOC_EDGE_ZLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        1,
+        1,
+        2,
+        LOC_EDGE_ZLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        -1,
+        2,
+        LOC_EDGE_ZLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        1,
+        -1,
+        2,
+        LOC_EDGE_ZLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        0,
+        3,
+        LOC_EDGE_XLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        -1,
+        3,
+        LOC_EDGE_XLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        2,
+        0,
+        3,
+        LOC_EDGE_XLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        2,
+        -1,
+        3,
+        LOC_EDGE_XLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        1,
+        3,
+        LOC_EDGE_ZLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        1,
+        1,
+        3,
+        LOC_EDGE_ZLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        -1,
+        3,
+        LOC_EDGE_ZLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        1,
+        -1,
+        3,
+        LOC_EDGE_ZLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Make(crown::POWDER, KEG),
+        0,
+        0,
+        0,
+        0,
+        Milestone::Keg,
         false,
     ),
 ];
@@ -1114,6 +1503,22 @@ fn addr(plan: &BasePlan, s: &Spec) -> OpAddr {
         cz,
         level: s.level,
         loc: s.loc,
+    }
+}
+
+/// On the last day, what the boxes hold of what the crown still takes comes
+/// out of them, to go up.
+fn for_crown(core: &ClientCore, stored: &Ledger, bill: &mut Bill) {
+    let Some((_, w, _)) = crown::awake(core) else {
+        return;
+    };
+    let mut asked = [(0u16, 0u32); sim_core::limits::MAX_WORK_INPUTS];
+    let n = crate::agent::gate::work_needs(w, &mut asked);
+    for &(item, left) in &asked[..n] {
+        let boxed = stored.units(item);
+        if boxed > 0 {
+            bill.add(item, left.min(boxed.saturating_add(count(core, item))));
+        }
     }
 }
 
@@ -2024,18 +2429,21 @@ pub(crate) fn e_picks_by(
 
 /// The look a press of `E` is made along, for [`e_picks_along`]: the eye,
 /// the view's pitch (its yaw is the press's own), and the point the press
-/// means, at the middle of a thing [`LOOKED_SPAN_M`] tall.
+/// means, on a thing [`LOOKED_TALL_M`] tall.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Looked {
     pub eye: [f32; 3],
     pub pitch: u8,
     pub at: [f32; 3],
+    /// What the thing stands on.
+    pub floor: f32,
 }
 
 /// [`e_picks_by`], with the eye's ray: the human client's pick when it has
 /// an eye (`client::ui::interact::resolve`). The ray must meet the thing,
-/// and a bag is a rival only where the ray meets it no later than it meets
-/// the thing (the ray's first hit): a body lying in front of a box is under
+/// and a bag, or a thing that stands on the same floor, is a rival only
+/// where the ray meets it no later than it meets the thing (the ray's first
+/// hit): the second box is taken over the first, and a body lying in front of a box is under
 /// that look, not on it (#533, #540), and a box walked up to with the eyes
 /// still level is not looked at.
 pub(crate) fn e_picks_along(
@@ -2066,9 +2474,8 @@ pub(crate) fn e_picks_along(
             let rect = deploy_rec(core, door).and_then(|d| d.rect(deploy_def(core, d.row)?.arch));
             match rect {
                 Some(rect) => {
-                    let (lo, hi) = LOOKED_SPAN_M;
                     let Some(t) =
-                        client::ui::interact::sight_hit(s, &rect, l.at[1] - lo, l.at[1] + hi)
+                        client::ui::interact::sight_hit(s, &rect, l.floor, l.floor + LOOKED_TALL_M)
                     else {
                         return false;
                     };
@@ -2096,6 +2503,24 @@ pub(crate) fn e_picks_along(
         );
         let rect = sim_core::footprint::Rect::new(bx, bz, r, r, 0);
         client::ui::interact::sight_hit(sight, &rect, by, by + h).is_some_and(|t| t <= target_t)
+    };
+    // Something placed freely that the look clears: a box in front of a box.
+    let cleared = |d: &sim_core::deploy::DeployRec| -> bool {
+        let (Some(sight), Some(target_t), Some(l)) = (sight.as_ref(), target_t, looked) else {
+            return false;
+        };
+        let Some(arch) = deploy_def(core, d.row).map(|def| def.arch) else {
+            return false;
+        };
+        let Some(rect) = d.rect(arch).filter(|_| d.level == door.level) else {
+            return false;
+        };
+        let floor = l.floor;
+        let tall = sim_core::deploy::solid_vol(arch)
+            .map(|v| v.1)
+            .or(sim_core::deploy::low_h(arch));
+        client::ui::interact::sight_hit(sight, &rect, floor, floor + tall.unwrap_or(0.0))
+            .is_none_or(|t| t > target_t)
     };
     let (fx, fz) = sim_core::yaw_dir(yaw);
     // The client's `E` reach (`interact::REACH_M`): a station's, and a
@@ -2132,6 +2557,7 @@ pub(crate) fn e_picks_along(
     let deploys = core.deploys.entries().iter().filter(|d| {
         (d.cx, d.cz, d.level, d.loc) != (door.cx, door.cz, door.level, door.loc)
             && in_reach(d.cx, d.cz, d.level, d.loc)
+            && !cleared(d)
     });
     let rivals = deploys
         .map(|d| {
@@ -2165,10 +2591,8 @@ pub(crate) fn e_picks_along(
     true
 }
 
-/// What [`e_picks_along`] takes a looked-at thing to span about its look
-/// point, `(below, above)` metres: a box 0.65 m tall looked at from
-/// `supply`'s lift, a little over a third of the way up.
-pub(crate) const LOOKED_SPAN_M: (f32, f32) = (0.35, 0.3);
+/// How tall [`e_picks_along`] takes a looked-at thing to be, metres: a box.
+const LOOKED_TALL_M: f32 = 0.65;
 
 /// A bag's place in `E`'s tiebreak.
 const E_RANK_BAG: u8 = 2;
@@ -2232,35 +2656,56 @@ pub(crate) fn aim_point(
         .unwrap_or([px, py, pz])
 }
 
-/// Where a box is looked at from (`x`, `z`) to press `E` on it, and the
-/// eye that looks: [`aim_point`], lifted on the ground floor from a hand
-/// over the floor to about the box's middle. Looked at along the floor, the
-/// ray ran through a body lying in front of the box, which `E` then took
-/// (#533, #540). Pass the pair to [`e_picks_along`].
+/// The look at a box from (`x`, `z`) to press `E` on it: [`aim_point`],
+/// lifted on the ground floor from a hand over the floor to about the box's
+/// middle, or as much higher as clears a box in front of it. Looked at along
+/// the floor, the ray ran through a body lying in front of the box, which `E`
+/// then took (#533, #540). For [`e_picks_along`], with the pitch the hands
+/// have got to.
 pub(crate) fn box_look(
     core: &ClientCore,
     seed: u64,
     haven: &Haven,
     at: OpAddr,
     body: &protocol::EntityState,
-) -> ([f32; 3], [f32; 3]) {
+) -> Looked {
     let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
-    let mut look = aim_point(core, seed, haven, at, x, z);
-    if at.level == 0 {
-        look[1] += BOX_LOOK_LIFT_M;
-    }
+    let low = aim_point(core, seed, haven, at, x, z);
     let eye = [
         x,
         body.qy as f32 * sim_core::movement::POS_Y_Q + crate::agent::tracks::eye_m(false),
         z,
     ];
-    (eye, look)
+    let looked = |lift: f32| {
+        let look = [low[0], low[1] + lift, low[2]];
+        let run = (look[0] - x).hypot(look[2] - z);
+        Looked {
+            eye,
+            pitch: pitch_toward(look[1] - eye[1], run),
+            at: look,
+            floor: low[1] - BOX_HAND_M,
+        }
+    };
+    if at.level != 0 {
+        return Looked {
+            floor: low[1] - 0.35,
+            ..looked(0.0)
+        };
+    }
+    let yaw = yaw_toward(low[0] - x, low[2] - z);
+    BOX_LOOK_LIFTS_M
+        .into_iter()
+        .map(looked)
+        .find(|&l| e_picks_along(core, x, z, yaw, at, 0.0, Some(l)))
+        .unwrap_or(looked(BOX_LOOK_LIFTS_M[0]))
 }
 
-/// How far above where a ground-floor box is looked at (`look_point`, a
-/// hand above its floor) [`box_look`] looks: to about the middle of a box
-/// 0.65 m tall, where the eye's ray clears what lies in front of it.
-const BOX_LOOK_LIFT_M: f32 = 0.25;
+/// How far over its floor `look_point` has a thing on the ground floor.
+const BOX_HAND_M: f32 = 0.1;
+/// How far above that [`box_look`] looks: to about the middle of a box
+/// 0.65 m tall, where the eye's ray clears what lies in front of it, then
+/// nearer its lid.
+const BOX_LOOK_LIFTS_M: [f32; 3] = [0.25, 0.4, 0.5];
 
 /// The plot cell's far corner, where the core, the stair cell and the
 /// airlock meet.
@@ -3165,6 +3610,7 @@ impl Builder {
         let mut n = 0;
         let mut bill = self.with_spare(core, &plan, milestone, self.bill(core, milestone, stored));
         self.rearm(core, stored, &mut bill);
+        for_crown(core, stored, &mut bill);
         let mut take_out = false;
         for &(item, units) in &bill.rows[..bill.n] {
             let carried = count(core, item);
@@ -3204,6 +3650,9 @@ impl Builder {
             let Op::Make(name, want) = spec(i).op else {
                 continue;
             };
+            if name == crown::POWDER {
+                continue;
+            }
             let Some(item) = item_named(core, name).filter(|_| self.done.has(i)) else {
                 continue;
             };
@@ -5184,8 +5633,19 @@ mod tests {
         }
         // The second bench, in the first one's place.
         assert_eq!(seen[Milestone::Bench2 as usize], 1);
-        // Every wall and doorway of it in metal, and nothing after that.
+        // Two storeys more, every wall and doorway in metal, a keg of
+        // powder, and nothing after that.
+        assert_eq!(seen[Milestone::Third as usize], 12);
         assert_eq!(seen[Milestone::Metal as usize], 23);
+        assert_eq!(seen[Milestone::Fourth as usize], 12);
+        assert_eq!(seen[Milestone::Crest as usize], 16);
+        assert_eq!(seen[Milestone::Keg as usize], 1);
+        let laid = |i: &usize| matches!(spec(*i).op, Op::Piece(_) | Op::Raise(..));
+        let pieces = (0..OPS)
+            .filter(|i| spec(*i).stage.is_some())
+            .filter(laid)
+            .count();
+        assert_eq!(pieces, 60, "what a crew's base comes to");
         assert_eq!(seen[Milestone::Done as usize], 0);
         // Every gear milestone has work, and a blueprint is learned before
         // what it teaches is made.
@@ -5749,6 +6209,26 @@ mod tests {
             let p = aim_point(&core, 1, &haven, at, x, z);
             let yaw = yaw_toward(p[0] - x, p[2] - z);
             assert!(e_picks_by(&core, x, z, yaw, at, PRESS_SLACK_M), "{at:?}");
+        }
+        // And from the door's side, one behind the other, by looking at it:
+        // a crew left its loads at the first box and turned back from the
+        // second five hundred times in two days.
+        let c = corner(&plan);
+        let (x, z) = (c[0] + 1.5, c[1] - 0.5);
+        let floor = terrain::ground(1, &haven, x, z);
+        let body = protocol::EntityState {
+            qx: sim_core::movement::quant_xz(x),
+            qy: sim_core::movement::quant_y(floor),
+            qz: sim_core::movement::quant_xz(z),
+            ..Default::default()
+        };
+        for at in boxes {
+            let looked = box_look(&core, 1, &haven, at, &body);
+            let yaw = yaw_toward(looked.at[0] - x, looked.at[2] - z);
+            assert!(
+                e_picks_along(&core, x, z, yaw, at, 0.0, Some(looked)),
+                "{at:?}"
+            );
         }
     }
 
