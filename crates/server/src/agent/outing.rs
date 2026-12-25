@@ -7,11 +7,14 @@
 use crate::agent::claim::VAULT;
 use crate::agent::convoy::Side;
 use crate::agent::society::Role;
-use crate::mind::{pct, Goal, Name, Outcome, Summary, SCRIPTED_TRIP_METER_PCT};
+use crate::mind::{pct, Goal, Name, Outcome, Summary};
 
 /// A guard this hurt goes in with the rest: a stray bites twice for what is
 /// left of it.
 const GUARD_OUT_HP_PCT: u32 = 60;
+/// The least food and water it goes out on: a quarter of an hour, which is
+/// the longest of these, takes an eighth of a whole body's water.
+const OUT_METER_PCT: u32 = 25;
 
 /// What the island is doing round this body, for the playbook.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -87,13 +90,19 @@ pub fn out(s: &Summary) -> Option<(Goal, &'static str)> {
     };
     let least = pct(s.food, s.food_max).min(pct(s.water, s.water_max));
     let going = s.current.is_some_and(|c| c.goal == goal);
-    (s.offers(goal) && (going || least >= SCRIPTED_TRIP_METER_PCT)).then_some((goal, why))
+    (s.offers(goal) && (going || least >= OUT_METER_PCT)).then_some((goal, why))
+}
+
+/// It is out for one now.
+pub fn under_way(s: &Summary) -> bool {
+    s.current
+        .is_some_and(|c| matches!(c.goal, Goal::Escort | Goal::Ambush | Goal::Claim(_)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mind::Sighting;
+    use crate::mind::{Scripted, Sighting};
 
     fn summary(role: Role) -> Summary {
         let mut s = Summary::EMPTY;
@@ -154,7 +163,7 @@ mod tests {
         assert_eq!(out(&s), None, "no side in it");
         s.abroad.side = Some(Side::Ambush);
         assert_eq!(out(&s).map(|p| p.0), Some(Goal::Ambush));
-        s.food = 40;
+        s.food = 20;
         assert_eq!(out(&s), None, "hungry");
         s.current = Some(crate::mind::Report {
             goal: Goal::Ambush,
@@ -164,6 +173,12 @@ mod tests {
             by: crate::mind::By::Mind,
         });
         assert!(out(&s).is_some(), "out already, it sees it through");
+        // A bush by the road is walked past, short of starving.
+        s.offer(Goal::Forage);
+        s.bushes.add(5.0, 0);
+        assert_eq!(Scripted::default().pick(&s).0, Goal::Ambush);
+        s.food = 5;
+        assert_eq!(Scripted::default().pick(&s).0, Goal::Forage);
         s.society.intruders = Sighting::default();
         s.society.intruders.add(9.0, 0);
         assert_eq!(out(&s), None);

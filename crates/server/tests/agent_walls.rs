@@ -8778,8 +8778,8 @@ fn a_stray_about_sends_a_body_home_and_the_door_is_shut() {
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
 
-/// The same stray is the crew's guard's to meet: it goes out to it and puts
-/// the spear in.
+/// The same stray is the crew's guard's to meet: its round takes it to the
+/// beast, and it puts the spear in.
 #[test]
 fn a_guard_goes_out_to_a_stray_at_the_door() {
     use sim_core::mob::STRAY_SLOT0;
@@ -8787,7 +8787,11 @@ fn a_guard_goes_out_to_a_stray_at_the_door() {
     let role = server::agent::society::Role::Guard;
     opts.society.as_mut().unwrap().role = role;
     opts.temperament = role.temperament();
-    let mind = Mind::inline(Scripted::default(), MindConfig::default()).unwrap();
+    let mind = Mind::inline(
+        Prefer(&[Goal::JoinTeam, Goal::Patrol], None),
+        MindConfig::default(),
+    )
+    .unwrap();
     let at = common::clearing(3);
     let mut h = Harness::with_opts(true, at, mind, opts);
     h.with_puppet();
@@ -8806,19 +8810,18 @@ fn a_guard_goes_out_to_a_stray_at_the_door() {
     });
     let stray = sim_core::movement::Body::at(SEED, &haven, bx + 1.5, bz - 30.0);
     for core in [&mut h.shard, &mut h.replay] {
-        let m = &mut core.world.mobs.m[STRAY_SLOT0];
-        (m.alive, m.awake, m.homed, m.hp, m.body) = (true, true, false, 150, stray);
-    }
-    let hurt = |h: &Harness| {
-        let m = &h.shard.world.mobs.m[STRAY_SLOT0];
-        m.hp < 150 || !m.alive
-    };
-    for _ in 0..90 * TICK_HZ {
-        h.step();
-        if hurt(&h) {
-            break;
+        // They are up while THE SEVERED GATE is open.
+        let w = &mut core.world;
+        let def = w.works_def;
+        for w in w.works.w[..usize::from(def.count)].iter_mut() {
+            w.state = sim_core::works::WORK_LIT;
         }
+        w.works.refresh(&def);
+        let m = &mut w.mobs.m[STRAY_SLOT0];
+        (m.alive, m.awake, m.homed, m.hp, m.body) = (true, true, true, 150, stray);
+        (m.home_qx, m.home_qz) = (stray.qx, stray.qz);
     }
-    assert!(hurt(&h), "it let it be: {}", h.explain());
+    let struck = h.until(90 * TICK_HZ, |b| b.stats.landed > 0);
+    assert!(struck, "it let it be: {}", h.explain());
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }

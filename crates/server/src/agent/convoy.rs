@@ -65,8 +65,6 @@ pub const STRIKE_M: f32 = 40.0;
 const BESIDE_M: f32 = 5.0;
 /// Farther than this behind, it runs.
 const HURRY_M: f32 = 12.0;
-/// Whoever shoots this near a carrier is shooting at it.
-pub const SHOT_NEAR_M: f32 = 15.0;
 /// A carrier seen this lately is where the column is.
 const SEEN_TICKS: u32 = 5 * TICK_HZ;
 /// Due this long ago and not come, or lost sight of this long: it is over.

@@ -4325,7 +4325,7 @@ impl Scripted {
         }
     }
 
-    fn pick(&mut self, s: &Summary) -> (Goal, &'static str) {
+    pub(crate) fn pick(&mut self, s: &Summary) -> (Goal, &'static str) {
         let k = self.knobs;
         // Survive now. The fight reflex answers blows on its own; the
         // policy only calls a retreat once staying would be the end.
@@ -4467,6 +4467,9 @@ impl Scripted {
         let stocking = s.hosting && self.stocking;
         let low = if stocking {
             k.low_meter_pct.max(SCRIPTED_HOST_FED_PCT)
+        } else if outing::under_way(s) {
+            // It set out on what it had, and sees it through on that.
+            k.low_meter_pct.min(SCRIPTED_HOST_OUT_PCT)
         } else {
             k.low_meter_pct
         };
