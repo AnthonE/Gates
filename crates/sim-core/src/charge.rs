@@ -222,7 +222,7 @@ pub fn place(
     // means. A refusal code of its own would have to cross to
     // `web/src/refusals.js`, which this lane may not touch.
     let held = held_item(p);
-    let Some(def) = cc.held_throw(held) else {
+    let Some(def) = cc.held_throw(held).filter(|d| d.reach_cm > 0) else {
         events.push(EV_BUILD_REFUSED, p.id, REFUSE_B_COST, 0);
         return;
     };
@@ -398,6 +398,18 @@ pub fn dud(secret: u64, cc: &crate::combat::CombatContent, c: &ChargeRec) -> Opt
             ^ addr << 56,
     );
     (roll % 100 < def.dud_pct as u64).then_some(item)
+}
+
+/// [`dud`] for a thrown grenade (`ranged::lob`), rolled as its fuse runs
+/// out off where it lies (quanta or millimetres), when and whose it is.
+pub fn fizzles(secret: u64, pct: u8, (x, y, z): (i32, i32, i32), tick: u64, owner: u32) -> bool {
+    let roll = crate::rng::splitmix64(
+        crate::rng::cell_hash(secret, x, z, CH_DUD)
+            ^ tick
+            ^ u64::from(owner) << 24
+            ^ (y as u64) << 56,
+    );
+    roll % 100 < u64::from(pct)
 }
 
 /// One body the blast finished, parked for `World::tick` to lay down —
@@ -923,9 +935,14 @@ pub struct Blast {
     pub mark_lift: f32,
 }
 
-/// Blow `b` up: [`detonate`]'s area, from any point.
+/// Blow `b` up: [`detonate`]'s area, from any point. With an `eye` it reaches
+/// only what is in plain sight of it (`doors`: the shut card doors) — a
+/// grenade's, which a wall, a floor or a shut door stops; without, a
+/// rocket's, everything in the radius.
 #[allow(clippy::too_many_arguments)]
 pub fn blast(
+    eye: Option<(f32, f32, f32)>,
+    doors: u32,
     seed: u64,
     haven: &crate::terrain::Haven,
     bc: &BuildContent,
@@ -941,21 +958,12 @@ pub fn blast(
     hit_mobs: &mut BlastMobs,
     events: &mut EventQueue,
 ) {
+    let mut seen = Seen { doors, ..Seen::ALL };
+    if let Some(eye) = eye {
+        (seen.from[0], seen.n) = (eye, 1);
+    }
     blast_seen(
-        seed,
-        haven,
-        bc,
-        dc,
-        cc,
-        b,
-        &Seen::ALL,
-        pieces,
-        deploys,
-        players,
-        budget,
-        kills,
-        mobs,
-        hit_mobs,
+        seed, haven, bc, dc, cc, b, &seen, pieces, deploys, players, budget, kills, mobs, hit_mobs,
         events,
     );
 }

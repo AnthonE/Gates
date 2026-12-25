@@ -68,15 +68,28 @@ pub struct SwingCadence {
     /// be in the air ([`MAX_ARROW_LIFE_TICKS`] after the throw), zero for
     /// none. A hit landing before it may be the spear's, not a swing's.
     flying: f64,
-    /// The aim was held for a throw on the last [`Self::hurl`]: the sim's
-    /// `Player::draw_on`, which says whether an aim carries on.
-    aiming: bool,
+    /// The item the last [`Self::hurl`] or [`Self::lob`] held back for a
+    /// throw: the sim's `Player::draw_on` and `draw_with`, which say whether
+    /// a windup carries on. Another item's never does.
+    winding: Option<u16>,
+    /// This press has thrown its grenade (`Player::trigger_spent`).
+    spent: bool,
+}
+
+/// What the arm does with a grenade in hand ([`SwingCadence::lob`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lob {
+    Rest,
+    /// Drawn back, the windup running.
+    Winding,
+    /// It went this frame.
+    Thrown,
 }
 
 impl SwingCadence {
     /// One frame with a throwable weapon in hand (`ranged::hurl`, the
     /// spear): `aim` is `BTN_AIM` as the sim will read it, `held` is
-    /// `BTN_PRIMARY`, `windup` is the row's `hurl_ticks`. Mirrors the
+    /// `BTN_PRIMARY`, then the item and its row's `hurl_ticks`. Mirrors the
     /// sim's two pushes of `next_swing`, since the swing reads that clock
     /// too: the aim's first tick puts the throw `windup` away (and keeps
     /// it there after a release, so a plain click just after an aborted
@@ -85,9 +98,15 @@ impl SwingCadence {
     ///
     /// Returns whether the throw went this frame. Call it, not
     /// [`Self::poll`], on a frame the aim is held: the click throws.
-    pub fn hurl(&mut self, aim: bool, held: bool, tick_est: f64, windup: u8) -> bool {
-        let began = aim && !self.aiming;
-        self.aiming = aim;
+    pub fn hurl(
+        &mut self,
+        aim: bool,
+        held: bool,
+        tick_est: f64,
+        (item, windup): (u16, u8),
+    ) -> bool {
+        let began = aim && self.winding != Some(item);
+        self.winding = aim.then_some(item);
         if !aim {
             return false;
         }
@@ -100,6 +119,29 @@ impl SwingCadence {
         self.next = tick_est + SWING_INTERVAL_TICKS as f64;
         self.flying = tick_est + f64::from(MAX_ARROW_LIFE_TICKS);
         true
+    }
+
+    /// One frame with a grenade in hand (`ranged::lob`): `held` is
+    /// `BTN_PRIMARY`, then the item and its row's `hurl_ticks`. One press
+    /// throws one.
+    /// Call it, not [`Self::hurl`] or [`Self::poll`], on such a frame.
+    pub fn lob(&mut self, held: bool, tick_est: f64, (item, windup): (u16, u8)) -> Lob {
+        let began = held && self.winding != Some(item);
+        self.winding = held.then_some(item);
+        if began {
+            self.spent = false;
+            self.next = self.next.max(tick_est + f64::from(windup));
+        }
+        if !held || self.spent {
+            return Lob::Rest;
+        }
+        if tick_est < self.next {
+            return Lob::Winding;
+        }
+        self.spent = true;
+        self.next = tick_est + SWING_INTERVAL_TICKS as f64;
+        self.flying = tick_est + f64::from(MAX_ARROW_LIFE_TICKS);
+        Lob::Thrown
     }
 
     /// May a hit landing now be a spear this hand threw? While one can
@@ -235,34 +277,60 @@ mod tests {
         );
     }
 
+    /// A grenade goes when the windup is up, one to a press, and a press let
+    /// go early throws none (`ranged::lob`).
+    #[test]
+    fn a_press_throws_one_grenade_after_its_windup() {
+        const CAN: (u16, u8) = (3, 12);
+        const F1: (u16, u8) = (4, 12);
+        let mut c = SwingCadence::default();
+        assert_eq!(c.lob(true, 100.0, CAN), Lob::Winding);
+        assert_eq!(c.lob(false, 105.0, CAN), Lob::Rest);
+        assert_eq!(c.lob(true, 106.0, CAN), Lob::Winding);
+        assert_eq!(c.lob(true, 117.9, CAN), Lob::Winding, "from the press");
+        assert_eq!(c.lob(true, 118.0, CAN), Lob::Thrown);
+        assert_eq!(c.lob(true, 118.0 + 2.0 * IVL, CAN), Lob::Rest, "held on");
+        assert_eq!(c.lob(false, 200.0, CAN), Lob::Rest);
+        assert_eq!(c.lob(true, 201.0, CAN), Lob::Winding);
+        assert_eq!(c.lob(true, 213.0, CAN), Lob::Thrown);
+        // Another weapon's windup is not this one's (`ranged::carries_on`).
+        let mut c = SwingCadence::default();
+        assert!(!c.hurl(true, false, 100.0, (1, 12)));
+        assert!(!c.hurl(true, false, 120.0, (1, 12)));
+        assert_eq!(c.lob(true, 121.0, CAN), Lob::Winding, "off a spear");
+        assert_eq!(c.lob(true, 122.0, F1), Lob::Winding);
+        assert_eq!(c.lob(true, 133.0, F1), Lob::Winding, "off a can");
+        assert_eq!(c.lob(true, 134.0, F1), Lob::Thrown);
+    }
+
     /// The spear's two pushes (`ranged::hurl`): an aim let go before its
     /// windup still holds a plain click until the windup is up, and a
     /// throw pays a swing's interval, so the empty hand after it does not
     /// punch at once. A hit while the spear can be aloft is not a swing's.
     #[test]
     fn a_throw_holds_the_arm_as_the_sim_does() {
-        const WINDUP: u8 = 15;
-        let w = f64::from(WINDUP);
+        const SPEAR: (u16, u8) = (1, 15);
+        let w = f64::from(SPEAR.1);
         // Aim held 5 ticks of a 15-tick windup, then let go.
         let mut c = SwingCadence::default();
-        assert!(!c.hurl(true, false, 100.0, WINDUP));
-        assert!(!c.hurl(true, false, 105.0, WINDUP));
-        assert!(!c.hurl(false, false, 106.0, WINDUP));
+        assert!(!c.hurl(true, false, 100.0, SPEAR));
+        assert!(!c.hurl(true, false, 105.0, SPEAR));
+        assert!(!c.hurl(false, false, 106.0, SPEAR));
         assert!(!c.poll(true, 107.0), "a click inside the aborted windup");
         assert!(c.poll(true, 100.0 + w), "the windup lapsed");
 
         // A full windup, then the click throws.
         let mut c = SwingCadence::default();
         assert!(
-            !c.hurl(true, true, 200.0, WINDUP),
+            !c.hurl(true, true, 200.0, SPEAR),
             "thrown before the windup"
         );
-        assert!(!c.hurl(true, true, 200.0 + w - 1.0, WINDUP));
-        assert!(c.hurl(true, true, 200.0 + w, WINDUP), "the throw");
-        assert!(!c.hurl(true, true, 201.0 + w, WINDUP), "two throws");
+        assert!(!c.hurl(true, true, 200.0 + w - 1.0, SPEAR));
+        assert!(c.hurl(true, true, 200.0 + w, SPEAR), "the throw");
+        assert!(!c.hurl(true, true, 201.0 + w, SPEAR), "two throws");
         assert!(c.spear_aloft(210.0 + w));
         // The hand is empty now: no aim, a held click.
-        assert!(!c.hurl(false, true, 202.0 + w, WINDUP));
+        assert!(!c.hurl(false, true, 202.0 + w, SPEAR));
         assert!(!c.poll(true, 202.0 + w), "the empty hand punched at once");
         assert!(c.poll(true, 200.0 + w + IVL), "the interval lapsed");
         assert!(!c.spear_aloft(200.0 + w + f64::from(MAX_ARROW_LIFE_TICKS)));

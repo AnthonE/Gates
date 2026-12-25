@@ -182,7 +182,7 @@ entries = [
     { item = "item.metal_pipe", weight = 111, count_min = 5, count_max = 6 },
     { item = "item.tech_trash", weight = 111, count_min = 2, count_max = 4 },
     { item = "item.pistol_ammo", weight = 122, count_min = 5, count_max = 10 },
-    { item = "item.arrow_metal", weight = 100, count_min = 5, count_max = 10 },
+    { item = "item.arrow_metal", weight = 90, count_min = 5, count_max = 10 },
     { item = "item.medkit", weight = 90, count_min = 1, count_max = 1 },
     { item = "item.syringe", weight = 60, count_min = 1, count_max = 1 },
     { item = "item.armor_roadsign_body", weight = 40, count_min = 1, count_max = 1 },
@@ -194,6 +194,8 @@ entries = [
     { item = "item.longsword", weight = 10, count_min = 1, count_max = 1 },
     { item = "item.axe_salvaged", weight = 5, count_min = 1, count_max = 1 },
     { item = "item.icepick_salvaged", weight = 5, count_min = 1, count_max = 1 },
+    # Before the Crucible stands there is no powder to make one of.
+    { item = "item.grenade_f1", weight = 10, count_min = 1, count_max = 1 },
     # Theirs is dropped by the monument's scientists; ours by the pad.
     { item = "item.keycard_green", weight = 68, count_min = 1, count_max = 1 },
 ]

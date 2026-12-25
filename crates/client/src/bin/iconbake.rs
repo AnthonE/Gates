@@ -501,6 +501,7 @@ const SUBJECTS: &[Subject] = &[
         "models/held/beancan_grenade.glb",
         [0.0, 0.0, 0.0],
     ),
+    kit("f1_grenade", [20.0, 0.0, 0.0]),
     s(
         "barbed_wooden_barricade",
         "models/deploy/barbed_barricade.glb",

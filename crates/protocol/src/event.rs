@@ -1430,6 +1430,10 @@ pub struct ItemRow {
     /// anything that takes no charge. Its condition is its charge then, and
     /// the item card's Repair spends one of these.
     pub charged_by: u8,
+    /// A grenade (v159, `combat::CombatContent::held_lob`): it is the left
+    /// button that is held those ticks, and it goes when they are up. A
+    /// loose stack of one with a `cond` is live ([`Self::live`]).
+    pub lob: bool,
     /// How a gun handles (v126, `combat::Gun`), for the client to kick its
     /// own view on the shot it fires and to draw it the instant the trigger
     /// breaks rather than a round trip later. `None` on all but firearms.
@@ -1589,6 +1593,7 @@ const CATALOG_ROW_MAX_BITS: usize = (NAME_LEN_BITS as usize + 8 * MAX_ITEM_NAME_
     + 16
     + 8
     + 1
+    + 1
     + GUN_ROW_BITS
     + 1
     + MOD_ROW_BITS;
@@ -1623,6 +1628,7 @@ impl ItemRow {
         damage: 0,
         hurl_ticks: 0,
         charged_by: 0,
+        lob: false,
         gun: None,
         attach: None,
     };
@@ -1632,7 +1638,8 @@ impl ItemRow {
         self.draw_ticks > 0
     }
 
-    /// Is this a melee weapon the right mouse winds up to throw?
+    /// Is this thrown: a melee weapon the right mouse winds up, or a
+    /// grenade the left does ([`Self::lob`])?
     pub fn hurls(&self) -> bool {
         self.hurl_ticks > 0
     }
@@ -1640,6 +1647,12 @@ impl ItemRow {
     /// The item that refills this one, if one does.
     pub fn charge_cell(&self) -> Option<u16> {
         self.charged_by.checked_sub(1).map(u16::from)
+    }
+
+    /// Is a loose stack of this carrying `cond` a grenade with its fuse
+    /// burning (`GroundItemRec::lit`)?
+    pub fn live(&self, cond: u16) -> bool {
+        self.lob && cond != 0
     }
 
     /// Does the eat verb accept this item? `ConsumableDef::is_food`'s rule
@@ -1675,6 +1688,7 @@ impl ItemRow {
             // A nock is the cadence of a weapon that draws; on anything
             // else it is a number nothing reads.
             && (self.nock_ticks == 0 || self.draw_ticks > 0)
+            && (!self.lob || (self.hurl_ticks > 0 && self.cond_max == 0))
             && u32::from(self.oven) < 1 << OVEN_ROLE_BITS
             && self.class <= CLASS_MAX
             && self.charged_by as usize <= MAX_ITEM_DEFS
@@ -3378,6 +3392,8 @@ pub fn encode_event_catalog(
         w.write(row.hurl_ticks as u32, 8)?;
         // What refills it (v159), an item + 1.
         w.write(row.charged_by as u32, 8)?;
+        // Whether it is a grenade (v159).
+        w.write_bit(row.lob)?;
         // A gun's handling (v126), behind a presence bit.
         w.write_bit(row.gun.is_some())?;
         if let Some(g) = row.gun {
@@ -7279,6 +7295,7 @@ pub fn decode_event(buf: &[u8]) -> Result<EventMsg, WireError> {
                     damage: r.read(16)? as u16,
                     hurl_ticks: r.read(8)? as u8,
                     charged_by: r.read(8)? as u8,
+                    lob: r.read_bit()?,
                     gun: if r.read_bit()? {
                         let rate_ticks = r.read(8)? as u8;
                         let reload_ticks = r.read(GUN_RELOAD_BITS)? as u16;
@@ -9918,6 +9935,7 @@ mod tests {
                 hurl_ticks: u8::MAX - 7 * i as u8,
                 // The charge (v159) at the item index's corner.
                 charged_by: MAX_ITEM_DEFS as u8 - i as u8,
+                lob: i % 4 == 2,
                 gun: None,
                 attach: None,
             };

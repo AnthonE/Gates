@@ -1342,6 +1342,8 @@ pub struct Motion {
     started: bool,
     /// Swing progress, counting DOWN from 1 to 0. Zero is at rest.
     swing: f32,
+    /// How far into the stroke a grenade's windup holds the arm back.
+    wound: f32,
     /// The client's mirror of `Player::next_swing` — what turns a held
     /// mouse button into a chop at the sim's cadence instead of a blur at
     /// the frame rate. See [`crate::ui::swing`].
@@ -2626,10 +2628,16 @@ pub fn animate(
         c.buttons() & sim_core::input::BTN_AIM != 0
             && crate::ui::hold::hurl_in_hand(&c.catalog, &c.inv, n.sel)
     });
+    // A grenade is wound up by the left button and thrown, never swung.
+    let lobbing = net.as_deref().is_some_and(|n| {
+        let c = &n.session.core;
+        crate::ui::hold::lob_in_hand(&c.catalog, &c.inv, n.sel)
+    });
     // The byte the sim will act on, not the mouse — see `ClientCore::buttons`.
     let swinging = bow.is_none()
         && !shoots
         && !hurling
+        && !lobbing
         && net
             .as_deref()
             .is_some_and(|n| n.session.core.buttons() & sim_core::input::BTN_PRIMARY != 0);
@@ -2709,18 +2717,40 @@ pub fn animate(
     // the aim's first tick, a swing's interval on the throw. Mirrored every
     // frame, so the aim's first tick is seen and the click after a throw or
     // an aborted windup is refused here as the sim refuses it.
-    let windup = net.as_deref().map_or(0, |n| {
+    let windup = net.as_deref().map_or((sim_core::gather::NO_ITEM, 0), |n| {
         let c = &n.session.core;
         c.inv
             .get(n.sel as usize)
             .filter(|s| s.count > 0)
-            .map_or(0, |s| c.catalog.row(s.item as usize).hurl_ticks)
+            .map_or((sim_core::gather::NO_ITEM, 0), |s| {
+                (s.item, c.catalog.row(s.item as usize).hurl_ticks)
+            })
     });
     let primary = net
         .as_deref()
         .is_some_and(|n| n.session.core.buttons() & sim_core::input::BTN_PRIMARY != 0);
-    m.cadence
-        .hurl(hurling, primary, feed.server_tick_est, windup);
+    // A grenade's arm is held back at the top of its stroke while the windup
+    // runs, and comes over from there when it goes.
+    let mut lob = crate::ui::swing::Lob::Rest;
+    if lobbing {
+        lob = m.cadence.lob(primary, feed.server_tick_est, windup);
+    } else if m
+        .cadence
+        .hurl(hurling, primary, feed.server_tick_est, windup)
+    {
+        if let Some(sound) = sound.as_deref_mut() {
+            sound.play(crate::sound::mixer::Request::own(crate::sound::Cue::Swing));
+        }
+    }
+    let thrown = lob == crate::ui::swing::Lob::Thrown;
+    let back = if lob == crate::ui::swing::Lob::Winding {
+        VIEWMODEL_SWING_WINDUP * 0.5
+    } else {
+        0.0
+    };
+    if !thrown {
+        m.wound += (back - m.wound) * (1.0 - (-VIEWMODEL_RAISE_RATE * dt).exp());
+    }
     let predicted = m.cadence.poll(swinging, feed.server_tick_est);
     // The backstop, and the `<= 0.0` is the whole of it: a landed hit
     // arrives about a round trip into a stroke the prediction already
@@ -2742,8 +2772,8 @@ pub fn animate(
     let landed_at_rest = bow.is_none() && !shoots && m.swing <= 0.0 && (melee_hit || own_swing);
     // A queued stroke only starts from rest, like the backstop.
     let queued = std::mem::take(&mut m.queued) && m.swing <= 0.0;
-    if predicted || landed_at_rest || queued {
-        m.swing = 1.0;
+    if predicted || landed_at_rest || queued || thrown {
+        m.swing = 1.0 - std::mem::take(&mut m.wound);
         m.strokes = m.strokes.wrapping_add(1);
         // **The whoosh is a fact about the arm, so it fires with the arm**
         // (2026-09-13). `render::input` played it on every mouse press from
@@ -2901,7 +2931,11 @@ pub fn animate(
     // about its own grip, which is the difference between the arm swinging
     // and the tool head waggling on a stationary fist — the operator's
     // *"hardly anything moves"* (2026-08-30) was the second of those.
-    let s = 1.0 - m.swing;
+    let s = if m.swing > 0.0 {
+        1.0 - m.swing
+    } else {
+        m.wound
+    };
     let (arc, throw) = stroke_pose(def.map_or(Stroke::Bash, |d| d.stroke), s);
     // The sway rides OUTSIDE the swing, so a turn taken mid-stroke lags the
     // whole assembly rather than bending the stroke.

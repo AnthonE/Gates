@@ -1295,6 +1295,18 @@ inputs = [
 ]
 
 [[recipe]]
+id = "recipe.grenade_f1"
+output = "item.grenade_f1"
+blueprint = true
+count = 1
+station = "workbench2"
+seconds = 10
+inputs = [
+    { item = "item.gunpowder", count = 30 },
+    { item = "item.metal_frags", count = 25 },
+]
+
+[[recipe]]
 id = "recipe.barricade_barbed"
 output = "item.barricade_barbed"
 blueprint = true

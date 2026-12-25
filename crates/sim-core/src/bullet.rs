@@ -452,6 +452,7 @@ fn come_down(
             item: b.item,
             blast: def.blast,
             struck,
+            eye_mm: None,
         });
     } else if on_world && def.fire_ticks[1] > 0 {
         lit.push(Ignite {

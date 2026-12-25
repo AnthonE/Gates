@@ -789,10 +789,13 @@ pub fn bake_catalog(
                     .or_else(|| combat.held_melee(idx as u16).map(|d| d.damage))
                     .or_else(|| combat.held_throw(idx as u16).map(|d| d.damage))
                     .unwrap_or(0),
-                // The spear's throw (v157): its windup, 0 if it is not thrown.
+                // The spear's throw (v157) or a grenade's (v159): its windup,
+                // 0 if it is not thrown.
                 hurl_ticks: combat
                     .held_hurl(idx as u16)
-                    .map_or(0, |(h, _)| h.windup_ticks),
+                    .map(|(h, _)| h)
+                    .or_else(|| combat.held_lob(idx as u16).map(|(h, _)| h))
+                    .map_or(0, |h| h.windup_ticks),
                 // What refills it (v159), the bake's own pair
                 // (`craft::ChargeDef`).
                 charged_by: item
@@ -800,6 +803,7 @@ pub fn bake_catalog(
                     .as_ref()
                     .and_then(|c| content.item_index(c))
                     .map_or(0, |i| i as u8 + 1),
+                lob: combat.held_lob(idx as u16).is_some(),
                 gun,
                 // An attachment (v144): its bit and slot off the sim's
                 // table, the view's half (kick, zoom, laser, light) off the

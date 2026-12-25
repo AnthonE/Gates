@@ -215,8 +215,8 @@ fn the_body_part_ladder_is_the_band_on_every_row() {
     }
     assert!(banded >= 10, "only {banded} banded rows: the file shrank");
     assert_eq!(
-        opted_out, 3,
-        "three throwables ship: the satchel, the beancan and C4"
+        opted_out, 4,
+        "four throwables ship: the satchel, the beancan, the F1 and C4"
     );
 }
 
@@ -2600,8 +2600,8 @@ fn the_shipped_loot_tables_bake() {
         .expect("the crate table is armed");
     // 10 → 11: Rust's military crate components replaced gears, rope and
     // tarp (2026-10-13); still 11 once its raw materials went (2026-10-17);
-    // 17 with their tree's armour and blades (2026-10-18).
-    assert_eq!(k.len, 17);
+    // 17 with their tree's armour and blades (2026-10-18), 18 with the F1.
+    assert_eq!(k.len, 18);
     assert_eq!(k.hits, 5);
 }
 
@@ -4346,6 +4346,7 @@ fn the_shipped_split_is_rusts() {
         ("item.cleaver_salvaged", 30),
         ("item.armor_tanktop_body", 15),
         ("item.beancan", 30),
+        ("item.grenade_f1", 60),
         ("item.longsword", 30),
         ("item.axe_salvaged", 60),
         ("item.icepick_salvaged", 60),
@@ -5900,12 +5901,46 @@ fn a_spears_throw_bakes_and_the_bad_ones_are_refused() {
         "[weapon.throw]\nspeed_mps = 20\ndrop_mps2 = 10\ndamage = 50\nwindup_ms = 500",
         "kills a naked",
     );
-    // Only a melee weapon is thrown: a bow's throw is refused.
+    // A bow's throw is refused.
     refuses(
         "weapons.toml",
         "draw_ms = 1000",
         &format!("draw_ms = 1000\n\n{throw}"),
-        "only a melee weapon is thrown",
+        "neither a melee weapon nor a throwable",
+    );
+}
+
+/// The grenades: both rows bake a throw and a blast, only the beancan can be
+/// planted, and one with a condition is refused, since a stack's condition
+/// is how a lit one is told from one lying about (`ranged::lob`).
+#[test]
+fn the_grenades_bake_a_throw_and_only_the_beancan_is_planted() {
+    let c = Content::load_dir(&content_dir()).expect("shipped content loads");
+    let cc = c.bake_combat().expect("shipped combat bakes");
+    let lob = |id: &str| cc.held_lob(c.item_index(id).unwrap());
+    let (_, can) = lob("item.beancan").expect("the beancan flies");
+    let (_, f1) = lob("item.grenade_f1").expect("the F1 flies");
+    assert!(can.reach_cm > 0, "the beancan still plants");
+    assert_eq!(f1.reach_cm, 0, "the F1 is only thrown");
+    assert!(cc
+        .held_hurl(c.item_index("item.beancan").unwrap())
+        .is_none());
+    for id in ["item.satchel_charge", "item.c4", "item.spear_wood"] {
+        assert!(lob(id).is_none(), "{id}");
+    }
+    // The numbers a fuse is known by stay one row's (`planted_throw`).
+    for id in ["item.beancan", "item.grenade_f1"] {
+        let (_, d) = lob(id).unwrap();
+        let (item, _) = cc
+            .planted_throw(d.structure, d.damage, d.blast_cm)
+            .expect("one row");
+        assert_eq!(Some(item), c.item_index(id), "{id}");
+    }
+    refuses(
+        "items.toml",
+        "id = \"item.grenade_f1\"\nname = \"F1 Grenade\"\nstack = 5",
+        "id = \"item.grenade_f1\"\nname = \"F1 Grenade\"\nstack = 1\ncondition_max = 100",
+        "on a grenade with a condition_max",
     );
 }
 

@@ -138,7 +138,8 @@ impl MeleeDef {
 }
 
 /// A melee row's throw — `weapons.toml`'s `[weapon.throw]`, Rust's thrown
-/// spear: the right mouse held for `windup_ticks`, a click, and the weapon
+/// spear — or a grenade's, on a throwable row ([`CombatContent::held_lob`]):
+/// for a spear, the right mouse held for `windup_ticks`, a click, and the weapon
 /// itself flies (`ranged::hurl`) as an arrow does, then lies where it came
 /// down to be picked up again. Its own table rather than columns on
 /// [`MeleeDef`] because only a few melee rows throw and the swing reads
@@ -194,7 +195,8 @@ pub struct ThrowDef {
     /// encoder be the first thing that notices.
     pub fuse_ticks: u16,
     /// How far from the anchor a charge may be planted — `range_m × 100`,
-    /// `MeleeDef::reach_cm`'s treatment of the same column.
+    /// `MeleeDef::reach_cm`'s treatment of the same column. Zero is a
+    /// grenade that is only ever thrown.
     pub reach_cm: u16,
     /// Blast radius, `blast_m × 100`.
     ///
@@ -601,6 +603,16 @@ pub struct RoundBlast {
     pub blast_cm: u16,
     pub damage: u16,
     pub structure: u16,
+}
+
+impl From<ThrowDef> for RoundBlast {
+    fn from(d: ThrowDef) -> Self {
+        Self {
+            blast_cm: d.blast_cm,
+            damage: d.damage,
+            structure: d.structure,
+        }
+    }
 }
 
 impl RoundBlast {
@@ -1152,6 +1164,16 @@ impl CombatContent {
         let m = self.held_melee(held)?;
         let h = self.hurl[held as usize];
         (h.speed_mmpt > 0 && h.damage > 0 && h.windup_ticks > 0).then_some((h, m))
+    }
+
+    /// The grenade a player is holding: a throwable whose row also throws
+    /// (`[weapon.throw]` on `kind = "throwable"`), with the blast it carries.
+    /// Never [`Self::held_hurl`]'s, which wants a melee row.
+    #[inline]
+    pub fn held_lob(&self, held: u16) -> Option<(HurlDef, ThrowDef)> {
+        let t = self.held_throw(held)?;
+        let h = self.hurl[held as usize];
+        (h.speed_mmpt > 0 && h.damage > 0 && h.windup_ticks > 0).then_some((h, t))
     }
 
     /// The ranged row of the item a player is holding, or `None` when the

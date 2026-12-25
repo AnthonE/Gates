@@ -1684,7 +1684,17 @@ tier = 1
 rarity = "uncommon"
 slot = "hand"
 class = "weapons"
-description = "Gunpowder in a can. Plant it on a wall or door; it often fizzles."
+description = "Hold left click to throw it, or plant it on a wall. Four-second fuse, and it often fizzles."
+
+[[item]]
+id = "item.grenade_f1"
+name = "F1 Grenade"
+stack = 5
+tier = 2
+rarity = "rare"
+slot = "hand"
+class = "weapons"
+description = "Hold left click to throw it. Blows in three seconds. Walls stop the blast and barely mark."
 
 # Rust's barbed wooden barricade and wooden floor spikes (their pages,
 # 2026-10-18): both learned, both cut a body that touches them.

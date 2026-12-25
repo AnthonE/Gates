@@ -682,9 +682,10 @@ blast_m = 3
 # Rust's beancan (their pages, 2026-10-17; the fuse, blast and dud are
 # their pre-November wiki's, the only source that prints them): a fifth of
 # the satchel's bite on a wall (15 explosive against its 75), 115 to a body,
-# about four seconds, and it fizzles more. Planted like our satchel, not
-# thrown: no charge here flies (`charge.rs`). After the satchel on purpose —
-# the raid anchor reads the first throwable (`balance.rs`).
+# about four seconds, and it fizzles more. The left button throws it
+# (`ranged::lob`), and it can still be planted like the satchel. After the
+# satchel on purpose — the raid anchor reads the first throwable
+# (`balance.rs`).
 [[weapon]]
 id = "item.beancan"
 kind = "throwable"
@@ -697,6 +698,34 @@ range_m = 10
 fuse_s = 4
 dud_pct = 15
 blast_m = 2
+
+[weapon.throw]
+speed_mps = 16
+drop_mps2 = 10
+damage = 5
+windup_ms = 400
+
+# Rust's F1 (their pages, 2026-12): three seconds, never a dud, 125 to a body
+# at its heart and next to nothing on a wall. `range_m = 0`: it is thrown and
+# never planted.
+[[weapon]]
+id = "item.grenade_f1"
+kind = "throwable"
+damage = 125
+structure = 10
+headshot_pct = 100
+limb_pct = 100
+rate_per_min = 10
+range_m = 0
+fuse_s = 3
+dud_pct = 0
+blast_m = 3
+
+[weapon.throw]
+speed_mps = 17
+drop_mps2 = 10
+damage = 5
+windup_ms = 400
 
 # Rust's C4 (their data, 2026-10): 550 to a body, ten seconds, never a dud,
 # and half a stone wall a charge — 275 here, so a stone wall (500) takes two,

@@ -1483,7 +1483,8 @@ pub use voice::{
 /// four bits, and `BAG_KIND_BODY` and `BAG_KIND_CRATE` move to 8 and 9.
 ///
 /// A catalog row carries `charged_by` in 8 bits after `hurl_ticks`: the item
-/// that refills it, plus one (`craft::ChargeDef`).
+/// that refills it, plus one (`craft::ChargeDef`). Then one bit: whether what
+/// is thrown is a grenade (`ItemRow::lob`).
 pub const PROTO_VER: u16 = 159;
 
 /// Low bits of a player id that name its connection slot (v155). The rest,

@@ -131,6 +131,7 @@ pub mod fresnel;
 /// Farming v2's planting ghost and left click.
 pub mod farm_ghost;
 pub mod ghost;
+pub mod grenade;
 pub mod guide;
 pub mod gunfeel;
 pub mod mods;
@@ -1525,7 +1526,7 @@ impl Plugin for GatesRenderPlugin {
                 // whatever is live, including the shot just claimed, so a
                 // tracer's first frame already shows motion.
                 tracer::launch.after(feed::drain),
-                tracer::fly.after(tracer::launch),
+                (tracer::fly.after(tracer::launch), grenade::burn),
                 // The mark's two halves. `mark` reads the frame's resolved
                 // contacts, so it follows the resolver; `fade` then ages
                 // everything and rewrites the one mark mesh if it moved.

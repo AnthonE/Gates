@@ -581,7 +581,8 @@ pub fn structural(c: &Content) -> Result<(), String> {
                     w.id
                 ));
             }
-        } else if w.range_m == 0 {
+        } else if w.range_m == 0 && !(w.kind == WeaponKind::Throwable && w.throw.is_some()) {
+            // A grenade with no range is thrown and never planted.
             return Err(format!("weapon `{}`: a weapon with no reach", w.id));
         }
         if w.kind != WeaponKind::Melee && w.reach_cm != 0 {
@@ -922,13 +923,22 @@ pub fn structural(c: &Content) -> Result<(), String> {
             }
             (_, None) => {}
         }
-        // A throw belongs to a melee weapon (the spear), and every number
+        // A throw belongs to a melee weapon (the spear) or a throwable (a
+        // grenade), and every number
         // on it has to be one the sim can fly: the arrow's sampler, the
         // catalog's windup byte, an arrow's drop on `EV_SHOT`.
         if let Some(t) = &w.throw {
             let err = |what: String| Err(format!("weapon `{}`: throw {what}", w.id));
-            if w.kind != WeaponKind::Melee {
-                return err("on a row that is not melee: only a melee weapon is thrown".into());
+            // A grenade's `cond` is its burning fuse (`ranged::lob`).
+            let wears = c.item(&w.id).is_some_and(|i| i.condition_max > 0);
+            match w.kind {
+                WeaponKind::Throwable if wears => {
+                    return err("on a grenade with a condition_max".into());
+                }
+                WeaponKind::Melee | WeaponKind::Throwable => {}
+                _ => {
+                    return err("on a row that is neither a melee weapon nor a throwable".into());
+                }
             }
             if t.damage == 0 || t.damage > u32::from(u16::MAX) {
                 return err(format!("damage {} outside 1..=u16", t.damage));

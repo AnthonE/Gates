@@ -114,8 +114,9 @@ pub fn sentence(d: &Death, catalog: &ItemCatalog, killer: &str) -> String {
         // the planter may be the victim.
         DEATH_BY_CHARGE if d.own_doing() => "you blew yourself up".to_string(),
         DEATH_BY_CHARGE => format!(
-            "{}'s charge got you from {:.1} m",
+            "{}'s {} got you from {:.1} m",
             killer,
+            item_name(catalog, d.item).unwrap_or("charge"),
             d.range_cm as f32 / 100.0
         ),
         other => format!("killed by cause {other}"),
@@ -273,10 +274,15 @@ pub fn by_another_player(d: &Death) -> bool {
 }
 
 /// The WITH A chip: the weapon in the killer's hand, when there was one and
-/// its name has arrived. A charge carries no item (the bomb went with the
-/// plant), so it has no chip rather than a guessed one.
+/// its name has arrived; for a blast, the rocket or grenade it was. A planted
+/// charge carries no item (the bomb went with the plant), so it has no chip
+/// rather than a guessed one.
 pub fn weapon<'a>(d: &Death, catalog: &'a ItemCatalog) -> Option<&'a str> {
-    if !matches!(d.cause, DEATH_BY_HAND | DEATH_BY_ARROW | DEATH_BY_BULLET) || d.own_doing() {
+    if !matches!(
+        d.cause,
+        DEATH_BY_HAND | DEATH_BY_ARROW | DEATH_BY_BULLET | DEATH_BY_CHARGE
+    ) || d.own_doing()
+    {
         return None;
     }
     item_name(catalog, d.item)
@@ -586,6 +592,28 @@ mod tests {
             sentence(&d, &cat, "#12"),
             "#12 killed you with STONE HATCHET from 2.5 m"
         );
+    }
+
+    /// A grenade or a rocket is named; a planted charge carries no item.
+    #[test]
+    fn a_blast_names_what_was_thrown_and_a_plant_is_a_charge() {
+        let cat = catalog_with(4, "F1 GRENADE");
+        let mut d = Death {
+            cause: DEATH_BY_CHARGE,
+            killer: 12,
+            item: 4,
+            range_cm: 210,
+            own_id: 7,
+            alive_s: None,
+        };
+        assert_eq!(
+            sentence(&d, &cat, "#12"),
+            "#12's F1 GRENADE got you from 2.1 m"
+        );
+        assert_eq!(weapon(&d, &cat), Some("F1 GRENADE"));
+        d.item = sim_core::gather::NO_ITEM;
+        assert_eq!(sentence(&d, &cat, "#12"), "#12's charge got you from 2.1 m");
+        assert_eq!(weapon(&d, &cat), None);
     }
 
     /// The catalog arrives in batches, so an unnamed weapon is a real state

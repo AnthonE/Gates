@@ -1420,6 +1420,9 @@ pub struct Player {
     /// Neither hashed nor saved, `trigger_spent`'s rule: what it changes is
     /// `next_swing`, which is both.
     pub draw_on: u64,
+    /// What that draw or windup was with: another weapon's is not carried
+    /// on (`ranged::carries_on`).
+    pub draw_with: u16,
     /// Weak-spot chase: the cell this player last landed a hit on
     /// (`NO_CELL` = none) and the mark there — its heading in the low byte,
     /// which way round it travels in `gather::WS_MARK_CCW`. Sim state.
@@ -1742,6 +1745,7 @@ impl Default for Player {
             shot_due: 0,
             trigger_spent: false,
             draw_on: 0,
+            draw_with: NO_ITEM,
             ws_cell: NO_CELL,
             ws_mark: 0,
             jobs: [CraftJob::default(); CRAFT_QUEUE],
@@ -4453,12 +4457,14 @@ impl World {
     /// stuck where it went in when it met the world, else fallen onto the
     /// surface under where it stopped — out of a body or an animal, that is
     /// at their feet — as a loose stack of itself, or lost in deep water as
-    /// an arrow is.
+    /// an arrow is. A grenade lies there with its fuse burning
+    /// (`GroundItems::light`), and one whose fuse ran out in the air blows
+    /// there, or falls as a dud.
     fn land_hurls(&mut self) {
         if self.arrows.hurls().is_empty() {
             return;
         }
-        let (seed, tick) = (self.seed, self.tick);
+        let (seed, secret, tick) = (self.seed, self.secret_seed(), self.tick);
         let cols = self.pieces.cols();
         let mut occ = crate::occupy::Occupants {
             doors: self.card_door_bits,
@@ -4467,7 +4473,35 @@ impl World {
             harvested: &self.slot_lives,
             cache: &mut self.slot_cache,
         };
-        for h in self.arrows.hurls() {
+        for i in 0..self.arrows.hurls().len() {
+            let mut h = self.arrows.hurls()[i];
+            let grenade = self.combat.held_lob(h.stack.item).map(|(_, d)| d);
+            if let Some(d) = grenade.filter(|_| h.stack.cond == 0) {
+                let owner = h.stack.data;
+                if !crate::charge::fizzles(secret, d.dud_pct, (h.qx, h.qy, h.qz), tick, owner) {
+                    // Up out of a slab it sank into, or it sees nobody.
+                    let q = |mm: i32| quant_xz(mm as f32 / 1000.0);
+                    let up = crate::reach::Target::stuck_in(
+                        &self.haven,
+                        self.card_door_bits,
+                        (q(h.qx), quant_y(h.qy as f32 / 1000.0), q(h.qz)),
+                        [0; 3],
+                    );
+                    let qy = ((up.base_y + up.mid) * 1000.0) as i32;
+                    self.arrows.lit_mut().boom(crate::ranged::Boom {
+                        qx: h.qx,
+                        qy: h.qy.max(qy),
+                        qz: h.qz,
+                        owner,
+                        item: h.stack.item,
+                        blast: d.into(),
+                        struck: None,
+                        eye_mm: Some(0),
+                    });
+                    continue;
+                }
+                h.stack.data = 0;
+            }
             let (x, y, z) = (
                 h.qx as f32 / 1000.0,
                 h.qy as f32 / 1000.0,
@@ -4478,12 +4512,51 @@ impl World {
             } else {
                 crate::grounditem::stick_at(x, y, z)
             };
-            if let Some(at) = at {
+            let Some(at) = at else {
+                continue;
+            };
+            if grenade.is_some() && h.stack.cond != 0 {
+                let from = (quant_xz(x), quant_y(y), quant_xz(z));
+                self.ground_items
+                    .light(&self.backpack, at, h.stack, tick, from);
+            } else {
                 self.ground_items
                     .drop_one(&self.backpack, at, h.stack, tick, h.dir);
             }
         }
         self.arrows.clear_hurls();
+    }
+
+    /// Hand each grenade on the ground whose fuse runs out this tick to
+    /// `blow_rockets`; `expire_due` takes the stack away later in the same
+    /// tick. A dud goes out instead and is anybody's (`GroundItems::fizzle`).
+    fn arm_lobs(&mut self) {
+        let (secret, tick) = (self.secret_seed(), self.tick);
+        for i in 0..self.ground_items.len() {
+            let g = self.ground_items.entries()[i];
+            if !g.lit || g.expires > tick {
+                continue;
+            }
+            let Some((_, d)) = self.combat.held_lob(g.stack.item) else {
+                continue;
+            };
+            let owner = g.stack.data;
+            if crate::charge::fizzles(secret, d.dud_pct, (g.qx, g.qy, g.qz), tick, owner) {
+                self.ground_items.fizzle(i, &self.backpack, tick);
+                continue;
+            }
+            let mm = |q: i32, m: f32| (q as f32 * m * 1000.0) as i32;
+            self.arrows.lit_mut().boom(crate::ranged::Boom {
+                qx: mm(g.qx, POS_XZ_Q),
+                qy: mm(g.qy, POS_Y_Q),
+                qz: mm(g.qz, POS_XZ_Q),
+                owner,
+                item: g.stack.item,
+                blast: d.into(),
+                struck: None,
+                eye_mm: Some(crate::ranged::LOB_EYE_MM),
+            });
+        }
     }
 
     /// The floor at (`x`, `z`) under a struck thing a body walks over;
@@ -4507,7 +4580,8 @@ impl World {
     }
 
     /// Blow up each exploding round that came down this tick where it
-    /// stopped (`charge::blast`), then lay down its dead and land its
+    /// stopped (`charge::blast`), and each grenade whose fuse ran out, which
+    /// walls and shut doors stop (its `eye`), then lay down its dead and land its
     /// animals the way a fuse's are (`charge::tick_fuses`' caller).
     fn blow_rockets(&mut self, removals: &mut usize) {
         if self.arrows.booms().is_empty() {
@@ -4516,6 +4590,9 @@ impl World {
         let (seed, tick) = (self.seed, self.tick);
         let mut kills = crate::charge::BlastKills::new();
         let mut mobs = crate::charge::BlastMobs::new();
+        // What each of the dead was killed with, beside `kills`.
+        let mut with = [NO_ITEM; MAX_PLAYERS];
+        let mut n = 0;
         for i in 0..self.arrows.booms().len() {
             let b = self.arrows.booms()[i];
             let (x, y, z) = (
@@ -4552,6 +4629,8 @@ impl World {
                 mark_lift: 0.0,
             };
             crate::charge::blast(
+                b.eye_mm.map(|up| (x, y + f32::from(up) / 1000.0, z)),
+                self.card_door_bits,
                 seed,
                 &self.haven,
                 &self.build,
@@ -4567,13 +4646,17 @@ impl World {
                 &mut mobs,
                 &mut self.events,
             );
+            while n < kills.entries().len() {
+                with[n] = b.item;
+                n += 1;
+            }
         }
         self.arrows.clear_booms();
         self.hurt_seals(&mobs.seals);
-        for &(victim, owner, range_cm) in kills.entries() {
+        for (&(victim, owner, range_cm), &item) in kills.entries().iter().zip(&with) {
             let slot = victim as usize;
             if self.players[slot].active && self.players[slot].hp == 0 && !self.players[slot].dead {
-                self.die(slot, owner, DEATH_BY_CHARGE, NO_ITEM, range_cm);
+                self.die(slot, owner, DEATH_BY_CHARGE, item, range_cm);
             }
         }
         for slot in 0..crate::limits::MAX_MOBS {
@@ -6193,6 +6276,7 @@ impl World {
                     shot_due: 0,
                     trigger_spent: false,
                     draw_on: 0,
+                    draw_with: NO_ITEM,
                     // Dry and warm: the store's record is a body that left
                     // the world, and it comes back the way a body wakes.
                     wet: 0,
@@ -10436,6 +10520,7 @@ impl World {
         self.land_hurls();
         self.unstick_arrows();
         self.light_fires();
+        self.arm_lobs();
         self.blow_rockets(&mut removals);
         self.fires.expire_due(tick);
         self.burn_fires();
