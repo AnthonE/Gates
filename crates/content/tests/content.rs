@@ -4305,7 +4305,7 @@ fn the_shipped_research_tree_bakes_with_its_edge_intact() {
 #[test]
 fn the_shipped_split_is_rusts() {
     let c = Content::load_dir(&content_dir()).expect("shipped content loads");
-    let want: [(&str, u32); 58] = [
+    let want: [(&str, u32); 59] = [
         ("item.gun_flashlight", 15),
         ("item.muzzle_brake", 30),
         ("item.muzzle_boost", 30),

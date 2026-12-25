@@ -873,9 +873,9 @@ fn the_local_swing_is_heard_where_the_arm_moves_and_not_on_the_click() {
         .filter(|l| l.contains("Request::own(crate::sound::Cue::Swing)"))
         .count();
     assert_eq!(
-        play, 1,
+        play, 2,
         "viewmodel.rs plays the swing cue {play} times; it is one line at the \
-         stroke's start"
+         stroke's start and one as a spear leaves the hand, which is no stroke"
     );
     // And the score's small bump moved with it: a swing is one musical
     // event, and it is the same event the cue is.
@@ -3003,8 +3003,14 @@ fn the_shipped_weapons_are_spread_across_the_curve() {
     // rock's blow, a tap rather than a hit, and ON the floor by design — so
     // it is left out of the spread, like the charge that saturates it.
     let mut light = false;
+    // A row's own numbers, not its `[weapon.throw]`'s: a beancan that hits
+    // somebody on its way knocks for 5 and blows for 115.
+    let mut own = true;
     for line in src.lines().chain(std::iter::once("[[weapon]]")) {
         let l = line.trim();
+        if l.starts_with('[') {
+            own = l.starts_with("[[");
+        }
         if l.starts_with("[[") {
             if let (Some(k), Some(d)) = (kind.take(), damage.take()) {
                 if !light {
@@ -3030,7 +3036,7 @@ fn the_shipped_weapons_are_spread_across_the_curve() {
                 .split('=')
                 .nth(1)
                 .map(|s| s.trim().trim_matches('"').to_string());
-        } else if let Some(v) = l.strip_prefix("damage") {
+        } else if let Some(v) = l.strip_prefix("damage").filter(|_| own) {
             damage = v.split('=').nth(1).and_then(|s| s.trim().parse().ok());
         }
     }

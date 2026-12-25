@@ -186,6 +186,8 @@ fn a_rocket_on_the_leaf_counts_in_full() {
         let w = &mut *w;
         let mut mobs = BlastMobs::new();
         blast(
+            None,
+            0,
             SHIPPED,
             &w.haven,
             &w.build,
