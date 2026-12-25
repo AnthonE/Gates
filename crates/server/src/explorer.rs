@@ -3474,7 +3474,8 @@ impl Survivor {
                 if elapsed
                     >= TICK_HZ
                         * match (active.goal, self.memory.feeds) {
-                            (Goal::FeedWork, gate::Feeds::CrownFirst(_)) => CROWN_GOAL_SECS,
+                            (Goal::FeedWork, gate::Feeds::NotCrown) => VISIT_GOAL_SECS,
+                            (Goal::FeedWork, _) => CROWN_GOAL_SECS,
                             _ => VISIT_GOAL_SECS,
                         } =>
             {

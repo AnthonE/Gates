@@ -5667,7 +5667,7 @@ fn a_survivor_carries_a_load_up_to_the_finale_and_comes_down() {
         });
         h.until(10 * TICK_HZ, |b| b.goal() == Some(Goal::FeedWork))
     };
-    assert!(!feeding(&mut h, 60), "up all those stairs for a handful");
+    assert!(!feeding(&mut h, 30), "up all those stairs for a handful");
     for core in [&mut h.shard, &mut h.replay] {
         let hour = core.world.tick + 10_000_000;
         core.world.works_def.defs[k].set_window(hour, 1);

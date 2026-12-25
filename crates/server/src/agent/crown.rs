@@ -42,11 +42,11 @@ const CLIMB_S: f32 = 45.0;
 const RUN_MPS: f32 = 3.5;
 /// To spare on the way, seconds.
 const SLACK_S: f32 = 45.0;
-/// The least of a quota line worth the climb, by the item's name: powder and
-/// fuel by the load, parts and draughts by the piece.
-const BATCH: [(&str, u32); 2] = [("Gunpowder", 50), (FUEL, 100)];
-pub const POWDER: &str = "Gunpowder";
-pub const FUEL: &str = "Low Grade Fuel";
+/// Of powder or fuel, the least worth the climb: what the fuel stall sells
+/// at a time. A part or a draught is worth it by itself.
+const LOAD: u32 = 50;
+const POWDER: &str = "Gunpowder";
+const FUEL: &str = "Low Grade Fuel";
 
 /// The finale while it is awake, open or fed: its row and the seconds left
 /// to its hour.
@@ -116,10 +116,8 @@ pub fn load(core: &ClientCore, w: &WorkView, keep_powder: bool) -> Option<u8> {
         if left == 0 || (keep_powder && name == POWDER.as_bytes()) {
             continue;
         }
-        let batch = BATCH
-            .iter()
-            .find(|(n, _)| n.as_bytes() == name)
-            .map_or(1, |b| b.1);
+        let loose = [POWDER, FUEL].iter().any(|n| n.as_bytes() == name);
+        let batch = if loose { LOAD } else { 1 };
         if carried(core, input.item) >= batch.min(left) {
             return Some(i as u8);
         }
