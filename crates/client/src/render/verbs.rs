@@ -1011,7 +1011,9 @@ pub fn keys(
         );
         if matches!(
             click,
-            crate::ui::hold::Click::Eat | crate::ui::hold::Click::Read
+            crate::ui::hold::Click::Eat
+                | crate::ui::hold::Click::Read
+                | crate::ui::hold::Click::Signal
         ) {
             use_slot(&net, &mut toast, &mut bite, now, net.sel);
         }

@@ -90,7 +90,7 @@ pub fn looks(
 /// (`ci/finish_icons.py`: a render of the model, or the silhouette painted)
 /// and draw untinted; everything else is a white glyph the draw tints —
 /// see [`is_glyph`].
-pub const STEMS: [&str; 229] = [
+pub const STEMS: [&str; 230] = [
     // the shape wheel
     "metal_window_bars",
     "garage_door",
@@ -166,6 +166,7 @@ pub const STEMS: [&str; 229] = [
     "humming_blade",
     "still_helm",
     "bright_draught",
+    "signal_can",
     "tank_top",
     "beancan_grenade",
     "barbed_wooden_barricade",

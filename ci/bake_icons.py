@@ -444,6 +444,7 @@ ELSEWHERE = {
     "pumpkin": "crops.py",
     "pumpkin_seed": "crops.py",
     "berry_seed": "crops.py",
+    "signal": "signal_can.py",
 }
 
 # Ours, and NOT an item — so it cannot live in `OURS`, which is held equal to

@@ -412,6 +412,11 @@ container = "supply"
 early_container = "green"
 early_rolls = 2
 until_unlock = "unlock.gunpowder"
+# Set off in the hand, it calls a plane of its own to where its holder stands,
+# and the island is told where. The crate is the scheduled one's, shut for
+# less: whoever called it is already there.
+signal = "item.signal"
+signal_lock_seconds = 60
 
 # ── The coffer on the ziggurat ─────────────────────────────────────────────
 # It stands on the summit all wipe, up five open flights with no card door on

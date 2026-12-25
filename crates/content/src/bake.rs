@@ -3071,6 +3071,10 @@ impl Content {
             return Ok(def);
         };
         Ok(sim_core::beacon::BeaconDef {
+            signal: self
+                .item_index(&a.signal)
+                .ok_or_else(|| format!("airdrop: `{}` is not an item", a.signal))?,
+            signal_lock: seconds(a.signal_lock_seconds),
             first: seconds(a.first_minutes * 60),
             every: seconds(a.every_minutes * 60),
             jitter: seconds(a.jitter_minutes * 60),

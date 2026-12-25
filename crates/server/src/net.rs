@@ -1356,7 +1356,7 @@ pub async fn spawn_shard(
         let dev_panic = cfg.dev_panic.as_deref() == Some("sim");
         let dev_finale = cfg.dev_finale;
         let dev_airdrop_s = cfg.dev_airdrop_s;
-        let dev_coffer_s = cfg.dev_coffer_s;
+        let dev_beacons_s = cfg.dev_beacons_s;
         let admins = cfg.admins.clone();
         let team_max = cfg.team_max;
         let standings_base = cfg
@@ -1397,7 +1397,7 @@ pub async fn spawn_shard(
                     dev_panic,
                     dev_finale,
                     dev_airdrop_s,
-                    dev_coffer_s,
+                    dev_beacons_s,
                     tables,
                     world_blob,
                     world_idents,
@@ -1481,7 +1481,7 @@ pub async fn spawn_shard(
                 || cfg.dev_arc_hour.is_some()
                 || cfg.dev_finale.is_some()
                 || cfg.dev_airdrop_s.is_some()
-                || cfg.dev_coffer_s.is_some(),
+                || cfg.dev_beacons_s.iter().any(|s| s.is_some()),
             require_auth: cfg.require_auth,
             siwe_domains: cfg.siwe_accepts().into(),
             pass_key: cfg.elo_account_key,
@@ -5430,7 +5430,7 @@ fn sim_thread(
     dev_panic: bool,
     dev_finale: Option<(bool, u32)>,
     dev_airdrop_s: Option<u32>,
-    dev_coffer_s: Option<u32>,
+    dev_beacons_s: [Option<u32>; sim_core::limits::MAX_BEACONS],
     tables: SimTables,
     world_blob: Vec<u8>,
     world_idents: crate::worldfile::Identities,
@@ -5557,13 +5557,19 @@ fn sim_thread(
         def.min_awake = 0;
         def.near = dev_spawn.map(|(x, z)| (x, z + crate::config::DEV_AIRDROP_AHEAD_M));
     }
-    // `dev_coffer_s`: the coffer already forced.
-    if let Some(s) = dev_coffer_s {
+    // `dev_coffer_s` and the rest: that slot already filled.
+    for (i, s) in dev_beacons_s.into_iter().enumerate() {
+        use sim_core::beacon;
+        let Some(s) = s else { continue };
         let w = &mut core.world;
         let left = u64::from(s) * u64::from(sim_core::limits::TICK_HZ);
-        if let Some(b) = sim_core::beacon::coffer(&w.haven, w.tick, left) {
-            w.beacons.b[sim_core::beacon::BEACON_COFFER] = b;
-        }
+        w.beacons.b[i] = if i == beacon::BEACON_COFFER {
+            beacon::coffer(&w.haven, w.tick, left).unwrap_or_default()
+        } else {
+            let (x, z) = dev_spawn.unwrap_or((w.haven.x, w.haven.z));
+            let z = z + crate::config::DEV_AIRDROP_AHEAD_M;
+            beacon::staged(w.seed, &w.haven, &w.beacon_def, i, w.tick + left, x, z)
+        };
     }
     drop(world_blob);
     // A world nobody has salted draws its secret now (`sim_core::mech`): a

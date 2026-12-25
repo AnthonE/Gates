@@ -1479,6 +1479,9 @@ pub struct Airdrop {
     pub early_container: String,
     pub early_rolls: u32,
     pub until_unlock: String,
+    /// The item that calls one, and how long that crate lies locked.
+    pub signal: String,
+    pub signal_lock_seconds: u32,
 }
 
 /// The ziggurat's coffer (`sim_core::beacon`, `mobs.toml` `[coffer]`).

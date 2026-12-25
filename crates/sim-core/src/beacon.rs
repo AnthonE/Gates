@@ -3,6 +3,9 @@
 //! lets a crate go under a canopy. It lies locked for a couple of minutes
 //! where the whole island can see it, then opens for whoever is there.
 //!
+//! **A called plane** is the same flight to a player's feet ([`call`]): the
+//! signal in their hand is spent, and the island is told where, not who.
+//!
 //! **The coffer** stands on the ziggurat's summit all wipe ([`COFFER_SPOT`]).
 //! Anyone up there may force it ([`crack`]): the island is told, it opens a
 //! quarter of an hour later for whoever is still standing, then rests
@@ -27,7 +30,7 @@ use crate::backpack::{BackpackContent, Backpacks, SUPPLY_OWNER};
 use crate::build::{Pieces, BUILD_CELL_M};
 use crate::collide::ColIndex;
 use crate::deploy::Deploys;
-use crate::gather::{cell_key, GatherContent, ItemStack};
+use crate::gather::{cell_key, GatherContent, ItemStack, NO_ITEM};
 use crate::grounditem;
 use crate::limits::{INV_SLOTS, MAX_BEACONS, TICK_HZ};
 use crate::loot::LootContent;
@@ -35,20 +38,23 @@ use crate::movement::{self, POS_XZ_Q, POS_Y_Q};
 use crate::occupy::Occupants;
 use crate::rng::{cell_hash, salted};
 use crate::spot::{self, Spot};
+use crate::survival::{REFUSE_C_BUSY, REFUSE_C_GROUND, REFUSE_C_SETTLED, REFUSE_C_TOWN};
 use crate::terrain::{self, Haven, BEACH_MAX_H, ISLAND_SIZE};
 use crate::works::{self, WorkDef};
-use crate::world::{EventQueue, Player, EV_ARC_DID, EV_ARC_REFUSED};
+use crate::world::{EventQueue, Player, EV_ARC_DID, EV_ARC_REFUSED, EV_CONSUME_REFUSED};
 use crate::yaw_lut::yaw_dir;
 
 /// The scheduled supply drop's slot.
 pub const BEACON_PLANE: usize = 0;
+/// A plane somebody called.
+pub const BEACON_SIGNAL: usize = 1;
 /// The ziggurat's coffer's.
 pub const BEACON_COFFER: usize = 2;
 
 /// Whether slot `i`'s thing is let go from a plane. The rest begin where
 /// they lie, at [`Beacon::at`].
 pub const fn by_air(i: usize) -> bool {
-    i == BEACON_PLANE
+    i == BEACON_PLANE || i == BEACON_SIGNAL
 }
 
 /// Where the coffer stands: the front corner of the summit no broken block
@@ -129,6 +135,10 @@ pub struct BeaconDef {
     pub until_unlock: u8,
     /// Dev only (`shard.toml` `dev_airdrop_s`): land beside this point.
     pub near: Option<(f32, f32)>,
+    /// What calls a plane, `NO_ITEM` for nothing, and how long the crate it
+    /// brings lies shut.
+    pub signal: u16,
+    pub signal_lock: u64,
     pub coffer: CofferDef,
 }
 
@@ -157,6 +167,8 @@ impl BeaconDef {
         early_rolls: 0,
         until_unlock: works::NO_UNLOCK,
         near: None,
+        signal: NO_ITEM,
+        signal_lock: 0,
         coffer: CofferDef {
             count: 0,
             rest: 0,
@@ -337,14 +349,106 @@ pub fn ground_takes(seed: u64, haven: &Haven, x: f32, z: f32) -> bool {
         && !terrain::build_reserved(haven, x, z, SITE_KEEP_M)
 }
 
-/// Whether anybody has built, or claimed ground, too near to (`x`, `z`).
-fn settled(pieces: &Pieces, deploys: &Deploys, x: f32, z: f32) -> bool {
+/// Whether anything is built within [`BUILT_KEEP`] cells of (`x`, `z`).
+fn built_near(pieces: &Pieces, x: f32, z: f32) -> bool {
     let (cx, cz) = ((x / BUILD_CELL_M) as i32, (z / BUILD_CELL_M) as i32);
-    let near = (cx - BUILT_KEEP..=cx + BUILT_KEEP).any(|i| {
+    (cx - BUILT_KEEP..=cx + BUILT_KEEP).any(|i| {
         (cz - BUILT_KEEP..=cz + BUILT_KEEP)
             .any(|j| i >= 0 && j >= 0 && crate::claim::built(pieces, i as u16, j as u16))
-    });
-    near || crate::claim::any_claim(pieces, deploys, x, z)
+    })
+}
+
+/// Whether anybody has built, or claimed ground, too near to (`x`, `z`).
+fn settled(pieces: &Pieces, deploys: &Deploys, x: f32, z: f32) -> bool {
+    built_near(pieces, x, z) || crate::claim::any_claim(pieces, deploys, x, z)
+}
+
+/// A plane that sets out at `tick` for (`qx`, `qy`, `qz`) along `yaw`, its
+/// crate to lie shut for `lock`.
+fn sent(tick: u64, (qx, qy, qz): (i32, i32, i32), yaw: u8, lock: u64) -> Beacon {
+    let (back, _) = span(qx as f32 * POS_XZ_Q, qz as f32 * POS_XZ_Q, yaw);
+    let mut b = Beacon {
+        at: tick + (back / PLANE_MPS * TICK_HZ as f32) as u64 + 1,
+        qx,
+        qy,
+        qz,
+        yaw,
+        ..Beacon::default()
+    };
+    b.opens_at = lands_at(BEACON_PLANE, &b) + lock;
+    b
+}
+
+/// Set off the signal in `p`'s slot `inv`, at their feet: a plane sets out
+/// for there. Refused, and kept, while another called crate is about, in the
+/// town, by anything built or on ground somebody else holds, and where a
+/// crate cannot lie (`survival::REFUSE_C_*`).
+#[allow(clippy::too_many_arguments)]
+pub fn call(
+    seed: u64,
+    salt: u64,
+    haven: &Haven,
+    tick: u64,
+    def: &BeaconDef,
+    p: &mut Player,
+    inv: usize,
+    pieces: &Pieces,
+    deploys: &Deploys,
+    occ: &mut Occupants,
+    slot: &mut Beacon,
+    events: &mut EventQueue,
+) {
+    let (x, feet, z) = (
+        p.body.qx as f32 * POS_XZ_Q,
+        p.body.qy as f32 * POS_Y_Q,
+        p.body.qz as f32 * POS_XZ_Q,
+    );
+    let ground = if slot.live() {
+        Err(REFUSE_C_BUSY)
+    } else if crate::town::safe(&haven.town, x, z) {
+        Err(REFUSE_C_TOWN)
+    } else if built_near(pieces, x, z) || crate::claim::foreign_claim(pieces, deploys, x, z, p.id) {
+        Err(REFUSE_C_SETTLED)
+    } else if ground_takes(seed, haven, x, z) {
+        grounditem::rest_at(seed, haven, pieces.cols(), occ, x, feet + 0.5, z)
+            .ok_or(REFUSE_C_GROUND)
+    } else {
+        Err(REFUSE_C_GROUND)
+    };
+    let yaw = cell_hash(key(seed, salt), tick as i32, p.id as i32, CH_DROP_YAW) as u8;
+    match ground.map(|at| sent(tick, at, yaw, def.signal_lock)) {
+        Ok(b) if b.sane() => {
+            *slot = b;
+            p.inv[inv].count -= 1;
+            if p.inv[inv].count == 0 {
+                p.inv[inv] = ItemStack::default();
+            }
+        }
+        Ok(_) => events.push(EV_CONSUME_REFUSED, p.id, REFUSE_C_GROUND, 0),
+        Err(why) => events.push(EV_CONSUME_REFUSED, p.id, why, 0),
+    }
+}
+
+/// Slot `i`'s thing at (`x`, `z`), let go at `at`: `shard.toml`'s
+/// `dev_signal_s`, which asks nothing of the ground.
+pub fn staged(
+    seed: u64,
+    haven: &Haven,
+    def: &BeaconDef,
+    i: usize,
+    at: u64,
+    x: f32,
+    z: f32,
+) -> Beacon {
+    let mut b = Beacon {
+        at: at.max(1),
+        qx: movement::quant_xz(x),
+        qy: movement::quant_y(terrain::ground(seed, haven, x, z)),
+        qz: movement::quant_xz(z),
+        ..Beacon::default()
+    };
+    b.opens_at = lands_at(i, &b) + if by_air(i) { def.signal_lock } else { 0 };
+    b
 }
 
 /// Where plane `n` lets its crate go, body quanta, or `None` when no draw
@@ -412,19 +516,9 @@ pub fn step(
         let slot = &mut beacons.b[BEACON_PLANE];
         if !slot.live() && players.iter().filter(awake).count() >= def.min_awake as usize {
             let key = key(seed, salt);
-            if let Some((qx, qy, qz)) = landing(seed, haven, def, key, n, pieces, deploys, occ) {
+            if let Some(at) = landing(seed, haven, def, key, n, pieces, deploys, occ) {
                 let yaw = cell_hash(key, n as i32, 0, CH_DROP_YAW) as u8;
-                let (back, _) = span(qx as f32 * POS_XZ_Q, qz as f32 * POS_XZ_Q, yaw);
-                let mut b = Beacon {
-                    at: tick + (back / PLANE_MPS * TICK_HZ as f32) as u64 + 1,
-                    qx,
-                    qy,
-                    qz,
-                    yaw,
-                    ..Beacon::default()
-                };
-                b.opens_at = lands_at(BEACON_PLANE, &b) + def.lock;
-                *slot = b;
+                *slot = sent(tick, at, yaw, def.lock);
             }
         }
     }
@@ -583,5 +677,47 @@ mod tests {
         // A hearth claims further out than its walls stand.
         deploys.push_hearth_for_test(100, 100, 0, 1);
         assert!(settled(&pieces, &deploys, at(100), z));
+    }
+
+    /// A crate cannot be called home: four cells of clear ground round it.
+    #[test]
+    fn a_signal_is_refused_beside_walls() {
+        use crate::world::{Command, World};
+        let mut w = World::new(20_260_731);
+        w.gather = GatherContent::probe_fixture();
+        w.beacon_def.signal = 2;
+        w.tick(&[Command::Join { id: 1 }]);
+        let (seed, haven) = (w.seed, w.haven);
+        let (cx, cz) = (100..1_300u16)
+            .map(|i| (i, i))
+            .find(|&(i, _)| {
+                let p = (i as f32 + 0.5) * BUILD_CELL_M;
+                ground_takes(seed, &haven, p, p)
+            })
+            .expect("ground on the diagonal");
+        let at = |c: u16| (c as f32 + 0.5) * BUILD_CELL_M;
+        let bc = crate::build::BuildContent::probe_fixture();
+        let set_off = |w: &mut World| {
+            w.players[0].body = crate::movement::Body::at(seed, &haven, at(cx), at(cz));
+            w.players[0].inv[0] = ItemStack {
+                item: 2,
+                count: 1,
+                ..ItemStack::EMPTY
+            };
+            w.tick(&[Command::Consume { id: 1, slot: 0 }]);
+            let ev = w.events.entries().iter();
+            let no = ev.filter(|e| e.code == EV_CONSUME_REFUSED).map(|e| e.b);
+            let no = no.last();
+            assert_eq!(w.players[0].inv[0].count == 1, no.is_some());
+            w.beacons = Beacons::default();
+            no
+        };
+        assert_eq!(set_off(&mut w), None);
+        w.pieces
+            .insert_for_test(cx + 5, cz, 0, crate::build::LOC_PLANE, 0, &bc);
+        assert_eq!(set_off(&mut w), None, "five cells off");
+        w.pieces
+            .insert_for_test(cx + 4, cz, 0, crate::build::LOC_PLANE, 0, &bc);
+        assert_eq!(set_off(&mut w), Some(REFUSE_C_SETTLED));
     }
 }

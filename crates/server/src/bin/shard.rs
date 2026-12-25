@@ -207,10 +207,10 @@ async fn main() {
              shard, never a public one"
         );
     }
-    if let Some(s) = cfg.dev_coffer_s {
+    if cfg.dev_beacons_s.iter().any(|s| s.is_some()) {
         println!(
-            "⚠ dev_coffer_s = {s}: the ziggurat's coffer is forced at boot and opens in {s} s — \
-             a DEV shard, never a public one"
+            "⚠ dev_signal_s / dev_coffer_s: an announced thing is staged at boot — a DEV shard, \
+             never a public one"
         );
     }
     if cfg.dev_works_lit {

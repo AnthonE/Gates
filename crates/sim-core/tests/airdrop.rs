@@ -3,14 +3,15 @@
 //! its lock runs out and not a tick before.
 
 use sim_core::backpack::{BackpackContent, SUPPLY_OWNER};
-use sim_core::beacon::{self, Beacon, BeaconDef, Beacons, BEACON_PLANE};
+use sim_core::beacon::{self, Beacon, BeaconDef, Beacons, BEACON_PLANE, BEACON_SIGNAL};
 use sim_core::fmath::fabs;
 use sim_core::gather::{GatherContent, ItemStack};
 use sim_core::limits::INV_SLOTS;
 use sim_core::loot::{LootContent, LootEntryDef, LootTableDef, LOOT_GREEN, LOOT_SUPPLY};
 use sim_core::movement::Body;
+use sim_core::survival::{REFUSE_C_BUSY, REFUSE_C_GROUND, REFUSE_C_TOWN};
 use sim_core::terrain::ISLAND_SIZE;
-use sim_core::world::{Command, World, EV_BAG_DROPPED, EV_TRUST};
+use sim_core::world::{Command, World, EV_BAG_DROPPED, EV_CONSUME_REFUSED, EV_TRUST};
 
 const SEED: u64 = 20260731;
 /// What each table pays in this fixture, by item.
@@ -298,4 +299,80 @@ fn two_worlds_agree_and_the_hash_sees_it() {
     assert_ne!(a.state_hash(), quiet);
     b.beacons.b[BEACON_PLANE].yaw ^= 1;
     assert_ne!(a.state_hash(), b.state_hash());
+}
+
+/// What calls a plane in this fixture, and where player 1 carries it.
+const SIGNAL: u16 = 2;
+const IN_SLOT: usize = 3;
+
+/// [`world`] with a signal in player 1's belt, standing where a scheduled
+/// crate would have landed.
+fn holding() -> World {
+    let mut w = world(SEED, 3);
+    w.beacon_def.signal = SIGNAL;
+    w.beacon_def.signal_lock = 60;
+    let b = send(&mut w, 0);
+    w.beacons = Beacons::default();
+    let (x, _, z) = b.pos();
+    w.players[0].body = Body::at(w.seed, &w.haven, x, z);
+    w.players[0].inv[IN_SLOT] = ItemStack {
+        item: SIGNAL,
+        count: 1,
+        ..ItemStack::EMPTY
+    };
+    w
+}
+
+/// Set it off: the refusal, or `None` when a plane was called.
+fn set_off(w: &mut World) -> Option<u32> {
+    w.tick(&[Command::Consume {
+        id: 1,
+        slot: IN_SLOT as u8,
+    }]);
+    let mut ev = w.events.entries().iter();
+    let no = ev.find(|e| e.code == EV_CONSUME_REFUSED).map(|e| e.b);
+    let kept = w.players[0].inv[IN_SLOT].count == 1;
+    assert_eq!(kept, no.is_some(), "spent when refused, or kept when not");
+    no
+}
+
+#[test]
+fn a_signal_calls_a_plane_to_its_feet_beside_the_scheduled_one() {
+    let mut w = holding();
+    let me = w.players[0].body;
+    let (tick, quiet) = (w.tick, w.state_hash());
+    assert_eq!(set_off(&mut w), None);
+    let b = w.beacons.b[BEACON_SIGNAL];
+    assert_eq!((b.qx, b.qz), (me.qx, me.qz));
+    assert!(b.sane() && b.at > tick);
+    assert_eq!(b.opens_at, beacon::lands_at(BEACON_SIGNAL, &b) + 60);
+    assert!(beacon::plane_at(BEACON_SIGNAL, &b, tick as f64 + 1.0).is_some());
+    assert_ne!(w.state_hash(), quiet);
+    // Its slot is its own: the scheduled one still flies, and it pays and
+    // clears as that one does.
+    let other = send(&mut w, 1);
+    assert!(other.live());
+    assert_eq!(w.beacons.b[BEACON_SIGNAL], b);
+    w.beacons.b[BEACON_PLANE] = Beacon::default();
+    skip_to(&mut w, b.opens_at);
+    let open = crates(&w);
+    assert_eq!((open[0].1[0].item, open[0].1[0].count), (EARLY, 6));
+}
+
+#[test]
+fn a_refused_signal_stays_in_the_hand() {
+    let mut w = holding();
+    w.beacons.b[BEACON_SIGNAL].at = 1;
+    w.beacons.b[BEACON_SIGNAL].opens_at = u64::MAX;
+    assert_eq!(set_off(&mut w), Some(REFUSE_C_BUSY));
+    w.beacons = Beacons::default();
+
+    let t = w.haven.town;
+    w.players[0].body = Body::at(w.seed, &w.haven, t.x, t.z);
+    assert_eq!(set_off(&mut w), Some(REFUSE_C_TOWN));
+
+    // On the ziggurat's ground: nobody's, and no place for a crate.
+    let z = w.haven.ziggurat;
+    w.players[0].body = Body::at(w.seed, &w.haven, z.x + 34.0, z.z);
+    assert_eq!(set_off(&mut w), Some(REFUSE_C_GROUND));
 }

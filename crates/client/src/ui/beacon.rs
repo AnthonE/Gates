@@ -6,7 +6,7 @@
 use client_core::arc::ArcView;
 use client_core::core::{BEACON_COMING, BEACON_LANDED, BEACON_OPEN, BEACON_SOON};
 use protocol::{WireBag, WireBeacon};
-use sim_core::beacon::{lands_at, BEACON_COFFER, BEACON_PLANE};
+use sim_core::beacon::{lands_at, BEACON_COFFER, BEACON_PLANE, BEACON_SIGNAL};
 use sim_core::limits::{MAX_BEACONS, TICK_HZ};
 use sim_core::movement::POS_XZ_Q;
 
@@ -22,6 +22,7 @@ pub fn name(i: usize) -> &'static str {
 pub fn icon(i: usize) -> (&'static str, [f32; 3]) {
     match i {
         BEACON_COFFER => ("map_coffer", [0.45, 0.68, 1.0]),
+        BEACON_SIGNAL => ("map_drop", [0.80, 0.52, 1.0]),
         _ => ("map_drop", [1.0, 0.72, 0.18]),
     }
 }
@@ -118,6 +119,9 @@ pub fn toast(slot: u8, what: u8, b: &WireBeacon, tick: f64) -> Option<String> {
         };
     }
     match what {
+        BEACON_COMING if slot as usize == BEACON_SIGNAL => {
+            Some(format!("SOMEBODY HAS CALLED A PLANE TO {cell}"))
+        }
         BEACON_COMING => Some(format!("A PLANE IS CROSSING  ·  IT DROPS IN {cell}")),
         BEACON_LANDED => Some(format!("THE CRATE IS DOWN IN {cell}")),
         BEACON_OPEN => Some(format!("THE CRATE IN {cell} IS OPEN")),
@@ -175,6 +179,8 @@ mod tests {
         let cell = super::super::map::grid_label(2_048.0, 2_048.0);
         let coming = toast(0, BEACON_COMING, &b, 0.0).unwrap();
         assert!(!cell.is_empty() && coming.ends_with(&cell), "{coming}");
+        let called = toast(BEACON_SIGNAL as u8, BEACON_COMING, &b, 0.0).unwrap();
+        assert_eq!(called, format!("SOMEBODY HAS CALLED A PLANE TO {cell}"));
         assert_eq!(toast(0, BEACON_GONE, &b, 0.0), None);
         b.open = true;
         assert_eq!(status(0, &b, 0.0), "OPEN");

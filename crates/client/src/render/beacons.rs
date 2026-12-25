@@ -16,7 +16,7 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use client_core::core::ClientCore;
 use protocol::WireBeacon;
-use sim_core::beacon::{by_air, crate_y, lands_at, plane_at};
+use sim_core::beacon::{by_air, crate_y, lands_at, plane_at, BEACON_SIGNAL};
 use sim_core::limits::{MAX_BEACONS, TICK_HZ};
 use sim_core::movement::POS_XZ_Q;
 use std::f32::consts::TAU;
@@ -79,6 +79,11 @@ const SMOKE_GROWS_M: f32 = 300.0;
 const SMOKE_GROWS_MAX: f32 = 3.0;
 /// Past this the column is a hair on the haze and is not thrown.
 const SMOKE_FAR_M: f32 = 2_200.0;
+
+/// A crate's own smoke, dark: it is looked for against the sky, and pale
+/// smoke is a cloud there. And a signal's, until what it called is down.
+const GREY: Vec3 = Vec3::new(1.0, 1.0, 1.02);
+const PURPLE: Vec3 = Vec3::new(2.6, 0.55, 3.8);
 
 /// The words over the crate are shown inside this.
 const WORDS_M: f32 = 60.0;
@@ -734,7 +739,9 @@ pub fn stream(
         }
 
         // The smoke it stands under, leaning on the wind.
-        if down && dist < SMOKE_FAR_M {
+        // The can that called it burns until it is down.
+        let burns = i == BEACON_SIGNAL && !down;
+        if (down || burns) && dist < SMOKE_FAR_M {
             let rate = if stage == Stage::Open {
                 PUFFS_OPEN
             } else {
@@ -745,18 +752,18 @@ pub fn stream(
                 l.owed -= 1.0;
                 l.puffs = l.puffs.wrapping_add(1);
                 let big = (dist / SMOKE_GROWS_M).clamp(1.0, SMOKE_GROWS_MAX);
-                puff(&mut fx, l.puffs, at + Vec3::Y * 0.6, &weather, big);
+                let (up, ink) = if burns { (0.2, PURPLE) } else { (0.6, GREY) };
+                puff(&mut fx, l.puffs, at + Vec3::Y * up, &weather, big, ink);
             }
         }
     }
 }
 
-/// One puff of the column, `big` times its size.
-fn puff(fx: &mut Fx, n: u32, at: Vec3, weather: &super::weather::WeatherNow, big: f32) {
+/// One puff of the column, `big` times its size, in `ink`.
+fn puff(fx: &mut Fx, n: u32, at: Vec3, weather: &super::weather::WeatherNow, big: f32, ink: Vec3) {
     let side = |k| roll(n, k) * 2.0 - 1.0;
     let lean = weather.wind_dir * (0.6 + 2.6 * weather.wind);
-    // Dark: it is looked for against the sky, and pale smoke is a cloud there.
-    let grey = 0.09 + 0.05 * roll(n, 4);
+    let c = ink * (0.09 + 0.05 * roll(n, 4));
     let life = PUFF_S * (0.8 + 0.35 * roll(n, 0));
     fx.soft.spawn(Particle {
         left: life,
@@ -770,8 +777,8 @@ fn puff(fx: &mut Fx, n: u32, at: Vec3, weather: &super::weather::WeatherNow, big
         .into(),
         size0: big,
         size1: 10.0 * big,
-        c0: [grey, grey, grey * 1.02, 0.95],
-        c1: [grey * 1.8, grey * 1.8, grey * 1.85, 0.0],
+        c0: [c.x, c.y, c.z, 0.95],
+        c1: [c.x * 1.8, c.y * 1.8, c.z * 1.8, 0.0],
         roll: roll(n, 5) * TAU,
         spin: side(6) * 0.18,
         cell: atlas::SMOKE + (n % 2) as u8,

@@ -2910,7 +2910,10 @@ fn use_item(
         UseAs::Consume => {
             // A bandage is held and wrapped on (Rust's `MedicalTool`), not
             // used out of the pack.
-            if core.catalog.row(stack.item as usize).use_ticks > 0 {
+            // Nor is a plane called by a stray click on a slot.
+            let signal =
+                crate::ui::hold::held(&core.catalog, stack) == crate::ui::hold::Held::Signal;
+            if signal || core.catalog.row(stack.item as usize).use_ticks > 0 {
                 ui.say("hold it in your hand and left click to use it".to_string());
                 return;
             }

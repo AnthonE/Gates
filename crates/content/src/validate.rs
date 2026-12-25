@@ -1863,6 +1863,10 @@ pub fn structural(c: &Content) -> Result<(), String> {
         if a.jitter_minutes >= a.every_minutes {
             return Err("airdrop: jitter_minutes must be under every_minutes".into());
         }
+        item_exists(&a.signal, "airdrop: signal")?;
+        if !(10..=600).contains(&a.signal_lock_seconds) {
+            return Err("airdrop: signal_lock_seconds is 10-600".into());
+        }
         if !(10..=600).contains(&a.lock_seconds) || !(1..=120).contains(&a.mark_minutes) {
             return Err("airdrop: lock_seconds is 10-600, mark_minutes 1-120".into());
         }

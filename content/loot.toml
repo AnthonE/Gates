@@ -297,6 +297,7 @@ entries = [
     { item = "item.armor_roadsign_body", weight = 103, count_min = 1, count_max = 1 },
     { item = "item.medkit", weight = 130, count_min = 1, count_max = 2 },
     { item = "item.syringe", weight = 130, count_min = 1, count_max = 1 },
+    { item = "item.signal", weight = 25, count_min = 1, count_max = 1 },
 ]
 
 # A landmark's sealed vault (`terrain::Occupant::Vault`): a steel door in an
@@ -338,6 +339,7 @@ entries = [
     { item = "item.strange_blade", weight = 25, count_min = 1, count_max = 1 },
     { item = "item.strange_helm", weight = 25, count_min = 1, count_max = 1 },
     { item = "item.strange_draught", weight = 50, count_min = 1, count_max = 2 },
+    { item = "item.signal", weight = 40, count_min = 1, count_max = 1 },
 ]
 
 # --- Roadside junk (Rust's roadside spawns: oil barrels, road signs, food

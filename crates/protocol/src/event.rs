@@ -12053,10 +12053,10 @@ mod wire_domains {
             // and this module reads the constant itself — not the scrape —
             // wherever it bounds the field.
             exempt: &["MAX"],
-            min_members: 4,
+            min_members: 8,
             bits: REFUSE_C_BITS,
-            // 4 at v137: `REFUSE_C_SALT` (the water pass).
-            live_max: 4,
+            // 8 at v159: a signal's four (`beacon::call`).
+            live_max: 8,
         },
         Domain {
             what: "casino refusal",

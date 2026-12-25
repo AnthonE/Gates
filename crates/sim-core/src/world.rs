@@ -7887,7 +7887,28 @@ impl World {
                         .get(inv as usize)
                         .filter(|s| s.count > 0)
                         .map_or(NO_ITEM, |s| s.item);
-                    if !survival::begin_use(
+                    if eaten != NO_ITEM && eaten == self.beacon_def.signal {
+                        crate::beacon::call(
+                            self.seed,
+                            self.arc.salt,
+                            &self.haven,
+                            tick,
+                            &self.beacon_def,
+                            &mut self.players[slot],
+                            inv as usize,
+                            &self.pieces,
+                            &self.deploys,
+                            &mut crate::occupy::Occupants {
+                                doors: self.card_door_bits,
+                                table: &self.scatter,
+                                haven: &self.haven,
+                                harvested: &self.slot_lives,
+                                cache: &mut self.slot_cache,
+                            },
+                            &mut self.beacons.b[crate::beacon::BEACON_SIGNAL],
+                            &mut self.events,
+                        );
+                    } else if !survival::begin_use(
                         &self.survival,
                         inv as usize,
                         &mut self.players[slot],
