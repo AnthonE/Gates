@@ -5499,6 +5499,7 @@ fn sim_thread(
         wipe.number(),
     );
     core.standings.exits = exits;
+    core.tell_last_crown();
     // Achievements: a career, so beside the hall and not in what a wipe moves.
     if !achievements.unresolved.is_empty() {
         eprintln!(

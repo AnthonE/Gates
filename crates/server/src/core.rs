@@ -2736,23 +2736,35 @@ impl ShardCore {
                 }
             }
             WORK_EV_LIT => {
-                let lines = self.crown_lines(k);
+                let ends = self.world.works_def.get(k).is_some_and(|d| d.ends);
+                let (mut crown, aboard) = self.crown_record(k);
+                let lines = Self::crown_lines(&crown, ends);
                 self.standings_say.extend(lines);
+                if ends {
+                    for id in aboard {
+                        if let Some(slot) = self.client_slot_of(id) {
+                            self.achievements.took(slot);
+                        }
+                    }
+                } else {
+                    (crown.count, crown.took) = (0, Vec::new());
+                }
+                self.standings.set_crown(crown);
             }
-            WORK_EV_EMBERS => self
-                .standings_say
-                .push("NOTHING WENT. The crown was not fed".into()),
+            WORK_EV_EMBERS => {
+                self.standings_say
+                    .push("NOTHING WENT. The crown was not fed".into());
+                self.standings.set_crown(Default::default());
+            }
             _ => {}
         }
     }
 
-    /// The crown went: whom it took, people before agents, and who fed it
-    /// most. On an island that goes on after it, nobody is taken.
-    fn crown_lines(&self, k: usize) -> Vec<String> {
+    /// The crown went: who is on it, people before agents, and who fed it
+    /// most, as chat says it and the hall keeps it; and the ids up there.
+    fn crown_record(&self, k: usize) -> (crate::standings::Crown, Vec<u32>) {
+        use crate::standings::MAX_CROWN;
         use sim_core::movement::{POS_XZ_Q, POS_Y_Q};
-        /// Names said of each; the rest are a number.
-        const NAMED: usize = 16;
-        const FED: usize = 5;
         let z = &self.world.haven.ziggurat;
         let mut aboard: Vec<(bool, u32)> = self
             .world
@@ -2771,35 +2783,56 @@ impl ShardCore {
         aboard.sort_unstable();
         let name = |id: u32| {
             let (key, name) = self.standing_who(id)?;
-            Some(match (name.is_empty(), self.standings.label_of(&key)) {
+            let label = match (name.is_empty(), self.standings.label_of(&key)) {
                 (false, _) => name,
                 (true, Some(l)) if !l.is_empty() => l.to_string(),
                 _ => crate::standings::short_label(&key),
-            })
-        };
-        let names: Vec<String> = aboard
-            .iter()
-            .filter_map(|&(_, id)| name(id))
-            .take(NAMED)
-            .collect();
-        let ends = self.world.works_def.get(k).is_some_and(|d| d.ends);
-        let mut lines = match (aboard.len(), ends) {
-            (0, _) => vec!["IT WENT EMPTY".to_string()],
-            (n, true) => crate::wipe::roll("IT WENT. It took", &names, n - names.len()),
-            (n, false) => crate::wipe::roll("IT WENT. Up there:", &names, n - names.len()),
+            };
+            Some((key, label))
         };
         let mut fed: Vec<sim_core::works::Credit> = self.world.works.w[k].credits.to_vec();
         fed.sort_by_key(|c| core::cmp::Reverse(c.points));
-        let fed: Vec<String> = fed
-            .iter()
-            .filter(|c| c.points > 0)
-            .filter_map(|c| name(c.id))
-            .take(FED)
-            .collect();
+        let crown = crate::standings::Crown {
+            went: true,
+            count: aboard.len() as u32,
+            took: aboard
+                .iter()
+                .filter_map(|&(_, id)| name(id))
+                .take(MAX_CROWN)
+                .collect(),
+            fed: fed
+                .iter()
+                .filter(|c| c.points > 0)
+                .filter_map(|c| name(c.id).map(|(k, l)| (k, u64::from(c.points), l)))
+                .take(MAX_CROWN)
+                .collect(),
+        };
+        (crown, aboard.into_iter().map(|(_, id)| id).collect())
+    }
+
+    /// The crown's hour in chat. On an island that goes on after it (`ends`
+    /// false), nobody is taken.
+    fn crown_lines(crown: &crate::standings::Crown, ends: bool) -> Vec<String> {
+        const FED: usize = 5;
+        let names: Vec<String> = crown.took.iter().map(|(_, l)| l.clone()).collect();
+        let more = crown.count as usize - names.len();
+        let mut lines = match (crown.count, ends) {
+            (0, _) => vec!["IT WENT EMPTY".to_string()],
+            (_, true) => crate::wipe::roll("IT WENT. It took", &names, more),
+            (_, false) => crate::wipe::roll("IT WENT. Up there:", &names, more),
+        };
+        let fed = crown.fed.iter().take(FED).map(|(_, _, l)| l.clone());
+        let fed: Vec<String> = fed.collect();
         if !fed.is_empty() {
             lines.extend(crate::wipe::roll("fed most by", &fed, 0));
         }
         lines
+    }
+
+    /// What the stone and THE TRADER say of the last crown, from the hall:
+    /// once at boot, and again when an admin blanks a name.
+    pub fn tell_last_crown(&mut self) {
+        (self.arc_text.last, self.arc_text.last_crown) = self.standings.hall.crown_words();
     }
 
     /// The exchange's work index: the work whose floor opens extraction.
@@ -5422,6 +5455,16 @@ impl ShardCore {
             }
             AdminCmd::SaveNow => {
                 *ops.save_now = true;
+            }
+            AdminCmd::HallBlank { name } => {
+                let name = String::from_utf8_lossy(name.as_bytes()).into_owned();
+                let done = self.standings.hall_blank(&name);
+                self.tell_last_crown();
+                logged = logged
+                    .with(done.as_ref().map_or(-1, |&n| n as i64), 0, 0)
+                    .note(name.as_bytes());
+                let line = admin::hall_blank_line(&name, &done);
+                self.answer(from_slot, line, stats, send);
             }
             AdminCmd::Brain => {
                 let line = self.brain_answer(who);

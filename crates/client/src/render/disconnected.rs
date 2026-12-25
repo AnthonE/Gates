@@ -157,7 +157,38 @@ pub enum End {
         rank: u16,
         of: u16,
         score: u32,
+        crown: Option<Crown>,
     },
+}
+
+/// How the crown's hour ended, for a player who was on the island.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Crown {
+    Dark,
+    Went,
+    /// It went with them on it.
+    Took,
+}
+
+impl Crown {
+    /// From the works' rows, and whether it had this player.
+    pub fn of(arc: &client_core::arc::ArcView, took: bool) -> Option<Crown> {
+        let (_, w) = arc.known().find(|(_, w)| w.def.ends && w.synced)?;
+        match w.state {
+            sim_core::works::WORK_LIT if took => Some(Crown::Took),
+            sim_core::works::WORK_LIT => Some(Crown::Went),
+            sim_core::works::WORK_SEALED if w.def.lit_at > 0 => Some(Crown::Dark),
+            _ => None,
+        }
+    }
+
+    fn line(self) -> &'static str {
+        match self {
+            Crown::Dark => "The crown was not fed. Nothing went.",
+            Crown::Went => "The crown went without you.",
+            Crown::Took => "The crown took you.",
+        }
+    }
 }
 
 impl End {
@@ -166,6 +197,14 @@ impl End {
             End::Lost => "DISCONNECTED",
             End::Restart => "THE ISLAND WILL BE BACK",
             End::Wipe { .. } => "THE ISLAND IS GONE",
+        }
+    }
+
+    /// What the crown did, under it.
+    pub fn crown(self) -> Option<&'static str> {
+        match self {
+            End::Wipe { crown, .. } => crown.map(Crown::line),
+            _ => None,
         }
     }
 
@@ -179,6 +218,7 @@ impl End {
                 rank,
                 of,
                 score,
+                ..
             } => Some(format!(
                 "WIPE {wipe} - you finished #{rank} of {of}, {} points",
                 crate::ui::arc::thousands(score)
@@ -315,6 +355,9 @@ pub fn setup(
             root.spawn(ui::title(reason.end.title()));
             if let Some(stood) = reason.end.stood() {
                 root.spawn(ui::strong(stood, 20.0, ui::TEXT));
+            }
+            if let Some(crown) = reason.end.crown() {
+                root.spawn(ui::label(crown, 17.0, ui::TEXT));
             }
             root.spawn((
                 ui::label(reason.line.clone(), 15.0, ui::DIM),

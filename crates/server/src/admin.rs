@@ -113,6 +113,8 @@ pub const VERB_RESTART: u16 = 13;
 pub const VERB_TRAVEL: u16 = 14;
 /// `/suspects`: the cheat checks' flags, read by an admin.
 pub const VERB_SUSPECTS: u16 = 15;
+/// `/hall blank`: a name taken off the hall.
+pub const VERB_HALL: u16 = 16;
 
 /// The verb code a parsed command carries into the log.
 pub fn verb_of(cmd: &AdminCmd) -> u16 {
@@ -131,6 +133,7 @@ pub fn verb_of(cmd: &AdminCmd) -> u16 {
         AdminCmd::Brain => VERB_BRAIN,
         AdminCmd::Who => VERB_WHO,
         AdminCmd::Suspects => VERB_SUSPECTS,
+        AdminCmd::HallBlank { .. } => VERB_HALL,
         AdminCmd::Arena | AdminCmd::Leave => VERB_TRAVEL,
         // A `/bug` is never an admin act; it has its own `Kind`, and
         // `/top` and `/team` are anybody's.
@@ -326,6 +329,20 @@ pub fn unban_guests_line(lifted: usize) -> String {
     match lifted {
         0 => "no address bans".to_string(),
         n => format!("lifted {n} address bans"),
+    }
+}
+
+/// `/hall blank`'s answer.
+pub fn hall_blank_line(name: &str, done: &std::io::Result<usize>) -> String {
+    let name: String = name.chars().take(protocol::NAME_MAX_BYTES).collect();
+    match done {
+        Ok(0) => format!("no {name} in the hall"),
+        Ok(1) => format!("{name} blanked in 1 place"),
+        Ok(n) => format!("{name} blanked in {n} places"),
+        Err(e) => {
+            eprintln!("hall: blanking {name}: {e}");
+            "the hall was not written, see the log".into()
+        }
     }
 }
 
