@@ -157,12 +157,20 @@ pub fn build_screen(
                 let live = view.rows[r].live();
                 kit::row(p, |line| {
                     kit::cell(line, format!("#{}", r + 1), 24.0, TEXT_DIM);
-                    kit::button(
-                        line,
-                        &item_label(&core.catalog, item),
-                        ShopEdit(r as u8, Field::Item, 1),
-                        true,
-                    );
+                    // A column wide enough for any name, so the steppers
+                    // under each other are the same stepper.
+                    line.spawn(Node {
+                        min_width: Val::Px(170.0),
+                        ..default()
+                    })
+                    .with_children(|c| {
+                        kit::button(
+                            c,
+                            &item_label(&core.catalog, item),
+                            ShopEdit(r as u8, Field::Item, 1),
+                            true,
+                        );
+                    });
                     kit::cell(line, format!("×{lot}"), 44.0, TEXT);
                     kit::button(line, "-", ShopEdit(r as u8, Field::Lot, -1), true);
                     kit::button(line, "+", ShopEdit(r as u8, Field::Lot, 1), true);

@@ -1162,6 +1162,7 @@ pub fn close(
     roots: Query<Entity, Or<(With<PanelRoot>, With<GhostRoot>)>>,
 ) {
     ui.panel = Panel::None;
+    ui.status.clear();
     ui.drag = None;
     ui.pick = None;
     ui.dirty = false;
@@ -1716,7 +1717,9 @@ pub fn rebuild(
     }
 
     match ui.panel {
-        Panel::None => {}
+        // What it said goes with it: a box opened next said what the furnace
+        // had refused.
+        Panel::None => ui.status.clear(),
         Panel::Inventory => {
             let fallback = super::icons::Icons::default();
             let icons = icons.as_deref().unwrap_or(&fallback);

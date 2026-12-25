@@ -1210,7 +1210,10 @@ impl Plugin for GatesRenderPlugin {
         .add_systems(Update, pause::open.run_if(in_state(Screen::InWorld)))
         .add_systems(
             Update,
-            verbs::hearth_close
+            (
+                verbs::hearth_close,
+                verbs::pad_escape.before(verbs::keys).before(chat::keys),
+            )
                 .before(pause::open)
                 .run_if(in_state(Screen::InWorld)),
         );

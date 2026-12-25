@@ -221,8 +221,10 @@ pub fn build_screen(commands: &mut Commands, ui: &Ui, core: &ClientCore, icons: 
                         "the ring picks the shape   -   let go to keep it   \
                          -   left click places it",
                     ),
-                    font(12.0),
-                    TextColor(TEXT_DIM),
+                    // Over the bare world, where the pages have a scrim.
+                    font_bold(12.0),
+                    TextColor(super::TEXT),
+                    crate::render::ui::TEXT_SHADOW,
                 ));
             });
         });
@@ -496,8 +498,10 @@ pub fn build_hammer_screen(
                          -   Q / E pick the upgrade's skin   \
                          -   let go over the centre to cancel",
                     ),
-                    font(12.0),
-                    TextColor(TEXT_DIM),
+                    // Over the bare world, where the pages have a scrim.
+                    font_bold(12.0),
+                    TextColor(super::TEXT),
+                    crate::render::ui::TEXT_SHADOW,
                 ));
             });
         });
