@@ -737,6 +737,9 @@ impl Pick {
                     "SWING A BLADE TO BUTCHER"
                 }
             ),
+            Verb::Bag if self.supply == Some(sim_core::beacon::BEACON_STAR) => {
+                "[E] SEARCH THE FALLEN ROCK".to_string()
+            }
             Verb::Bag if self.supply.is_some() => format!(
                 "[E] OPEN {}",
                 crate::ui::beacon::name(self.supply.unwrap_or_default())

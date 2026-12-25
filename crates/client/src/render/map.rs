@@ -1389,7 +1389,9 @@ pub fn beacons(
         vis.set_if_neq(Visibility::Inherited);
     };
     for (m, mut node, mut vis) in &mut marks {
-        let at = core.beacons[m.0].as_ref().map(|b| {
+        let b = core.beacons[m.0].as_ref();
+        let b = b.filter(|b| crate::ui::beacon::marked(m.0, b, tick));
+        let at = b.map(|b| {
             let (x, _, z) = b.beacon().pos();
             (x, z)
         });

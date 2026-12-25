@@ -5567,6 +5567,8 @@ fn sim_thread(
             beacon::coffer(&w.haven, w.tick, left).unwrap_or_default()
         } else {
             let (x, z) = dev_spawn.unwrap_or((w.haven.x, w.haven.z));
+            // Side by side, a signal's crate ahead and a star to its right.
+            let x = x + 8.0 * (i as f32 - beacon::BEACON_SIGNAL as f32);
             let z = z + crate::config::DEV_AIRDROP_AHEAD_M;
             beacon::staged(w.seed, &w.haven, &w.beacon_def, i, w.tick + left, x, z)
         };

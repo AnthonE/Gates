@@ -12,6 +12,11 @@
 //! ([`SPENT`]). It is dead in act I and on the wipe's last day, when the
 //! crown has the summit ([`coffer_wakes`]).
 //!
+//! **A falling star** comes down some nights while a work holds
+//! [`StarDef::unlock`] ([`star_falls`]), where a plane might have dropped a
+//! crate. Its record goes out [`STAR_LEAD`] before it lands, for the streak
+//! (`client::render::star`); it hurts nobody and is open from the first.
+//!
 //! **Nothing flies or falls as an entity.** The plane and the falling crate
 //! are closed forms of a [`Beacon`] and the tick ([`plane_at`], [`crate_y`]),
 //! as a thrown stack is (`grounditem::toss_at`), so the wire carries one
@@ -32,7 +37,7 @@ use crate::collide::ColIndex;
 use crate::deploy::Deploys;
 use crate::gather::{cell_key, GatherContent, ItemStack, NO_ITEM};
 use crate::grounditem;
-use crate::limits::{INV_SLOTS, MAX_BEACONS, TICK_HZ};
+use crate::limits::{DAY_PHASE_TICKS, DAY_PORTION, DAY_TICKS, INV_SLOTS, MAX_BEACONS, TICK_HZ};
 use crate::loot::LootContent;
 use crate::movement::{self, POS_XZ_Q, POS_Y_Q};
 use crate::occupy::Occupants;
@@ -50,6 +55,10 @@ pub const BEACON_PLANE: usize = 0;
 pub const BEACON_SIGNAL: usize = 1;
 /// The ziggurat's coffer's.
 pub const BEACON_COFFER: usize = 2;
+/// A fallen star's.
+pub const BEACON_STAR: usize = 3;
+/// How long before a star lands its record is out, ticks.
+pub const STAR_LEAD: u64 = 10 * TICK_HZ as u64;
 
 /// Whether slot `i`'s thing is let go from a plane. The rest begin where
 /// they lie, at [`Beacon::at`].
@@ -109,10 +118,13 @@ const CH_DROP: u32 = 2200;
 const CH_DROP_X: u32 = 2201;
 const CH_DROP_Z: u32 = 2202;
 const CH_DROP_YAW: u32 = 2203;
+const CH_STAR: u32 = 2204;
 /// The timetable's channel of the world's salt (`rng::salted`).
 const CH_DROP_KEY: u64 = 0x6169_7264_726f_705f;
+/// The stars' own.
+const CH_STAR_KEY: u64 = 0x6661_6c6c_696e_675f;
 
-/// The baked `[airdrop]` table (`content::bake_airdrop`), in ticks.
+/// The baked `[airdrop]` table (`content::bake_beacons`), in ticks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BeaconDef {
     /// The first plane, from tick 0, plus its own jitter.
@@ -140,6 +152,17 @@ pub struct BeaconDef {
     pub signal: u16,
     pub signal_lock: u64,
     pub coffer: CofferDef,
+    pub star: StarDef,
+}
+
+/// The baked `[star]` table.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StarDef {
+    /// One night in this many has one. 0: none ever.
+    pub nights: u32,
+    /// Only while this is held (`works::holds`).
+    pub unlock: u8,
+    pub container: u8,
 }
 
 /// The baked `[coffer]` table, in ticks.
@@ -174,6 +197,11 @@ impl BeaconDef {
             rest: 0,
             container: 0,
             rolls: 0,
+        },
+        star: StarDef {
+            nights: 0,
+            unlock: works::NO_UNLOCK,
+            container: 0,
         },
     };
 }
@@ -338,6 +366,25 @@ pub fn departs(def: &BeaconDef, seed: u64, salt: u64, tick: u64) -> Option<u64> 
     (since % def.every == late).then_some(n)
 }
 
+/// The night whose star is [`STAR_LEAD`] from landing at `day`, a tick of
+/// the day clock (`weather::day_tick`): one draw a night, its moment in the
+/// night's middle half.
+pub fn star_falls(def: &StarDef, seed: u64, salt: u64, day: u64) -> Option<u64> {
+    if def.nights == 0 {
+        return None;
+    }
+    let t = day + DAY_PHASE_TICKS;
+    let (n, into) = (t / DAY_TICKS, t % DAY_TICKS);
+    let dusk = (DAY_PORTION * DAY_TICKS as f32) as u64;
+    let night = DAY_TICKS - dusk;
+    if into < dusk {
+        return None;
+    }
+    let h = cell_hash(salted(seed, salt, CH_STAR_KEY), n as i32, 0, CH_STAR);
+    let lands = dusk + night / 4 + (h >> 32) % (night / 2);
+    (h.is_multiple_of(def.nights as u64) && into + STAR_LEAD == lands).then_some(n)
+}
+
 /// Whether the island itself lets a crate land here: dry, level, no higher
 /// than the wire carries, and off every authored site.
 pub fn ground_takes(seed: u64, haven: &Haven, x: f32, z: f32) -> bool {
@@ -430,7 +477,7 @@ pub fn call(
 }
 
 /// Slot `i`'s thing at (`x`, `z`), let go at `at`: `shard.toml`'s
-/// `dev_signal_s`, which asks nothing of the ground.
+/// `dev_signal_s` and `dev_star_s`, which ask nothing of the ground.
 pub fn staged(
     seed: u64,
     haven: &Haven,
@@ -490,7 +537,7 @@ fn landing(
 
 /// One tick of the slots: send a plane on its minute, open what is due, and
 /// clear what is spent. `secret` is `World::secret_seed`, which the loot is
-/// rolled on.
+/// rolled on, and `day` the day clock's tick.
 #[allow(clippy::too_many_arguments)]
 pub fn step(
     seed: u64,
@@ -498,6 +545,7 @@ pub fn step(
     secret: u64,
     haven: &Haven,
     tick: u64,
+    day: u64,
     def: &BeaconDef,
     loot: &LootContent,
     gather: &GatherContent,
@@ -522,6 +570,23 @@ pub fn step(
             }
         }
     }
+    let star = &mut beacons.b[BEACON_STAR];
+    if !star.live() && works::holds(unlocks, def.star.unlock) {
+        if let Some(n) = star_falls(&def.star, seed, salt, day) {
+            let key = salted(seed, salt, CH_STAR_KEY);
+            if let Some((qx, qy, qz)) = landing(seed, haven, def, key, n, pieces, deploys, occ) {
+                *star = Beacon {
+                    at: tick + STAR_LEAD,
+                    opens_at: tick + STAR_LEAD,
+                    qx,
+                    qy,
+                    qz,
+                    yaw: cell_hash(key, n as i32, 0, CH_DROP_YAW) as u8,
+                    bag: 0,
+                };
+            }
+        }
+    }
     let early = !works::holds(unlocks, def.until_unlock);
     for (i, b) in beacons.b.iter_mut().enumerate().filter(|(_, b)| b.live()) {
         let sweep = tick.is_multiple_of(SWEEP_TICKS);
@@ -533,6 +598,7 @@ pub fn step(
         }
         let pays = match i {
             BEACON_COFFER => (def.coffer.container, def.coffer.rolls),
+            BEACON_STAR => (def.star.container, 1),
             _ if early => (def.early_container, def.early_rolls),
             _ => (def.container, 1),
         };
@@ -544,9 +610,9 @@ pub fn step(
         if !sweep || b.bag == 0 {
             continue;
         }
-        // The coffer's mark stays while its bag does: a client knows whose
-        // bag it is by the mark over it.
-        let stale = i != BEACON_COFFER && tick >= b.opens_at + def.keep;
+        // The coffer's mark and a star's stay while their bags do: a client
+        // knows whose a bag is by the mark over it.
+        let stale = by_air(i) && tick >= b.opens_at + def.keep;
         if stale || bags.find(b.bag).is_none() {
             if i == BEACON_COFFER {
                 b.bag = SPENT;
@@ -705,9 +771,8 @@ mod tests {
                 ..ItemStack::EMPTY
             };
             w.tick(&[Command::Consume { id: 1, slot: 0 }]);
-            let ev = w.events.entries().iter();
-            let no = ev.filter(|e| e.code == EV_CONSUME_REFUSED).map(|e| e.b);
-            let no = no.last();
+            let mut ev = w.events.entries().iter();
+            let no = ev.find(|e| e.code == EV_CONSUME_REFUSED).map(|e| e.b);
             assert_eq!(w.players[0].inv[0].count == 1, no.is_some());
             w.beacons = Beacons::default();
             no

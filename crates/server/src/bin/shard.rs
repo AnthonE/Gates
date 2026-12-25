@@ -209,7 +209,7 @@ async fn main() {
     }
     if cfg.dev_beacons_s.iter().any(|s| s.is_some()) {
         println!(
-            "⚠ dev_signal_s / dev_coffer_s: an announced thing is staged at boot — a DEV shard, \
+            "⚠ dev_signal_s / dev_coffer_s / dev_star_s: an announced thing is staged at boot — a DEV shard, \
              never a public one"
         );
     }

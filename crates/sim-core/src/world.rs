@@ -9730,6 +9730,7 @@ impl World {
             secret,
             &self.haven,
             tick,
+            day_tick,
             &self.beacon_def,
             &self.loot,
             &self.gather,

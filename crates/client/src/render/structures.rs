@@ -3335,10 +3335,10 @@ pub fn stream(
             })
         });
         let entity = match carcass {
-            // The coffer stands there already (`coffer.rs`).
+            // The coffer or the star stands there already (`coffer.rs`,
+            // `star.rs`).
             _ if bag.is_crate()
-                && crate::ui::beacon::slot_of(&core.beacons, bag)
-                    == sim_core::beacon::BEACON_COFFER =>
+                && !sim_core::beacon::by_air(crate::ui::beacon::slot_of(&core.beacons, bag)) =>
             {
                 commands.spawn(super::WorldEntity).id()
             }

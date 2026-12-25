@@ -5392,7 +5392,11 @@ impl ClientCore {
             }
             return;
         };
-        if old.is_none_or(|o| o.at != b.at) {
+        // A star opens as it lands, so its landing is what is said, on this
+        // client's own clock, whichever of the two it hears of first.
+        let falls = i == sim_core::beacon::BEACON_STAR;
+        let new = old.is_none_or(|o| o.at != b.at);
+        if new {
             self.beacon_down[i] = false;
             // Told late, of one already on the ground: `land_beacons` says so.
             let now = self.server_tick_u32() as u64;
@@ -5405,10 +5409,10 @@ impl ClientCore {
             if !b.open && coming {
                 self.beacon_events.push((i as u8, BEACON_COMING));
             }
-        } else if b.open && !old.is_some_and(|o| o.open) {
+        } else if b.open && !old.is_some_and(|o| o.open) && !falls {
             self.beacon_events.push((i as u8, BEACON_OPEN));
         }
-        self.beacon_down[i] |= b.open;
+        self.beacon_down[i] |= b.open && (new || !falls);
     }
 
     /// The crates that touch down by now, and the coffer's last minute, on

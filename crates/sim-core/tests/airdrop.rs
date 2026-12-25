@@ -340,6 +340,8 @@ fn set_off(w: &mut World) -> Option<u32> {
 fn a_signal_calls_a_plane_to_its_feet_beside_the_scheduled_one() {
     let mut w = holding();
     let me = w.players[0].body;
+    let flying = send(&mut w, 1);
+    assert!(flying.live());
     let (tick, quiet) = (w.tick, w.state_hash());
     assert_eq!(set_off(&mut w), None);
     let b = w.beacons.b[BEACON_SIGNAL];
@@ -348,11 +350,8 @@ fn a_signal_calls_a_plane_to_its_feet_beside_the_scheduled_one() {
     assert_eq!(b.opens_at, beacon::lands_at(BEACON_SIGNAL, &b) + 60);
     assert!(beacon::plane_at(BEACON_SIGNAL, &b, tick as f64 + 1.0).is_some());
     assert_ne!(w.state_hash(), quiet);
-    // Its slot is its own: the scheduled one still flies, and it pays and
-    // clears as that one does.
-    let other = send(&mut w, 1);
-    assert!(other.live());
-    assert_eq!(w.beacons.b[BEACON_SIGNAL], b);
+    // Its slot is its own, and it pays and clears as the scheduled one does.
+    assert_eq!(w.beacons.b[BEACON_PLANE], flying);
     w.beacons.b[BEACON_PLANE] = Beacon::default();
     skip_to(&mut w, b.opens_at);
     let open = crates(&w);

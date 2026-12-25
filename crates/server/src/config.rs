@@ -2,7 +2,7 @@
 //! by hand — three keys don't earn a serde dependency; unknown keys are
 //! refused so a typo can't silently run defaults.
 
-use sim_core::beacon::{BEACON_COFFER, BEACON_SIGNAL};
+use sim_core::beacon::{BEACON_COFFER, BEACON_SIGNAL, BEACON_STAR};
 use std::net::SocketAddr;
 
 /// How often the world is written, in ticks — 60 s at 30 Hz.
@@ -150,7 +150,8 @@ pub struct ShardConfig {
     /// boots the shard with the ziggurat's coffer forced and that many
     /// seconds from opening, whatever the act or the day; `dev_signal_s`
     /// with a called plane that lets go that long after, where
-    /// `dev_airdrop_s` drops its own. Default none.
+    /// `dev_airdrop_s` drops its own; `dev_star_s` with a star that lands
+    /// there then, whatever the hour. Default none.
     pub dev_beacons_s: [Option<u32>; sim_core::limits::MAX_BEACONS],
     /// Where `content/*.toml` lives (CLAUDE.md wall 7). Default `content`
     /// resolves against the CWD, which the repo commands make the repo
@@ -1058,7 +1059,7 @@ pub fn parse_shard_toml(text: &str) -> Result<ShardConfig, String> {
                     ))
                 }
             },
-            "dev_airdrop_s" | "dev_signal_s" | "dev_coffer_s" => {
+            "dev_airdrop_s" | "dev_signal_s" | "dev_coffer_s" | "dev_star_s" => {
                 let s = value.parse::<u32>().ok().filter(|s| *s <= 86_400);
                 let s = s.ok_or_else(|| {
                     format!(
@@ -1069,6 +1070,7 @@ pub fn parse_shard_toml(text: &str) -> Result<ShardConfig, String> {
                 match key {
                     "dev_signal_s" => dev_beacons_s[BEACON_SIGNAL] = Some(s),
                     "dev_coffer_s" => dev_beacons_s[BEACON_COFFER] = Some(s),
+                    "dev_star_s" => dev_beacons_s[BEACON_STAR] = Some(s),
                     _ => dev_airdrop_s = Some(s),
                 }
             }

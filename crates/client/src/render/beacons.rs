@@ -82,7 +82,7 @@ const SMOKE_FAR_M: f32 = 2_200.0;
 
 /// A crate's own smoke, dark: it is looked for against the sky, and pale
 /// smoke is a cloud there. And a signal's, until what it called is down.
-const GREY: Vec3 = Vec3::new(1.0, 1.0, 1.02);
+pub(super) const GREY: Vec3 = Vec3::new(1.0, 1.0, 1.02);
 const PURPLE: Vec3 = Vec3::new(2.6, 0.55, 3.8);
 
 /// The words over the crate are shown inside this.
@@ -562,7 +562,7 @@ pub fn stream(
     let core = &net.session.core;
     let tick = core.server_tick_est();
     for (i, slot) in drawn.slots.iter_mut().enumerate() {
-        // What no plane brings has its own file (`coffer.rs`).
+        // What no plane brings has its own file (`coffer.rs`, `star.rs`).
         let b = core.beacons[i].as_ref().filter(|_| by_air(i));
         // Gone, replaced, or its entities taken by a world teardown.
         let stale = slot.as_ref().is_some_and(|l| {
@@ -760,7 +760,14 @@ pub fn stream(
 }
 
 /// One puff of the column, `big` times its size, in `ink`.
-fn puff(fx: &mut Fx, n: u32, at: Vec3, weather: &super::weather::WeatherNow, big: f32, ink: Vec3) {
+pub(super) fn puff(
+    fx: &mut Fx,
+    n: u32,
+    at: Vec3,
+    weather: &super::weather::WeatherNow,
+    big: f32,
+    ink: Vec3,
+) {
     let side = |k| roll(n, k) * 2.0 - 1.0;
     let lean = weather.wind_dir * (0.6 + 2.6 * weather.wind);
     let c = ink * (0.09 + 0.05 * roll(n, 4));

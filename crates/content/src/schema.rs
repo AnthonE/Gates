@@ -1498,6 +1498,18 @@ pub struct Coffer {
     pub rolls: u32,
 }
 
+/// The falling star (`sim_core::beacon`, `mobs.toml` `[star]`). Optional:
+/// without it none falls.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Star {
+    /// Only while a work holds this.
+    pub unlock: String,
+    /// One night in this many has one.
+    pub one_night_in: u32,
+    pub container: String,
+}
+
 /// Bare tickers only (CLAUDE.md wall 8) — the enum cannot spell `$ELO`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum Coin {

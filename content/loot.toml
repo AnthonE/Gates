@@ -423,3 +423,19 @@ entries = [
     { item = "item.rocket", weight = 11, count_min = 1, count_max = 2 },
     { item = "item.c4", weight = 8, count_min = 1, count_max = 1 },
 ]
+
+# What comes down on a clear night while THE OBSERVATORY burns (`beacon.rs`,
+# `mobs.toml` `[star]`): about ten minutes of mining at `balance.toml`'s 30 ore
+# a minute, and parts nobody here made. Nothing strikes it open.
+[[loot_table]]
+id = "loot.star"
+container = "star"
+rolls_min = 2
+rolls_max = 3
+hits = 5
+guaranteed = [{ item = "item.junk", count_min = 20, count_max = 20 }]
+entries = [
+    { item = "item.metal_ore", weight = 40, count_min = 110, count_max = 150 },
+    { item = "item.sulfur_ore", weight = 35, count_min = 90, count_max = 130 },
+    { item = "item.tech_trash", weight = 25, count_min = 2, count_max = 4 },
+]

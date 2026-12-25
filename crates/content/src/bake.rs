@@ -76,6 +76,7 @@ pub fn container_index(name: &str) -> Option<usize> {
         "food" => sim_core::loot::LOOT_FOOD,
         "vault" => sim_core::loot::LOOT_VAULT,
         "supply" => sim_core::loot::LOOT_SUPPLY,
+        "star" => sim_core::loot::LOOT_STAR,
         _ => return None,
     })
 }
@@ -3049,7 +3050,7 @@ impl Content {
         })
     }
 
-    /// The announced things (`[airdrop]`, `[coffer]`), in ticks, each inert
+    /// The announced things (`[airdrop]`, `[coffer]`, `[star]`), in ticks, each inert
     /// for a set without its table. Validate bounded every number.
     pub fn bake_beacons(&self) -> Result<sim_core::beacon::BeaconDef, String> {
         let table = |name: &str| {
@@ -3065,6 +3066,15 @@ impl Content {
                 rest: seconds(k.rest_minutes * 60),
                 container: table(&k.container)?,
                 rolls: k.rolls as u8,
+            };
+        }
+        if let Some(s) = &self.star {
+            def.star = sim_core::beacon::StarDef {
+                nights: s.one_night_in,
+                unlock: self
+                    .unlock_code(&s.unlock)
+                    .ok_or_else(|| format!("star: no work unlocks `{}`", s.unlock))?,
+                container: table(&s.container)?,
             };
         }
         let Some(a) = &self.airdrop else {

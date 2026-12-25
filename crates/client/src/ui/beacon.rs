@@ -6,7 +6,7 @@
 use client_core::arc::ArcView;
 use client_core::core::{BEACON_COMING, BEACON_LANDED, BEACON_OPEN, BEACON_SOON};
 use protocol::{WireBag, WireBeacon};
-use sim_core::beacon::{lands_at, BEACON_COFFER, BEACON_PLANE, BEACON_SIGNAL};
+use sim_core::beacon::{lands_at, BEACON_COFFER, BEACON_PLANE, BEACON_SIGNAL, BEACON_STAR};
 use sim_core::limits::{MAX_BEACONS, TICK_HZ};
 use sim_core::movement::POS_XZ_Q;
 
@@ -14,6 +14,7 @@ use sim_core::movement::POS_XZ_Q;
 pub fn name(i: usize) -> &'static str {
     match i {
         BEACON_COFFER => "COFFER",
+        BEACON_STAR => "FALLEN ROCK",
         _ => "SUPPLY CRATE",
     }
 }
@@ -23,6 +24,7 @@ pub fn icon(i: usize) -> (&'static str, [f32; 3]) {
     match i {
         BEACON_COFFER => ("map_coffer", [0.45, 0.68, 1.0]),
         BEACON_SIGNAL => ("map_drop", [0.80, 0.52, 1.0]),
+        BEACON_STAR => ("map_star", [0.66, 1.0, 0.80]),
         _ => ("map_drop", [1.0, 0.72, 0.18]),
     }
 }
@@ -41,6 +43,12 @@ pub fn slot_of(beacons: &[Option<WireBeacon>; MAX_BEACONS], bag: &WireBag) -> us
         .unwrap_or(BEACON_PLANE)
 }
 
+/// Whether slot `i` has its mark on the map and the compass: a star has none
+/// until it is down, and is told before that only for the streak.
+pub fn marked(i: usize, b: &WireBeacon, tick: f64) -> bool {
+    i != BEACON_STAR || stage(i, b, tick) == Stage::Open
+}
+
 /// Where an announced crate is in its few minutes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
@@ -54,7 +62,14 @@ pub enum Stage {
 }
 
 pub fn stage(i: usize, b: &WireBeacon, tick: f64) -> Stage {
-    if b.open {
+    if i == BEACON_STAR {
+        // On this client's own clock, as its streak is.
+        if tick < b.at as f64 {
+            Stage::Coming
+        } else {
+            Stage::Open
+        }
+    } else if b.open {
         Stage::Open
     } else if tick >= lands_at(i, &b.beacon()) as f64 {
         Stage::Locked
@@ -87,6 +102,8 @@ pub fn status(i: usize, b: &WireBeacon, tick: f64) -> String {
     match stage(i, b, tick) {
         Stage::Coming => "INCOMING".into(),
         Stage::Falling | Stage::Locked => format!("OPENS IN {}", clock(lock_left(b, tick))),
+        // There is nothing about it to open.
+        Stage::Open if i == BEACON_STAR => String::new(),
         Stage::Open => "OPEN".into(),
     }
 }
@@ -97,6 +114,7 @@ pub fn pin_text(i: usize, b: &WireBeacon, tick: f64, dist_m: f32) -> String {
     let far = super::death::short_distance(dist_m);
     match stage(i, b, tick) {
         Stage::Coming => far,
+        Stage::Open if i == BEACON_STAR => far,
         Stage::Falling | Stage::Locked => format!("{far} · {}", clock(lock_left(b, tick))),
         Stage::Open => format!("{far} · OPEN"),
     }
@@ -117,6 +135,9 @@ pub fn toast(slot: u8, what: u8, b: &WireBeacon, tick: f64) -> Option<String> {
             BEACON_OPEN => Some("THE COFFER ON THE ZIGGURAT IS OPEN".into()),
             _ => None,
         };
+    }
+    if slot as usize == BEACON_STAR {
+        return (what == BEACON_LANDED).then(|| format!("SOMETHING HAS FALLEN IN {cell}"));
     }
     match what {
         BEACON_COMING if slot as usize == BEACON_SIGNAL => {
@@ -238,5 +259,24 @@ mod tests {
         assert_eq!(coffer(&arc, None, 100.0), Some(Coffer::Force));
         assert_eq!(coffer(&arc, None, 5_000.0), Some(Coffer::Cold));
         assert_eq!(coffer(&arc, Some(&WireBeacon::default()), 100.0), None);
+    }
+
+    #[test]
+    fn a_star_is_said_and_marked_once_it_is_down() {
+        let i = BEACON_STAR;
+        let b = WireBeacon {
+            at: 9_000,
+            opens_at: 9_000,
+            open: true, // the shard's word can be ahead of this clock
+            ..WireBeacon::default()
+        };
+        assert!(!marked(i, &b, 8_999.0) && marked(i, &b, 9_000.0));
+        assert_eq!(status(i, &b, 9_000.0), "");
+        assert_eq!(pin_text(i, &b, 9_000.0, 340.2), "340m");
+        let say = |what| toast(i as u8, what, &b, 9_000.0);
+        assert!(say(BEACON_LANDED)
+            .unwrap()
+            .starts_with("SOMETHING HAS FALLEN IN "));
+        assert_eq!((say(BEACON_COMING), say(BEACON_OPEN)), (None, None));
     }
 }

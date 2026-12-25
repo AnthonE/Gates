@@ -215,6 +215,8 @@ pub mod moon;
 /// screen, and by targets that have no screens at all. See the module docs.
 pub mod screen;
 pub mod sentry;
+/// The falling star and the rock it leaves (`sim-core/src/beacon.rs`).
+pub mod star;
 /// THE GATE's name on screen as you cross into its safe zone.
 pub mod title_card;
 pub mod town_signs;
@@ -959,7 +961,7 @@ impl Plugin for GatesRenderPlugin {
                 (
                     mobs::load,
                     heli::load,
-                    (beacons::load, coffer::load),
+                    (beacons::load, coffer::load, star::load),
                     sentry::load,
                     worn::load,
                     crows::load,
@@ -2012,6 +2014,7 @@ impl Plugin for GatesRenderPlugin {
                         heli::stream,
                         beacons::stream,
                         coffer::stream,
+                        star::stream,
                         beacons::crate_words.after(beacons::stream),
                         sentry::stream.after(feed::drain),
                     ),

@@ -6185,6 +6185,52 @@ fn the_supply_drop_holds_no_gun_until_there_is_powder() {
     }
 }
 
+/// What calls a plane is a prize: the elite crates and the steel doors hold
+/// it, and nothing a new player opens, buys or crafts does. The client tells
+/// it by its name.
+#[test]
+fn a_signal_is_found_and_only_in_the_best_crates() {
+    let c = build(&sources()).unwrap();
+    let id = c.airdrop.as_ref().unwrap().signal.clone();
+    assert_eq!(c.item(&id).unwrap().name, "Signal Can");
+    assert!(!c.recipes.iter().any(|r| r.output == id));
+    for (name, text) in sources() {
+        let rows = text.matches(&format!("\"{id}\"")).count();
+        let want = match name {
+            "items.toml" | "mobs.toml" => 1,
+            "loot.toml" => 2,
+            _ => 0,
+        };
+        assert_eq!(rows, want, "{name}");
+    }
+    for t in &c.loot_tables {
+        let best = matches!(t.container.as_str(), "elite" | "vault");
+        assert_eq!(t.entries.iter().any(|e| e.item == id), best, "{}", t.id);
+    }
+}
+
+/// A star falls only under THE OBSERVATORY's lamps, and pays ore and parts.
+#[test]
+fn the_star_bakes_onto_its_own_table() {
+    let c = build(&sources()).unwrap();
+    let d = c.bake_beacons().unwrap().star;
+    assert_eq!(d.nights, 3);
+    assert_eq!(d.container as usize, sim_core::loot::LOOT_STAR);
+    assert_eq!(Some(d.unlock), c.unlock_code("unlock.starlight"));
+    refuses(
+        "mobs.toml",
+        "one_night_in = 3",
+        "one_night_in = 0",
+        "star: ",
+    );
+    refuses(
+        "mobs.toml",
+        "container = \"star\"",
+        "container = \"sofa\"",
+        "star: ",
+    );
+}
+
 /// The ziggurat's coffer pays the sanctum's crates, and its rest outlasts
 /// its count.
 #[test]

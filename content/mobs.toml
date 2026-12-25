@@ -431,6 +431,16 @@ rest_minutes = 60
 container = "elite"
 rolls = 2
 
+# ── The falling star ───────────────────────────────────────────────────────
+# While THE OBSERVATORY burns, one night in `one_night_in` something comes
+# down in the middle of the dark, where a crate might have. It hurts nobody
+# and is anybody's. A night is ten minutes of an eighty-minute day, so that is
+# about six a real day, for as long as somebody feeds the lamps.
+[star]
+unlock = "unlock.starlight"
+one_night_in = 3
+container = "star"
+
 # ---------------------------------------------------------------------------
 
 [[mob]]

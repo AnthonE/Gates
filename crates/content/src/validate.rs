@@ -1895,6 +1895,15 @@ pub fn structural(c: &Content) -> Result<(), String> {
         }
     }
 
+    if let Some(s) = &c.star {
+        if !(1..=100).contains(&s.one_night_in) {
+            return Err("star: one_night_in is 1-100".into());
+        }
+        if !containers.contains(&s.container) {
+            return Err(format!("star: no loot table fills `{}`", s.container));
+        }
+    }
+
     // The town's sentries: a gun that can reach the zone's far corner from
     // its tower, inside the round's walk (`sentry::ROUND_SAMPLES`).
     if let Some(t) = &c.sentry {

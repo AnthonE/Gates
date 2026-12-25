@@ -485,6 +485,7 @@ OURS_UI = {
     "map_coffer": "map_coffer",
     "map_plane": "map_plane",
     "map_shop": "map_shop",
+    "map_star": "map_star",
 }
 OURS_SRC = ROOT / "ci/icons"
 

@@ -4597,6 +4597,9 @@ pub fn beacon_pins(
     let tick = core.server_tick_est();
     let pin = |i: usize| {
         let b = core.beacons[i].as_ref()?;
+        if !crate::ui::beacon::marked(i, b, tick) {
+            return None;
+        }
         let (bx, _, bz) = b.beacon().pos();
         Some((b, crate::ui::death::compass_mark(facing, (x, z), (bx, bz))))
     };

@@ -8,7 +8,7 @@ use client_core::core::{
 use protocol::WireBeacon;
 use server::core::{Lane, ShardCore};
 use server::stats::ShardStats;
-use sim_core::beacon::{coffer, lands_at, Beacon, BEACON_COFFER, BEACON_PLANE, SPENT};
+use sim_core::beacon::{coffer, lands_at, Beacon, BEACON_COFFER, BEACON_PLANE, BEACON_STAR, SPENT};
 
 const SEED: u64 = 20_260_731;
 
@@ -169,4 +169,46 @@ fn the_coffer_is_told_as_counting_and_forgotten_at_rest() {
     r.core.world.beacons.b[BEACON_COFFER].bag = SPENT;
     assert_eq!(r.tick(1), vec![(c, BEACON_GONE)]);
     assert_eq!(r.clients[1].beacons, [None; 4]);
+}
+
+/// A star is open from the tick it lands, so the shard's word of that and
+/// the client's own clock race: whichever is first, its landing is said once.
+#[test]
+fn a_star_is_said_once_as_it_lands() {
+    use protocol::{encode_event_beacon, MAX_STREAM_MSG_BYTES};
+    let i = BEACON_STAR as u8;
+    let b = WireBeacon {
+        at: 5_300,
+        opens_at: 5_300,
+        qx: 60_000,
+        qy: 1_200,
+        qz: 70_000,
+        ..WireBeacon::default()
+    };
+    let haven = sim_core::terrain::haven(SEED);
+    for open_at_ms in [8_000.0, 13_000.0] {
+        let mut c = ClientCore::with_haven(SEED, 1, 5_000, haven);
+        let hear = |c: &mut ClientCore, open: bool| {
+            let mut buf = [0u8; MAX_STREAM_MSG_BYTES];
+            let n = encode_event_beacon(i, Some(&WireBeacon { open, ..b }), &mut buf).unwrap();
+            c.on_stream(&buf[..n]).unwrap();
+        };
+        hear(&mut c, false);
+        let mut heard = Vec::new();
+        for ms in 0..160 {
+            if f64::from(ms) * 100.0 == open_at_ms {
+                hear(&mut c, true);
+            }
+            c.advance(100.0);
+            heard.extend(std::iter::from_fn(|| c.pop_beacon_event()));
+        }
+        assert_eq!(heard, vec![(i, BEACON_LANDED)], "open at {open_at_ms} ms");
+    }
+    // Joined with it already lying there: its mark, and nothing said.
+    let mut c = ClientCore::with_haven(SEED, 1, 6_000, haven);
+    let mut buf = [0u8; MAX_STREAM_MSG_BYTES];
+    let n = encode_event_beacon(i, Some(&WireBeacon { open: true, ..b }), &mut buf).unwrap();
+    c.on_stream(&buf[..n]).unwrap();
+    c.advance(100.0);
+    assert_eq!(c.pop_beacon_event(), None);
 }
