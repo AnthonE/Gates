@@ -320,6 +320,10 @@ pub struct Persisted {
     pub mute_unfocused: bool,
     /// Walls muffle sound (`ui::occlusion`).
     pub occlusion: bool,
+    /// The first-hour guide's card, and the bits of the steps done
+    /// (`ui::guide::Step`).
+    pub guide: bool,
+    pub guide_done: u32,
     /// How hard the camera shakes, 0..1 (`render/shake.rs`).
     pub shake: f32,
     /// Tell Discord what the player is doing (`crate::discord`). On by
@@ -450,6 +454,8 @@ pub fn parse(text: &str, defaults: Persisted) -> Loaded {
             "mic_device" => v.mic_device = value.to_string(),
             "mute_unfocused" => flag(&mut v.mute_unfocused, value),
             "occlusion" => flag(&mut v.occlusion, value),
+            "guide" => flag(&mut v.guide, value),
+            "guide_done" => count(&mut v.guide_done, value),
             "shake" => num(&mut v.shake, value),
             "discord_presence" => flag(&mut v.discord_presence, value),
             "discord_share_server" => flag(&mut v.discord_share_server, value),
@@ -535,8 +541,8 @@ fn flag(slot: &mut bool, value: &str) {
 
 /// A whole non-negative count. Out-of-range or non-numeric keeps the default
 /// rather than guessing — `num`'s posture for a field that is not a float.
-fn count(slot: &mut u16, value: &str) {
-    if let Ok(n) = value.parse::<u16>() {
+fn count<T: std::str::FromStr>(slot: &mut T, value: &str) {
+    if let Ok(n) = value.parse::<T>() {
         *slot = n;
     }
 }
@@ -633,6 +639,8 @@ pub fn serialize(
     ));
     s.push_str(&format!("mute_unfocused = {}\n", v.mute_unfocused));
     s.push_str(&format!("occlusion = {}\n", v.occlusion));
+    s.push_str(&format!("guide = {}\n", v.guide));
+    s.push_str(&format!("guide_done = {}\n", v.guide_done));
     s.push_str(&format!("shake = {}\n", v.shake));
     s.push_str(&format!("discord_presence = {}\n", v.discord_presence));
     s.push_str(&format!(
@@ -798,6 +806,8 @@ mod tests {
             mic_device: String::new(),
             mute_unfocused: false,
             occlusion: true,
+            guide: true,
+            guide_done: 0,
             shake: 1.0,
             discord_presence: false,
             discord_share_server: true,
@@ -834,6 +844,8 @@ mod tests {
             mic_device: "USB Headset: Mic (hw:2,0)".to_string(),
             mute_unfocused: true,
             occlusion: false,
+            guide: false,
+            guide_done: 0x8000_1fff,
             shake: 0.5,
             discord_presence: true,
             discord_share_server: false,

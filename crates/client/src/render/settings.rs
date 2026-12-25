@@ -166,6 +166,9 @@ pub struct Settings {
     /// Walls, floors and shut doors muffle what is behind them
     /// (`ui::occlusion`). On, as in the reference.
     pub occlusion: bool,
+    /// The first-hour guide (`ui::guide`), and the steps of it done.
+    pub guide: bool,
+    pub guide_done: u32,
     /// How hard the camera shakes and kicks (`render/shake.rs`), 0..1.
     /// Zero turns it off for players it makes queasy.
     pub shake: f32,
@@ -282,6 +285,8 @@ impl Default for Settings {
             background: false,
             mic_devices: Vec::new(),
             occlusion: true,
+            guide: true,
+            guide_done: 0,
             shake: 1.0,
             cat: 0,
             back: Screen::Menu,
@@ -334,6 +339,7 @@ pub enum Knob {
     MuteUnfocused,
     Occlusion,
     Shake,
+    Guide,
 }
 
 impl Knob {
@@ -361,6 +367,23 @@ impl Settings {
     /// Streamer mode as it stands: the player's switch, or the launcher's.
     pub fn streamer(&self) -> bool {
         self.streamer_mode || self.streamer_forced
+    }
+
+    /// The guide is on and has something left to say.
+    pub fn guide_showing(&self) -> bool {
+        self.guide && !crate::ui::guide::finished(self.guide_done)
+    }
+
+    /// Hide the guide, or bring it back: from the top once it has been
+    /// finished, since a finished one has nothing to show.
+    pub fn toggle_guide(&mut self) {
+        self.guide = !self.guide_showing();
+        if self.guide {
+            if crate::ui::guide::finished(self.guide_done) {
+                self.guide_done = 0;
+            }
+            self.guide_done |= crate::ui::guide::ASKED;
+        }
     }
 
     /// Move a setting. `delta` is +1/-1 for a numeric row and ignored by a
@@ -449,6 +472,7 @@ impl Settings {
             }
             Knob::Vsync => self.vsync = !self.vsync,
             Knob::Occlusion => self.occlusion = !self.occlusion,
+            Knob::Guide => self.toggle_guide(),
             Knob::MaxFps => self.max_fps = step_fps(self.max_fps, delta),
             Knob::Fullscreen => self.fullscreen = !self.fullscreen,
             // **Turning presence off takes sharing with it**, and that is the
@@ -609,6 +633,7 @@ impl Settings {
                 Knob::MicDevice => self.mic_device = d.mic_device.clone(),
                 Knob::MuteUnfocused => self.mute_unfocused = d.mute_unfocused,
                 Knob::Occlusion => self.occlusion = d.occlusion,
+                Knob::Guide => self.guide = d.guide,
             }
         }
         self.dirty = true;
@@ -647,6 +672,7 @@ impl Settings {
             Knob::Clouds => self.gfx.clouds.name().to_uppercase(),
             Knob::Vsync => on_off(self.vsync),
             Knob::Occlusion => on_off(self.occlusion),
+            Knob::Guide => on_off(self.guide_showing()),
             Knob::MaxFps => {
                 if self.max_fps == 0 {
                     "UNCAPPED".to_string()
@@ -721,6 +747,8 @@ impl Settings {
             mic_device: self.mic_device.clone(),
             mute_unfocused: self.mute_unfocused,
             occlusion: self.occlusion,
+            guide: self.guide,
+            guide_done: self.guide_done,
             shake: self.shake,
             discord_presence: self.discord_presence,
             discord_share_server: self.discord_share_server,
@@ -796,6 +824,8 @@ impl Settings {
             mic_device: p.mic_device,
             mute_unfocused: p.mute_unfocused,
             occlusion: p.occlusion,
+            guide: p.guide,
+            guide_done: p.guide_done,
             shake: step(p.shake, VOL_STEP).clamp(0.0, 1.0),
             discord_presence: p.discord_presence,
             // **Sanitized, not just loaded.** A hand-edited file could carry
@@ -1238,6 +1268,7 @@ fn rows(cat: usize) -> Vec<Row> {
         "GAMEPLAY" => vec![
             Row::Number("FIELD OF VIEW", Knob::Fov, "vertical degrees"),
             Row::Number("CAMERA SHAKE", Knob::Shake, "blasts, recoil, hits"),
+            Row::Toggle("FIRST-HOUR GUIDE", Knob::Guide),
         ],
         "AUDIO" => {
             let mut out = vec![
@@ -2212,6 +2243,26 @@ mod tests {
             crate::config::parse("streamer_mode = true\n", Settings::default().persisted()).values,
         );
         assert!(back.streamer_mode && !back.streamer_forced);
+    }
+
+    #[test]
+    fn the_guide_hides_comes_back_and_restarts_once_finished() {
+        use crate::ui::guide::{ALL, ASKED};
+        let mut s = Settings::default();
+        assert!(s.guide_showing());
+        s.guide_done = 0b101;
+        s.adjust(Knob::Guide, 1);
+        assert!(!s.guide_showing(), "hidden for good");
+        let mut s = Settings::from_persisted(s.persisted());
+        assert!(!s.guide_showing(), "and still hidden next launch");
+        s.toggle_guide();
+        assert!(s.guide_showing());
+        assert_eq!(s.guide_done & ALL, 0b101, "picked up where it was");
+        s.guide_done |= ALL;
+        assert_eq!(s.value(Knob::Guide), "OFF", "nothing left to show");
+        s.toggle_guide();
+        assert!(s.guide_showing());
+        assert_eq!(s.guide_done, ASKED, "from the top, and asked for");
     }
 
     #[test]

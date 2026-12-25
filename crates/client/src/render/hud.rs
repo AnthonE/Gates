@@ -16,7 +16,9 @@
 //! `core.rs` states for those fields is honoured: draw nothing rather than
 //! draw an empty bar for a player who cannot be hurt.
 
+use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
+use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use sim_core::collide::Part;
 use sim_core::limits::HOTBAR_SLOTS;
 
@@ -2341,6 +2343,12 @@ pub fn setup(mut commands: Commands, server: Res<AssetServer>) {
             position_type: PositionType::Absolute,
             bottom: Val::Px(20.0),
             left: Val::Px(22.0),
+            // Wrapped short of the belt in the middle: the build line runs
+            // under it on a small window.
+            right: Val::Percent(50.0),
+            margin: UiRect::right(Val::Px(
+                HOTBAR_CELL_PX * HOTBAR_SLOTS as f32 * 0.5 + HOTBAR_GAP_PX * 3.0 + 12.0,
+            )),
             ..default()
         },
         Text::new(""),
@@ -2926,7 +2934,7 @@ pub fn update(
         // names the sim's own sentence before the click spends the item.
         //
         // **The line is the hand's, not the build latch's.** It used to read
-        // `BUILD TWIG FOUNDATION (hold right)` whatever you held — a
+        // the plan's line, wheel hint and all, whatever you held — a
         // mushroom, a torch, a gun — naming a wheel only the plan opens and
         // saying nothing about what the thing in your hand does. It now
         // follows `ui::hold::Click`: the plan builds, a deployable places,
@@ -3020,16 +3028,16 @@ pub fn update(
                     // wall the nudge is sent and ignored, and a hint about
                     // it there would teach a key that does nothing.
                     let keys = if shape == sim_core::build::SHAPE_FOUNDATION_STEPS {
-                        "(hold right · [R]/[F] rotate · SHIFT+[R]/[F] height)"
+                        "(left click places · hold right mouse: shapes · [R]/[F] rotate · SHIFT+[R]/[F] height)"
                     } else if matches!(
                         shape,
                         sim_core::build::SHAPE_FOUNDATION | sim_core::build::SHAPE_TRI_FOUNDATION
                     ) {
-                        "(hold right · [R]/[F] height)"
+                        "(left click places · hold right mouse: shapes · [R]/[F] height)"
                     } else if sim_core::circulation::is_riser(shape) {
-                        "(hold right · [R]/[F] rotate)"
+                        "(left click places · hold right mouse: shapes · [R]/[F] rotate)"
                     } else {
-                        "(hold right)"
+                        "(left click places · hold right mouse: shapes)"
                     };
                     if why.is_empty() {
                         format!(
@@ -3051,7 +3059,7 @@ pub fn update(
                         )
                     }
                 }
-                None => "BUILD  -   (hold right)".to_string(),
+                None => "BUILD  -   (left click places · hold right mouse: shapes)".to_string(),
             }
         };
         // Written against the default keys; the player's own go in here.
@@ -3215,12 +3223,16 @@ pub fn gate_watch(
     mut toast: ResMut<Toast>,
     mut sound: ResMut<super::audio::Sound>,
     mut was_in: Local<Option<bool>>,
+    // Whether THE GATE's respawn point was ours last frame.
+    mut knew: Local<Option<bool>>,
 ) {
     let core = &net.session.core;
     if core.dead {
         *was_in = None;
+        *knew = None;
         return;
     }
+    let known = core.gate_spawn_left().is_some();
     let [x, _, z] = core.eye_position();
     let in_town = sim_core::town::safe(&core.haven().town, x, z);
     match *was_in {
@@ -3243,6 +3255,13 @@ pub fn gate_watch(
         _ => {}
     }
     *was_in = Some(in_town);
+    // Reaching the town once unlocks waking there, and nothing else says so
+    // until a death screen offers it. A join hears of an old unlock a moment
+    // late, which is the same edge, so only one made here is news.
+    if *knew == Some(false) && known && in_town {
+        toast.say("THE GATE knows you now - if you die, you can wake here");
+    }
+    *knew = Some(known);
     for &(gun, target) in feed.sentry_locks() {
         if target == core.player_id {
             toast.warn(if super::sentry::is_turret(gun) {
@@ -4052,8 +4071,8 @@ impl FrameMeter {
 /// The centre prompt.
 // Each source is a distinct input: the two picks, the swing, the near
 // structure, the pad and the text node — plus the give key's pick and the
-// clock its hold runs on.
-#[allow(clippy::too_many_arguments)]
+// clock its hold runs on, and what says whether the pointer is captured.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn prompt(
     // The catalog arrived with `Verb::Take` (ground items v0): a loose
     // stack's prompt names the item, and the name lives here.
@@ -4067,7 +4086,30 @@ pub fn prompt(
     time: Res<Time>,
     mut prompts: Query<&mut Text, With<PromptLine>>,
     binds: Res<super::binds::Binds>,
+    cursor: Query<&CursorOptions, With<PrimaryWindow>>,
+    (mouse, motion): (Res<ButtonInput<MouseButton>>, Res<AccumulatedMouseMotion>),
+    (ui, look, screen, chat): (
+        Option<Res<super::panels::Ui>>,
+        Res<super::input::Look>,
+        Res<State<super::Screen>>,
+        Option<Res<super::chat::Chat>>,
+    ),
+    mut dragged: Local<bool>,
 ) {
+    let core = &net.session.core;
+    let free = *screen.get() == super::Screen::InWorld
+        && ui.is_none_or(|u| u.panel == super::panels::Panel::None)
+        && !chat.is_some_and(|c| c.open())
+        && !core.spectating()
+        && !core.dead
+        && !look.frozen;
+    *dragged |= free
+        && motion.delta != Vec2::ZERO
+        && (mouse.pressed(MouseButton::Left) || mouse.pressed(MouseButton::Right));
+    let locked = cursor
+        .single()
+        .is_ok_and(|c| c.grab_mode == CursorGrabMode::Locked);
+    let look_line = crate::ui::pointer::capture_line(free, locked, super::web::in_post(), *dragged);
     if let Ok(mut text) = prompts.single_mut() {
         // `E` outranks the swing, and the swing is drawn only where `E` is
         // silent. That ordering is the browser's and it is not arbitrary: a
@@ -4085,6 +4127,8 @@ pub fn prompt(
         // outranks it.
         let want = if pad.0.is_open() {
             String::new()
+        } else if let Some(line) = look_line {
+            line.to_string()
         } else if aimed.0.verb == crate::ui::interact::Verb::Assist
             && net.session.core.assist.0 == net.session.core.player_id
             && net.session.core.assist.1 == aimed.0.handle
@@ -4135,7 +4179,8 @@ pub fn prompt(
         // `E` prompt when there is one, over the swing and side lines when
         // there is not, and alone while the hold runs — the countdown is
         // the one thing the player is watching then.
-        let want = match give.pick.filter(|_| !pad.0.is_open()) {
+        let quiet = pad.0.is_open() || look_line.is_some();
+        let want = match give.pick.filter(|_| !quiet) {
             Some(p) => {
                 let core = &net.session.core;
                 let who = crate::ui::names::shown(core, p.target);
@@ -4152,7 +4197,7 @@ pub fn prompt(
         // The invite key names its own line (`N`, wire v108), after the rest.
         let want = match give
             .invite
-            .filter(|_| !pad.0.is_open() && give.hold.left(0.0).is_none())
+            .filter(|_| !quiet && give.hold.left(0.0).is_none())
         {
             Some(target) => {
                 let who = crate::ui::names::shown(&net.session.core, target);
@@ -4802,14 +4847,18 @@ fn struct_hit_line(left: u16, max: u16) -> Option<String> {
 /// `CLAUDE.md`'s mingw entry says is worse than none. One conversion now,
 /// so there is nothing left to keep in step.
 fn whereabouts(px: f32, pz: f32, cx: u16, cz: u16) -> String {
-    const POINTS: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
     let half = sim_core::build::BUILD_CELL_M * 0.5;
     let dx = cx as f32 * sim_core::build::BUILD_CELL_M + half - px;
     let dz = cz as f32 * sim_core::build::BUILD_CELL_M + half - pz;
-    let deg = crate::look::bearing_of(dx, dz);
-    let idx = (((deg / 45.0) + 0.5) as usize) % 8;
     let dist = (dx * dx + dz * dz).sqrt();
-    format!("{} {:.0}M", POINTS[idx], dist)
+    format!("{} {:.0}M", point8(dx, dz), dist)
+}
+
+/// The nearest of the eight compass points to the way `(dx, dz)` leads.
+pub fn point8(dx: f32, dz: f32) -> &'static str {
+    const POINTS: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+    let deg = crate::look::bearing_of(dx, dz);
+    POINTS[(((deg / 45.0) + 0.5) as usize) % 8]
 }
 
 /// The wall readout: [`struct_hit_line`]'s fraction plus where the wall

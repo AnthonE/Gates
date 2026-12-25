@@ -90,6 +90,7 @@ pub mod draw;
 pub mod ease;
 pub mod farm;
 pub mod glyphs;
+pub mod guide;
 pub mod hammer;
 pub mod hearth;
 pub mod hold;

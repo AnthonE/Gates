@@ -95,6 +95,8 @@ gates — the Gates desktop client
                        day fraction 0..1 (0 is dawn, 0.875 dusk)
   --weather PRESET     with --capture: shoot under this sky instead of a clear
                        one — clear, overcast, fog, rain, heavy, storm
+  --guide-step N       with --capture: draw the first-hour guide's card at step
+                       N (1..16, then its asides) with made-up numbers
   --no-launcher        do not look for an elo launcher, even if one is running
   --spectate TARGET    watch instead of play: take a read-only seat on the
                        shard and see TARGET's own view — a wallet address
@@ -156,6 +158,9 @@ pub struct Args {
     pub pin_hour_pm: Option<u16>,
     /// `--weather`: the capture's sky, a `sim_core::weather` preset code.
     pub pin_weather: Option<u8>,
+    /// `--guide-step`: the first-hour guide's card a capture run draws
+    /// (`ui::guide::stage`).
+    pub guide_step: Option<usize>,
     /// `--cert-hash`: the ONE shard certificate this run will trust, as the
     /// shard prints it (`client::client_endpoint`). `None` is the shipping
     /// state and means the posture is chosen from the address — permissive on
@@ -201,6 +206,7 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Parsed {
     let mut spectate: Option<String> = None;
     let mut pin_hour_pm: Option<u16> = None;
     let mut pin_weather: Option<u8> = None;
+    let mut guide_step: Option<usize> = None;
 
     let mut it = argv.into_iter();
     while let Some(a) = it.next() {
@@ -222,6 +228,15 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Parsed {
                     return Parsed::Bad(
                         "--weather wants clear|overcast|fog|rain|heavy|storm".into(),
                     )
+                }
+            },
+            "--guide-step" => match it.next().and_then(|v| v.trim().parse().ok()) {
+                Some(n) if (1..=crate::ui::guide::STAGES).contains(&n) => guide_step = Some(n),
+                _ => {
+                    return Parsed::Bad(format!(
+                        "--guide-step wants 1 to {}",
+                        crate::ui::guide::STAGES
+                    ))
                 }
             },
             "--server" => match it.next() {
@@ -379,6 +394,10 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Parsed {
         return Parsed::Bad("--hour and --weather only mean something with --capture".into());
     }
 
+    if guide_step.is_some() && (capture.is_none() || no_hud) {
+        return Parsed::Bad("--guide-step only means something with --capture and a HUD".into());
+    }
+
     // Refused rather than ignored, for the same reason `--no-hud` is, and
     // with a sharper edge: the pin belongs to one address, so a
     // `--cert-hash` without a `--server` would be a player believing they had
@@ -445,6 +464,7 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Parsed {
         no_hud,
         pin_hour_pm,
         pin_weather,
+        guide_step,
         cert_hash,
         no_launcher,
         spectate,
