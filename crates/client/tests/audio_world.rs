@@ -565,6 +565,7 @@ fn a_countdown_tolls_through_the_feed() {
     w.synced = true;
     w.state = WORK_COUNTDOWN;
     w.lights_at = OPENS;
+    w.def.countdown = OPENS as u64;
     let at = |app: &mut App, left_min: f64| {
         core(app).clock.server_est = OPENS as f64 - left_min * MIN;
     };

@@ -600,6 +600,7 @@ pub fn film_hears(cue: Cue) -> bool {
                 | Cue::BedNight
                 | Cue::BedFurnace
                 | Cue::Thunder
+                | Cue::CrownGoes
         )
 }
 

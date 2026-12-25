@@ -188,7 +188,9 @@ pub struct Look {
 /// Today's terminal, for a work at a site with no look of its own: the ring
 /// 1.3 m over the plinth's top (1.05 m) and behind the bowl, the fire just
 /// over the bowl's rim (1.48 m).
-pub static PLINTH: Look = Look {
+pub static PLINTH: Look = PLINTH_LOOK;
+
+const PLINTH_LOOK: Look = Look {
     glb: PLINTH_GLB,
     half: [0.8, 0.8],
     round: false,
@@ -360,14 +362,25 @@ const EXCHANGE: Look = Look {
     hover_r: 0.0,
 };
 
+/// THE BROKEN CROWN (`content/arc.toml`), alone in the middle of the
+/// ziggurat's summit: the plinth to feed it at, and nothing standing on it.
+/// Its rings, its light and all it does are the pad's (`render::crown`).
+const CROWN: Look = Look {
+    ring: None,
+    fire: None,
+    glow: [0.0, 1.8, -1.1],
+    ..PLINTH_LOOK
+};
+
 /// Each site's own look, by `sim_core::spot` site code (keyed on the site,
 /// not the row, so a reordered or renamed row keeps its ruin).
-pub static LOOKS: [(u8, Look); 5] = [
+pub static LOOKS: [(u8, Look); 6] = [
     (SITE_LANDMARK0 + LandmarkKind::Anvil as u8, CRUCIBLE),
     (SITE_LANDMARK0 + LandmarkKind::Ruin as u8, WELLS),
     (SITE_LANDMARK0 + LandmarkKind::Spires as u8, OBSERVATORY),
     (SITE_LANDMARK0 + LandmarkKind::Yard as u8, SPINE),
     (SITE_TOWN, EXCHANGE),
+    (SITE_ZIGGURAT, CROWN),
 ];
 
 /// The look work `def` wears: its site's. Act III's work at the town is
@@ -719,6 +732,7 @@ pub fn light(
         };
         let (color, lumens) = match w.state {
             WORK_OPEN | WORK_COUNTDOWN => (GLOW_OPEN, GLOW_LUMENS),
+            _ if w.def.is_finale() => (GLOW_OPEN, 0.0),
             WORK_LIT if w.fuel == 0 => (GLOW_EMBER, GLOW_LUMENS),
             _ => (GLOW_OPEN, 0.0),
         };

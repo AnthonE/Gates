@@ -746,7 +746,7 @@ pub fn beam_mesh(len: f32, w0: f32, w1: f32, a0: f32, fall: f32) -> Mesh {
 }
 
 /// A unit billboard quad over the whole of the sprite sheet's glow cell.
-fn halo_mesh(size: f32) -> Mesh {
+pub(super) fn halo_mesh(size: f32) -> Mesh {
     let h = size * 0.5;
     let cell = |u: f32, v: f32| {
         let inset = 0.5 / SPRITE_TEX as f32;

@@ -581,11 +581,15 @@ pub enum Cue {
     /// heard by a film's camera (`film_hears`). Appended, the enum's
     /// append-order rule.
     FleshHitOwn,
+    /// The crown going (`client/src/ui/arc.rs::frame_work_cue`): a blow, and
+    /// a low roar under it that climbs away. The whole island hears it, so
+    /// not positional. Appended, the enum's append-order rule.
+    CrownGoes,
 }
 
 /// How many cues there are. Kept beside [`Cue::ALL`], which is what fails if
 /// they disagree.
-pub const CUE_COUNT: usize = 155;
+pub const CUE_COUNT: usize = 156;
 
 impl Cue {
     /// Every cue, in discriminant order. The bank is built by walking this,
@@ -749,6 +753,7 @@ impl Cue {
         Cue::RemoteStepSnow,
         Cue::Heartbeat,
         Cue::FleshHitOwn,
+        Cue::CrownGoes,
     ];
 
     /// May the mixer start this cue? False for the beds, which are voices
@@ -990,6 +995,7 @@ impl Cue {
             // minutes and one recording retriggered would be its tell.
             Cue::Thunder => 0.12,
             Cue::CraftDone
+            | Cue::CrownGoes
             | Cue::SentryLock
             | Cue::Trade
             | Cue::GateChime
@@ -1432,6 +1438,8 @@ pub const CUES: [CueDef; CUE_COUNT] = [
     // Hurt's rank, which it replaced — a player who cannot hear that they
     // are being hit has lost the round to the mixer.
     row(GAME,  0.0, 0.70,  30, 7, false),  // flesh hit, yours
+    // The crown going: once a wipe, over everything the storm is doing.
+    row(AMB,   0.0, 0.95, 9000, 6, false), // crown goes
 ];
 
 /// Your own reload, whichever gun (`Cue::Reload` and the four after it).
