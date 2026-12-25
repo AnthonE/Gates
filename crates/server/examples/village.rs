@@ -307,6 +307,13 @@ fn main() -> Result<(), String> {
                     w.pieces.entries().len(),
                     w.deploys.entries().len(),
                 );
+                let mut pack = [(0u16, 0u32); 32];
+                let mut n = 0;
+                for s in core.inv.iter().filter(|s| s.count > 0) {
+                    pack[n.min(31)] = (s.item, u32::from(s.count));
+                    n += 1;
+                }
+                println!("its pack [{}]", list(&pack[..n.min(32)]));
                 powder = powder.max(b.gathered_of("Gunpowder"));
             }
             let mut kinds: BTreeMap<String, u32> = BTreeMap::new();

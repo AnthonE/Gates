@@ -3923,7 +3923,7 @@ fn society_work(s: &Summary) -> Option<(Goal, &'static str)> {
     // the cooking and recycling — and, the base done, the crew's shop: put
     // down outside it, stocked with what the base can spare, its junk taken.
     if soc.role == Role::Founder {
-        if s.milestone != Milestone::Done {
+        if !s.milestone.settled() {
             return None;
         }
         if s.offers(Goal::KeepShop) {
@@ -4102,7 +4102,9 @@ fn society_work(s: &Summary) -> Option<(Goal, &'static str)> {
             {
                 return Some((goal, "society: a supply run for the crew's boxes"));
             }
-            if let Some(pick) = raise_junk(s) {
+            // The walls' last grade is its founder's to pay for: the works
+            // want hands too.
+            if let Some(pick) = raise_junk(s).filter(|_| !s.milestone.settled()) {
                 return Some(pick);
             }
             let plenty = |name: &str| s.count_of(name) >= SCRIPTED_PLENTY;
@@ -4215,7 +4217,7 @@ fn crown_run(s: &Summary) -> Option<(Goal, &'static str)> {
 /// what of it the pack can make, a stall sells for the junk it carries, or
 /// the crates and vaults hold.
 fn crown_work(s: &Summary) -> Option<(Goal, &'static str)> {
-    let settled = s.milestone == Milestone::Done || s.team.lives_there;
+    let settled = s.milestone.settled() || s.team.lives_there;
     if !settled || s.crown.name == Name::EMPTY || s.crown.fed {
         return None;
     }
@@ -4805,7 +4807,7 @@ impl Scripted {
         // the team's (before then the junk and the walk are the base's): a
         // metal tool it can buy is bought, surplus is sold, and plenty goes
         // to the works, which unlock things for everyone.
-        if s.milestone == Milestone::Done || s.team.lives_there {
+        if s.milestone.settled() || s.team.lives_there {
             for tool in ["Metal Hatchet", "Metal Pickaxe"] {
                 if let Some(goal) = Name::new(tool.as_bytes())
                     .map(Goal::Buy)
@@ -5093,7 +5095,7 @@ impl Scripted {
         // player does then. A loot run for the junk and parts that research
         // and the gate's stalls take, turn about with the works' quotas,
         // which light the next unlock for everyone.
-        let settled = tooled && (s.milestone == Milestone::Done || s.team.lives_there);
+        let settled = tooled && (s.milestone.settled() || s.team.lives_there);
         let provisioned = pct(s.food, s.food_max) >= SCRIPTED_TRIP_METER_PCT
             && pct(s.water, s.water_max) >= SCRIPTED_TRIP_METER_PCT;
         let looted = s.last.is_some_and(|r| r.goal == Goal::Loot);
