@@ -47,6 +47,8 @@ use crate::build::{
     SHAPE_HALF_WALL, SHAPE_LOW_WALL, SHAPE_ROOF, SHAPE_STAIRS, SHAPE_TRI_FLOOR,
     SHAPE_TRI_FOUNDATION, SHAPE_TRI_ROOF, SHAPE_WALL, SHAPE_WINDOW,
 };
+use crate::deploy::ARCH_LADDER;
+use crate::fmath::fabs;
 use crate::footprint::{Pose, Rect, SOLID_REACH_M};
 use crate::hull::Hull;
 use crate::limits::{COL_INDEX_SLOTS, MAX_BUILD_COORD, MAX_BUILD_SOCKETS, SOLID_SLOTS};
@@ -714,6 +716,9 @@ pub struct ColIndex {
     solid_keys: Box<[u32; SOLID_SLOTS]>,
     solids: Box<[SolidPose; SOLID_SLOTS]>,
     solid_len: u32,
+    /// How many of those rows are ladders: with none on the island a body's
+    /// step asks nothing more ([`ladder_at`]).
+    ladders: u32,
     /// Every piece as a posed row (freeform W1): what the body, ground and
     /// shot walks read. The masks above stay for occupancy — the build
     /// rules, claim, upkeep and the deploy checks — until those read the
@@ -810,6 +815,7 @@ impl ColIndex {
             solid_keys: crate::boxed_array(0),
             solids: crate::boxed_array(SolidPose::EMPTY),
             solid_len: 0,
+            ladders: 0,
             hulls: crate::hull::Hulls::new(),
         }
     }
@@ -839,6 +845,7 @@ impl ColIndex {
         self.solid_keys.fill(0);
         self.solids.fill(SolidPose::EMPTY);
         self.solid_len = 0;
+        self.ladders = 0;
         self.hulls.clear();
     }
 
@@ -875,6 +882,8 @@ impl ColIndex {
                 break;
             }
             if k == key && self.solids[i].level == p.level && self.solids[i].loc == p.loc {
+                self.ladders -= u32::from(self.solids[i].arch == ARCH_LADDER);
+                self.ladders += u32::from(p.arch == ARCH_LADDER);
                 self.solids[i] = p;
                 return;
             }
@@ -886,6 +895,7 @@ impl ColIndex {
         self.solid_keys[i] = key;
         self.solids[i] = p;
         self.solid_len += 1;
+        self.ladders += u32::from(p.arch == ARCH_LADDER);
     }
 
     /// Drop the blocking deployable at an address, if one is indexed.
@@ -904,6 +914,7 @@ impl ColIndex {
         }
         // Knuth 6.4 R, as `remove_slot`: refill the hole from the chain.
         self.solid_keys[i] = 0;
+        self.ladders -= u32::from(self.solids[i].arch == ARCH_LADDER);
         self.solids[i] = SolidPose::EMPTY;
         self.solid_len -= 1;
         let mut j = i;
@@ -939,6 +950,12 @@ impl ColIndex {
     /// How many blocking deployables are indexed.
     pub fn solid_count(&self) -> usize {
         self.solid_len as usize
+    }
+
+    /// Whether a ladder stands anywhere on the island.
+    #[inline]
+    pub fn has_ladders(&self) -> bool {
+        self.ladders > 0
     }
 
     /// The column's masks; EMPTY when nothing is built there. The probe
@@ -1724,7 +1741,13 @@ pub fn low_deploy_stop(
             return false;
         }
         let floor = crate::deploy::built_floor(seed, haven, cols, p.cx, p.cz, p.level, cx, cz)
-            .unwrap_or_else(|| crate::terrain::ground(seed, haven, x, z));
+            .unwrap_or_else(|| {
+                if crate::deploy::upright(p.arch) {
+                    p.ground_y
+                } else {
+                    crate::terrain::ground(seed, haven, x, z)
+                }
+            });
         let ey = (floor - hi).max(lo - (floor + h)).max(0.0);
         if d2 + ey * ey < r * r {
             let at = PieceHit {
@@ -1738,6 +1761,82 @@ pub fn low_deploy_stop(
         false
     });
     best.map(|(_, at, floor)| (at, floor))
+}
+
+/// A ladder in a body's reach, in the frame climbing it is worked out in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ladder {
+    /// The unit vector from the body's side straight into the ladder.
+    pub ix: f32,
+    pub iz: f32,
+    /// How far the body's centre is from the ladder's middle, along that.
+    pub off: f32,
+    /// The floor it stands on, and its top rung.
+    pub foot: f32,
+    pub top: f32,
+}
+
+/// How much further than its own radius a body reaches for a rung, metres.
+pub const LADDER_REACH_M: f32 = 0.15;
+/// How far past a ladder's side a body's centre may be and still be on it.
+const LADDER_SIDE_M: f32 = 0.1;
+
+/// The ladder a body at (`x`, `z`) with its feet at `feet_y` could climb, the
+/// nearest of several (the lower address on a tie, so the server's table
+/// order and a client's cannot differ).
+///
+/// Ladders are rare and this is asked every step, so an island without one
+/// answers here. The walk is [`low_deploy_stop`]'s.
+pub fn ladder_at(
+    seed: u64,
+    haven: &crate::terrain::Haven,
+    cols: &ColIndex,
+    x: f32,
+    z: f32,
+    feet_y: f32,
+) -> Option<Ladder> {
+    if !cols.has_ladders() {
+        return None;
+    }
+    let (hw, hd) = crate::footprint::half_foot(ARCH_LADDER)?;
+    let reach = CAPSULE_RADIUS_M + LADDER_REACH_M;
+    let mut best: Option<(f32, u64, Ladder)> = None;
+    for_near_deploys(cols, x, z, reach, |p| {
+        if p.arch != ARCH_LADDER {
+            return false;
+        }
+        let (cx, cz) = crate::footprint::centre(p.cx, p.cz, p.pose);
+        let rect = Rect::new(cx, cz, hw, hd, p.pose.yaw);
+        let (lx, lz) = rect.local(x, z);
+        let off = fabs(lz);
+        if fabs(lx) > hw + LADDER_SIDE_M || off > hd + reach {
+            return false;
+        }
+        let key = crate::hull::grid_key(p.cx, p.cz, p.level, p.loc);
+        let d2 = lx * lx + lz * lz;
+        if best.is_some_and(|(b, k, _)| b < d2 || (b == d2 && k < key)) {
+            return false;
+        }
+        let foot = solid_bottom(seed, haven, cols, p, &rect);
+        let top = foot + crate::deploy::LADDER_H_M;
+        // A step under its foot is still at its foot: it stands on a slope.
+        // The feet are stored in quanta, so at the top rung they may be half
+        // of one over it.
+        if feet_y < foot - STEP_UP || feet_y > top + crate::movement::POS_Y_Q {
+            return false;
+        }
+        let side = if lz < 0.0 { 1.0 } else { -1.0 };
+        let ladder = Ladder {
+            ix: rect.s * side,
+            iz: rect.c * side,
+            off,
+            foot,
+            top,
+        };
+        best = Some((d2, key, ladder));
+        false
+    });
+    best.map(|(.., l)| l)
 }
 
 /// Whether a PLANE piece's flank stops a capsule standing at (`x`, `z`) with

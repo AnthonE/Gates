@@ -12275,8 +12275,8 @@ mod wire_domains {
             min_members: 24,
             bits: ARCH_BITS,
             // 23 -> 30 at wire v150: electricity's seven parts; -> 32 at v159:
-            // the large box and the double doors.
-            live_max: 32,
+            // the large box, the double doors and the ladder.
+            live_max: 33,
         },
         Domain {
             what: "deploy matter",

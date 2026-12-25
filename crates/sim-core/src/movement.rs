@@ -11,7 +11,7 @@
 //! §open (sim movement constants row); capsule and piece-slab dimensions
 //! in the piece collision v0 row.
 
-use crate::collide::{self, ColIndex};
+use crate::collide::{self, ColIndex, Ladder};
 use crate::fmath::floor_i32;
 use crate::input::{InputFrame, BTN_AIM, BTN_CROUCH, BTN_JUMP, BTN_SPRINT};
 use crate::occupy::Occupants;
@@ -112,6 +112,26 @@ pub const SWIM_PITCH_DEAD: f32 = 0.35;
 /// How high above its feet a swimmer hauls out onto an edge: a dock, a
 /// foundation's lip, a bank. Walking keeps [`STEP_UP`].
 pub const SWIM_CLIMB_M: f32 = 1.8;
+
+// Ladders: walking into one climbs it. A body on the rungs is off the ground
+// with no speed of its own (`!grounded && qvy == 0`), which nothing falling or
+// jumping is, so holding on is read off the body and there is nothing new on
+// it, on the wire or in the save.
+
+/// Up and down a ladder, m/s.
+pub const CLIMB_SPEED: f32 = 1.8;
+/// Along a ladder's rungs, m/s: one position quantum a step.
+pub const RUNG_SPEED: f32 = 0.9;
+/// How square to a ladder the look must be to take hold of it, as a cosine:
+/// 60° either side. Walking past one along a wall does not.
+pub const LADDER_FACING: f32 = 0.5;
+/// How much of a full step into (or off) a ladder climbs it.
+const CLIMB_DEAD: f32 = 0.35;
+/// How far under the feet the top of a wall may be for a climber to be at
+/// it: more than a step climbs, less than the thinnest beam.
+const CREST_M: f32 = 0.1;
+/// How far behind a ladder's middle the wall it leans on is looked for.
+const LEAN_M: f32 = 0.5;
 
 /// Feet at `feet_y` are swimming.
 #[inline]
@@ -273,12 +293,21 @@ pub fn step(
     body: &mut Body,
     frame: &InputFrame,
 ) {
-    step_scaled(seed, haven, cols, occ, body, frame, 1.0);
+    let ladder = if cols.has_ladders() && !swimming(body) {
+        let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
+        collide::ladder_at(seed, haven, cols, x, z, body.qy as f32 * POS_Y_Q)
+    } else {
+        None
+    };
+    step_with(seed, haven, cols, occ, body, frame, 1.0, ladder);
 }
 
 /// [`step`] with the top speed times `scale`: an animal that outruns a
 /// sprinting player (`MobDef::run_pct`). A player always steps at 1, and
 /// `x * 1.0` is `x` bit for bit, so prediction is untouched.
+///
+/// It climbs no ladder, so it is also the step of a body whose hands hold
+/// nothing: the dead, the sleeping and the downed.
 pub fn step_scaled(
     seed: u64,
     haven: &terrain::Haven,
@@ -287,6 +316,132 @@ pub fn step_scaled(
     body: &mut Body,
     frame: &InputFrame,
     scale: f32,
+) {
+    step_with(seed, haven, cols, occ, body, frame, scale, None);
+}
+
+/// What a body on a ladder does with this step ([`climb`]).
+struct Climb {
+    dx: f32,
+    dz: f32,
+    /// Up, down or neither, m/s.
+    vy: f32,
+    top: f32,
+    /// The floor behind the ladder that it is climbing onto.
+    over: Option<f32>,
+}
+
+/// Whether the body is on `l` this step, and how it moves there.
+///
+/// It takes hold by walking into the ladder with the ladder's own ground
+/// under it: someone up on the roof the ladder serves walks away from its
+/// head rather than up the last of it. Crouched it walks on through, which
+/// is the way into a doorway somebody stood one across. Having hold, it goes
+/// up while it pushes into the ladder (down, looking well down) and down while
+/// it pushes away, whichever way it faces, and jumping lets go. Only a push
+/// that does neither goes along the rungs and off the side.
+///
+/// It stays just clear of what the ladder leans on, so the head goes past a
+/// roof's edge and not into it, until there is a floor there to step over to.
+/// Where a wall ends with no floor behind it, the push carries the body level
+/// across its top and it drops down the far side.
+#[allow(clippy::too_many_arguments)]
+fn climb(
+    seed: u64,
+    haven: &terrain::Haven,
+    cols: &ColIndex,
+    occ: &mut Occupants,
+    body: &Body,
+    frame: &InputFrame,
+    l: &Ladder,
+    wish: (f32, f32),
+    ground: f32,
+) -> Option<Climb> {
+    if frame.buttons & BTN_JUMP != 0 {
+        return None;
+    }
+    let (fx, fz) = yaw_dir(frame.yaw);
+    let holding = !body.grounded && body.qvy == 0;
+    let takes = frame.move_z > 0
+        && frame.buttons & BTN_CROUCH == 0
+        && fx * l.ix + fz * l.iz > LADDER_FACING
+        && ground <= l.foot + STEP_UP;
+    if !holding && !takes {
+        return None;
+    }
+    let x = body.qx as f32 * POS_XZ_Q;
+    let y = body.qy as f32 * POS_Y_Q;
+    let z = body.qz as f32 * POS_XZ_Q;
+    let push = wish.0 * l.ix + wish.1 * l.iz;
+    let look = frame.pitch as f32 * (2.0 / 255.0) - 1.0;
+    let vy = if push > CLIMB_DEAD && look >= -SWIM_PITCH_DEAD {
+        CLIMB_SPEED
+    } else if !(-CLIMB_DEAD..=CLIMB_DEAD).contains(&push) {
+        -CLIMB_SPEED
+    } else {
+        0.0
+    };
+    // Where the body's centre stands with the ladder's face at it, and where
+    // it stands touching what the ladder is flush against.
+    let half = crate::footprint::DEPLOY_FOOT[crate::deploy::ARCH_LADDER as usize][1] * 0.5;
+    let mut stand = collide::CAPSULE_RADIUS_M - half;
+    let mut over = None;
+    if vy > 0.0 {
+        let (nx, nz) = (x + l.ix * (l.off - half), z + l.iz * (l.off - half));
+        let floor = collide::body_ground(seed, haven, cols, nx, nz, y)
+            .max(occ.body_ground(seed, nx, nz, y));
+        let feet = floor.max(y);
+        if floor > l.foot + STEP_UP
+            && floor >= y - STEP_UP
+            && !collide::blocked(seed, haven, cols, x, z, nx, nz, feet)
+            && !collide::deploy_blocked(seed, haven, cols, nx, nz, feet)
+            && !occ.blocks(seed, nx, nz, feet)
+        {
+            over = Some(floor);
+            stand = half;
+        }
+    }
+    // Up on the top of a wall with nothing to stand on: over it, level. The
+    // ladder's middle is this side of the wall, so past it the wall is behind.
+    let (mx, mz) = (x + l.ix * l.off, z + l.iz * l.off);
+    let crest = |side: f32| {
+        let (bx, bz) = (mx + l.ix * side * LEAN_M, mz + l.iz * side * LEAN_M);
+        let wall = |at: f32| collide::shot_blocked(seed, haven, cols, mx, mz, bx, bz, at, 0.0);
+        wall(y - CREST_M) && !wall(y) && !collide::blocked(seed, haven, cols, mx, mz, bx, bz, y)
+    };
+    if (vy > 0.0 && over.is_none() && crest(1.0)) || (holding && crest(-1.0)) {
+        let pace = push * WALK_SPEED * DT;
+        return Some(Climb {
+            dx: l.ix * pace,
+            dz: l.iz * pace,
+            vy: 0.0,
+            top: l.top,
+            over: None,
+        });
+    }
+    let near = (l.off - stand).clamp(-WALK_SPEED * DT, WALK_SPEED * DT);
+    // Going up or down, a push at an angle does not walk it off the side.
+    let along = if vy == 0.0 { RUNG_SPEED * DT } else { 0.0 };
+    let (sx, sz) = (wish.0 - l.ix * push, wish.1 - l.iz * push);
+    Some(Climb {
+        dx: l.ix * near + sx * along,
+        dz: l.iz * near + sz * along,
+        vy,
+        top: l.top,
+        over,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn step_with(
+    seed: u64,
+    haven: &terrain::Haven,
+    cols: &ColIndex,
+    occ: &mut Occupants,
+    body: &mut Body,
+    frame: &InputFrame,
+    scale: f32,
+    ladder: Option<Ladder>,
 ) {
     let x = body.qx as f32 * POS_XZ_Q;
     let y = body.qy as f32 * POS_Y_Q;
@@ -326,8 +481,25 @@ pub fn step_scaled(
     let hard_here =
         collide::body_ground(seed, haven, cols, x, z, y).max(occ.body_ground(seed, x, z, y));
     let ground_here = terrain_here.max(hard_here);
+    let climb = ladder.as_ref().and_then(|l| {
+        climb(
+            seed,
+            haven,
+            cols,
+            occ,
+            body,
+            frame,
+            l,
+            (wx, wz),
+            ground_here,
+        )
+    });
     // Off its feet over a face, a body is coming down it.
-    let slide = if !body.grounded && hard_here <= terrain_here && y - terrain_here <= STEP_UP {
+    let slide = if climb.is_none()
+        && !body.grounded
+        && hard_here <= terrain_here
+        && y - terrain_here <= STEP_UP
+    {
         face_fall(occ, seed, haven, x, z)
     } else {
         None
@@ -368,6 +540,9 @@ pub fn step_scaled(
         dx += fall_x * (SLIDE_SPEED * DT - along);
         dz += fall_z * (SLIDE_SPEED * DT - along);
     }
+    if let Some(c) = &climb {
+        (dx, dz) = (c.dx, c.dz);
+    }
     let mut nx = x;
     let mut nz = z;
     // The effective ground under wherever the body ends up. It starts as the
@@ -407,7 +582,7 @@ pub fn step_scaled(
     let mut inside_dep: Option<bool> = None;
     // ...and for plane flanks, third and apart for the same reason.
     let mut inside_plane: Option<bool> = None;
-    if len2 > 0.0 || slide.is_some() {
+    if len2 > 0.0 || slide.is_some() || climb.is_some() {
         let clamp_x = |v: f32| v.clamp(BORDER_MARGIN, ISLAND_SIZE - BORDER_MARGIN);
         // The full move, then each axis alone, then — only once all three
         // fail against a round occupant — the move's part tangent to it:
@@ -574,7 +749,8 @@ pub fn step_scaled(
     // rather than stands on. A grounded body that did not move was asked
     // when it arrived.
     let moved = nx != x || nz != z;
-    let on_face = bare_sel
+    let on_face = climb.is_none()
+        && bare_sel
         && (moved || !body.grounded)
         && face_sel.unwrap_or_else(|| {
             (!moved && slide.is_some()) || face_fall(occ, seed, haven, nx, nz).is_some()
@@ -601,7 +777,21 @@ pub fn step_scaled(
     // A slide keeps to the face like a walk keeps to the ground, so its foot
     // is not a fall.
     let held = body.grounded || slide.is_some();
-    if swim {
+    if let Some(c) = &climb {
+        // Held, not falling: no speed is kept, and a fall caught on a rung
+        // lands there (`World::fall`).
+        ny = (y + c.vy * DT).min(c.top.max(y));
+        if let Some(floor) = c.over {
+            // Up to the floor's height and no further, then onto it.
+            ny = if ground >= floor {
+                floor
+            } else {
+                ny.min(floor.max(y))
+            };
+        }
+        ny = ny.max(ground);
+        vy = 0.0;
+    } else if swim {
         // In the water: jump rises, crouch dives, swimming forward looking
         // well down or up steers; otherwise the body drifts back up to float
         // with its head out. Water drag closes on the wanted speed rather
@@ -639,6 +829,9 @@ pub fn step_scaled(
         }
     } else if !jumping && held && ground - y <= STEP_UP && y - ground <= STEP_UP {
         ny = ground;
+        vy = 0.0;
+    } else if ladder.is_some() && !jumping && body.grounded {
+        // Off the edge a ladder is stood at: onto its rungs.
         vy = 0.0;
     } else {
         vy = (vy - GRAVITY * DT).max(-TERMINAL_VELOCITY);

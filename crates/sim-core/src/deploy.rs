@@ -213,8 +213,17 @@ pub const ARCH_BOX_LARGE: u8 = 31;
 /// Double doors: two leaves for a wall frame. The sim treats them as the
 /// garage door; wood or metal is the row's matter.
 pub const ARCH_DOUBLE_DOOR: u8 = 32;
+/// A wooden ladder ([`LADDER_H_M`]): a body walks through it and climbs it
+/// (`movement::step`). Anyone may stand one in anyone's claim, and anyone may
+/// take one away.
+pub const ARCH_LADDER: u8 = 33;
 /// The last archetype: what every table is sized by and the wire bounds on.
-pub const ARCH_MAX: u8 = ARCH_DOUBLE_DOOR;
+pub const ARCH_MAX: u8 = ARCH_LADDER;
+
+/// How tall a ladder stands, metres: over a raised foundation and a storey.
+pub const LADDER_H_M: f32 = 5.0;
+/// Where a hand takes hold of one to lift it, metres over its foot.
+pub const LADDER_HAND_M: f32 = 1.2;
 
 /// The blocked volume of each archetype, `[w, h, d]` full extents in
 /// metres, centred on the deploy's cell centre with its base at the
@@ -271,6 +280,7 @@ pub const DEPLOY_VOL: [[f32; 3]; ARCH_MAX as usize + 1] = [
     [0.0, 0.0, 0.0],     // 30 ceiling light — hangs, walk-over
     [1.9, 0.9, 0.9],     // 31 large box
     [0.0, 0.0, 0.0],     // 32 double doors — edge insert
+    [0.0, 0.0, 0.0],     // 33 ladder — climbed, not walked into
 ];
 
 /// The blocked volume of `arch` as `(half_w, h, half_d)`, or `None` for
@@ -300,8 +310,16 @@ pub const fn low_h(arch: u8) -> Option<f32> {
         ARCH_SWITCH => Some(0.3),
         ARCH_SPLITTER | ARCH_COMBINER => Some(0.2),
         ARCH_LIGHT => Some(0.15),
+        ARCH_LADDER => Some(LADDER_H_M),
         _ => None,
     }
+}
+
+/// Whether a deployable on a slope stands straight up on its lowest corner
+/// rather than lying along the ground.
+#[inline]
+pub fn upright(arch: u8) -> bool {
+    solid_vol(arch).is_some() || arch == ARCH_LADDER
 }
 
 const _: () = {
@@ -2602,11 +2620,11 @@ pub struct BodySite {
 }
 
 /// The terrain a body deployable on bare ground rests at: the lowest ground
-/// under its rectangle for one that blocks (upright, so the uphill side
+/// under its rectangle for one that stands [`upright`] (so the uphill side
 /// beds in rather than the downhill side floating), the ground at its centre
 /// for one a body walks over (drawn along the slope).
-pub fn ground_base(seed: u64, haven: &terrain::Haven, rect: &Rect, solid: bool) -> f32 {
-    if !solid {
+pub fn ground_base(seed: u64, haven: &terrain::Haven, rect: &Rect, upright: bool) -> f32 {
+    if !upright {
         return terrain::ground(seed, haven, rect.x, rect.z);
     }
     let mut lo = f32::INFINITY;
@@ -2679,7 +2697,7 @@ pub fn body_base_y(
         return y;
     }
     match rec.rect(arch) {
-        Some(r) => ground_base(seed, haven, &r, solid_vol(arch).is_some()),
+        Some(r) => ground_base(seed, haven, &r, upright(arch)),
         None => terrain::ground(seed, haven, x, z),
     }
 }
@@ -2719,7 +2737,7 @@ pub fn solid_pose(
         loc: rec.loc,
         arch,
         pose: rec.pose,
-        ground_y: ground_base(seed, haven, &rect, solid_vol(arch).is_some()),
+        ground_y: ground_base(seed, haven, &rect, upright(arch)),
     })
 }
 
@@ -3055,7 +3073,7 @@ pub fn body_site(
         cols.hulls().posed_floor(level, rect.x, rect.z)
     };
     let on_plane = on_grid || posed.is_some();
-    let solid = solid_vol(arch).is_some();
+    let upright = upright(arch);
     let site = if on_plane && placement != PLACE_GROUND {
         let floor = posed.unwrap_or_else(|| {
             crate::collide::col_base_y(seed, haven, cols, cx, cz) + crate::build::level_y(level)
@@ -3078,7 +3096,7 @@ pub fn body_site(
             lo = lo.min(h);
             hi = hi.max(h);
         }
-        let tilt = if solid {
+        let tilt = if upright {
             SOLID_TILT_M
         } else {
             WALKOVER_TILT * (rect.hw.max(rect.hd) * 2.0)
@@ -3089,7 +3107,7 @@ pub fn body_site(
         BodySite {
             rect,
             ground: true,
-            base_y: ground_base(seed, haven, &rect, solid),
+            base_y: ground_base(seed, haven, &rect, upright),
         }
     } else if placement == PLACE_GROUND && level == 0 {
         return Err(REFUSE_D_TERRAIN);
@@ -3410,7 +3428,8 @@ pub fn place_deploy(
         events.push(EV_DEPLOY_REFUSED, p.id, REFUSE_D_REACH, 0);
         return;
     }
-    if crate::claim::foreign_claim(pieces, deploys, ax, az, p.id) {
+    // A ladder goes up in anyone's claim: getting into a base is its job.
+    if def.arch != ARCH_LADDER && crate::claim::foreign_claim(pieces, deploys, ax, az, p.id) {
         events.push(EV_DEPLOY_REFUSED, p.id, REFUSE_D_CLAIM, 0);
         return;
     }
@@ -4116,11 +4135,14 @@ pub fn lock_op(
 
 /// Whether `p`'s hand may lift the deployable at the address, before
 /// anything about what is in it: one stands there, it is no world fixture,
-/// it is within build reach, in no one else's claim, and its lock passes
-/// the hand. Its index, or the `REFUSE_D_*` [`pick_up`] would say. Asked
-/// first by every pick-up, so an empty-or-not rule never answers a hand
-/// that could not have lifted it anyway.
+/// it is within build reach, in no one else's claim (a ladder comes away
+/// from anyone's), and its lock passes the hand. Its index, or the
+/// `REFUSE_D_*` [`pick_up`] would say. Asked first by every pick-up, so an
+/// empty-or-not rule never answers a hand that could not have lifted it
+/// anyway.
+#[allow(clippy::too_many_arguments)]
 pub fn pick_up_hand(
+    dc: &DeployContent,
     pieces: &Pieces,
     deploys: &Deploys,
     p: &Player,
@@ -4141,7 +4163,9 @@ pub fn pick_up_hand(
     if dx * dx + dz * dz > crate::build::BUILD_REACH_M * crate::build::BUILD_REACH_M {
         return Err(REFUSE_D_REACH);
     }
-    if crate::claim::foreign_claim(pieces, deploys, ax, az, p.id) {
+    if dc.defs[deploys.entries[i].row as usize].arch != ARCH_LADDER
+        && crate::claim::foreign_claim(pieces, deploys, ax, az, p.id)
+    {
         return Err(REFUSE_D_CLAIM);
     }
     if !deploys.locks.passes_full(cx, cz, level, loc, p.id) {
@@ -4194,7 +4218,7 @@ pub fn pick_up(
     events: &mut EventQueue,
     spill: &mut [ItemStack; INV_SLOTS],
 ) {
-    let i = match pick_up_hand(pieces, deploys, p, cx, cz, level, loc) {
+    let i = match pick_up_hand(dc, pieces, deploys, p, cx, cz, level, loc) {
         Ok(i) => i,
         Err(why) => {
             events.push(EV_DEPLOY_REFUSED, p.id, why, 0);
@@ -8746,6 +8770,76 @@ mod tests {
             "a stranger cannot authorize themselves into somebody's base"
         );
         assert!(deploys.foreign_claim(ax, az, friend.id));
+    }
+
+    /// A ladder goes up in a stranger's claim and comes away from it in a
+    /// stranger's hand; a bench beside it does neither.
+    #[test]
+    fn a_ladder_answers_to_no_claim() {
+        let mut dc = DeployContent::probe_fixture();
+        let ladder = dc.def_count;
+        dc.defs[ladder as usize] = DeployDef {
+            arch: ARCH_LADDER,
+            ..dc.defs[1]
+        };
+        dc.def_count += 1;
+        let (bc, gc) = (
+            BuildContent::probe_fixture(),
+            GatherContent::probe_fixture(),
+        );
+        let (mut pieces, mut deploys) = (Pieces::new(), Deploys::new());
+        let mut ev = EventQueue::default();
+        let mut owner = player_at_cell(CX, CZ, &[(0, 99), (1, 99), (2, 2), (3, 2)]);
+        founded(&bc, &mut pieces, &mut owner, CX, CZ);
+        let mut place = |pieces: &mut Pieces, deploys: &mut Deploys, p: &mut Player, row, cz| {
+            place_deploy(
+                SEED,
+                hv(),
+                &dc,
+                &bc,
+                pieces,
+                deploys,
+                p,
+                0,
+                row,
+                CX,
+                cz,
+                0,
+                LOC_PLANE,
+                crate::footprint::Pose::CENTRE,
+                &mut ev,
+            );
+            (last(&ev).0, last(&ev).2)
+        };
+        place(&mut pieces, &mut deploys, &mut owner, 0, CZ);
+        assert_eq!(deploys.hearths().len(), 1);
+        let mut raider = player_at_cell(CX, CZ - 1, &[(3, 2)]);
+        raider.id = 9;
+        assert_eq!(
+            place(&mut pieces, &mut deploys, &mut raider, 1, CZ - 1),
+            (crate::world::EV_DEPLOY_REFUSED, REFUSE_D_CLAIM)
+        );
+        place(&mut pieces, &mut deploys, &mut raider, ladder, CZ - 1);
+        assert_eq!(deploys.len(), 2, "the raider's ladder stands");
+        assert!(pieces.cols().has_ladders());
+
+        // The owner's own ladder, in the raider's hand.
+        let mut spill = [ItemStack::EMPTY; INV_SLOTS];
+        let mut lift = |p: &mut Player, cz, deploys: &mut Deploys, pieces: &mut Pieces| {
+            pick_up(
+                &dc, &gc, pieces, deploys, p, 0, CX, cz, 0, LOC_PLANE, &mut ev, &mut spill,
+            );
+        };
+        deploys.entries[1].owner = owner.id;
+        lift(&mut raider, CZ - 1, &mut deploys, &mut pieces);
+        assert_eq!(deploys.len(), 1);
+        assert!(!pieces.cols().has_ladders());
+        lift(&mut raider, CZ, &mut deploys, &mut pieces);
+        assert_eq!(deploys.len(), 1, "a hearth is not a ladder");
+        assert_eq!(
+            (last(&ev).0, last(&ev).2),
+            (crate::world::EV_DEPLOY_REFUSED, REFUSE_D_CLAIM)
+        );
     }
 
     /// The three crew ops, their refusals, and the one grant event.

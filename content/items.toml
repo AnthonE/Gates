@@ -378,6 +378,17 @@ slot = "hand"
 class = "construction"
 description = "A free-standing wooden barrier to fight behind."
 
+# Rust's wooden ladder: stood against a wall, anybody's, and climbed.
+[[item]]
+id = "item.ladder_wood"
+name = "Wooden Ladder"
+stack = 5
+tier = 0
+rarity = "common"
+slot = "hand"
+class = "construction"
+description = "Five metres tall. Stand it against any wall and walk into it to climb. Anyone can take one away."
+
 # The water vessels: each holds its water in its own data, up to its
 # `[[survival.vessels]]` ml (balance.toml) — H at water fills it, fresh at a
 # lake, salt at the sea; eating drinks a sip; a salt one boils fresh on a

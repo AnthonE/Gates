@@ -344,6 +344,7 @@ pub fn stream(
             Some(yaw) => super::anim::sit_pose(pos, yaw),
             None => super::anim::root_pose(pos, facing, asleep),
         };
+        let climbing = rs.airborne && taken.is_none() && super::anim::at_ladder(core, feet);
         match known {
             Some(entity) => {
                 if let Ok((_, mut t, mut anim)) = q.get_mut(entity) {
@@ -365,6 +366,7 @@ pub fn stream(
                     // its owner leaves the death screen, so without it a
                     // killed player is drawn standing at idle.
                     anim.airborne = rs.airborne;
+                    anim.climbing = climbing;
                     anim.crouched = rs.crouched;
                     anim.seated = seat_yaw.is_some();
                     anim.facing = seat_yaw.unwrap_or(wire_yaw_to_radians(rs.yaw));
@@ -421,6 +423,7 @@ pub fn stream(
             None => {
                 let mut anim = BodyAnim {
                     airborne: rs.airborne,
+                    climbing,
                     crouched: rs.crouched,
                     seated: seat_yaw.is_some(),
                     facing: seat_yaw.unwrap_or(wire_yaw_to_radians(rs.yaw)),

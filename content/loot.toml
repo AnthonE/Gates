@@ -72,7 +72,7 @@ hits = 3
 guaranteed = [{ item = "item.junk", count_min = 2, count_max = 2 }]
 
 entries = [
-    { item = "item.rope", weight = 200, count_min = 1, count_max = 3 },
+    { item = "item.rope", weight = 189, count_min = 1, count_max = 3 },
     { item = "item.tarp", weight = 170, count_min = 1, count_max = 2 },
     { item = "item.sewing_kit", weight = 170, count_min = 3, count_max = 5 },
     { item = "item.metal_blade", weight = 154, count_min = 1, count_max = 1 },
@@ -98,6 +98,7 @@ entries = [
     { item = "item.armor_burlap_legs", weight = 9, count_min = 1, count_max = 1 },
     { item = "item.armor_jacket_body", weight = 9, count_min = 1, count_max = 1 },
     { item = "item.barricade_wood", weight = 11, count_min = 1, count_max = 1 },
+    { item = "item.ladder_wood", weight = 11, count_min = 1, count_max = 1 },
     { item = "item.floor_spikes", weight = 11, count_min = 1, count_max = 1 },
     { item = "item.window_shutters", weight = 11, count_min = 1, count_max = 1 },
 ]

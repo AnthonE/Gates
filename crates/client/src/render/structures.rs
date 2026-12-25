@@ -49,7 +49,7 @@ use sim_core::collide::{
 };
 use sim_core::deploy::{
     DeployRec, ARCH_BAG, ARCH_BOX, ARCH_DOOR, ARCH_DOUBLE_DOOR, ARCH_FIRE, ARCH_FURNACE,
-    ARCH_GARAGE_DOOR, ARCH_HEARTH, ARCH_RECYCLER, ARCH_RESEARCH, ARCH_WINDOW_BARS,
+    ARCH_GARAGE_DOOR, ARCH_HEARTH, ARCH_LADDER, ARCH_RECYCLER, ARCH_RESEARCH, ARCH_WINDOW_BARS,
     ARCH_WINDOW_GLASS, ARCH_WINDOW_SHUTTER, ARCH_WORKBENCH, ARCH_WORKBENCH2, ARCH_WORKBENCH3,
 };
 use sim_core::movement::{POS_XZ_Q, POS_Y_Q};
@@ -601,6 +601,13 @@ const DEPLOY: [([f32; 3], Color, f32, f32); sim_core::deploy::ARCH_MAX as usize 
         0.82,
         0.0,
     ),
+    // 33 · ladder: `DEPLOY_FOOT`'s rectangle, as tall as it is climbed.
+    (
+        [0.7, sim_core::deploy::LADDER_H_M, 0.2],
+        Color::srgb(0.478, 0.361, 0.227),
+        0.85,
+        0.0,
+    ),
 ];
 
 /// The death backpack (`backpack.rs`) — a low canvas bundle where a body
@@ -926,7 +933,9 @@ impl StructRing {
     pub fn deploy_mesh(&self, arch: u8) -> Option<Handle<Mesh>> {
         let kit = self.kit.as_ref()?;
         let idx = arch as usize;
-        DEPLOY_ASSET.get(idx)?.as_ref()?;
+        if arch != ARCH_LADDER {
+            DEPLOY_ASSET.get(idx)?.as_ref()?;
+        }
         kit.deploy_mesh.get(idx).cloned()
     }
 
@@ -2531,6 +2540,38 @@ pub fn double_door_mesh(metal: bool, open: bool) -> Mesh {
     parts_mesh(&parts)
 }
 
+/// How many rungs a ladder has.
+pub const LADDER_RUNGS: usize = 14;
+
+/// A ladder, centred like the cuboid it replaces: two rails and
+/// [`LADDER_RUNGS`] rungs let into them, and three blocks behind each rail
+/// that stand it off the wall.
+pub fn ladder_mesh() -> Mesh {
+    let [w, h, d] = DEPLOY[ARCH_LADDER as usize].0;
+    let rail = Vec3::new(0.07, h, 0.1);
+    let x = (w - rail.x) * 0.5;
+    let gap = h / LADDER_RUNGS as f32;
+    let mut parts = Vec::with_capacity(LADDER_RUNGS + 8);
+    let mut add = |size: Vec3, offset: Vec3| {
+        parts.push(Part {
+            size,
+            offset,
+            ..Part::default()
+        })
+    };
+    for side in [-x, x] {
+        add(rail, Vec3::new(side, 0.0, 0.0));
+        for y in [-0.42, 0.0, 0.42] {
+            add(Vec3::new(0.06, 0.12, d), Vec3::new(side, y * h, 0.0));
+        }
+    }
+    for i in 0..LADDER_RUNGS {
+        let y = (i as f32 + 0.5) * gap - h * 0.5;
+        add(Vec3::new(w - rail.x, 0.05, 0.05), Vec3::new(0.0, y, 0.0));
+    }
+    parts_mesh(&parts)
+}
+
 /// The generated mesh for an archetype, or `None` where the greybox cuboid is
 /// still what draws. Index-aligned with [`DEPLOY`], which is what keeps a new
 /// archetype from silently inheriting its neighbour's model.
@@ -2585,6 +2626,7 @@ pub const DEPLOY_ASSET: [Option<&str>; DEPLOY.len()] = [
     Some("models/deploy/light.glb"),     // 30 ceiling light
     Some("models/deploy/box_large.glb"), // 31 large box: `ci/prop_kit.py` too
     None,                                // 32 double doors: `double_door_mesh`
+    None,                                // 33 ladder: `ladder_mesh`
 ];
 
 /// The auto turret's steel base, which the town's sentries stand on too
@@ -2693,6 +2735,7 @@ pub fn build_kit(
             }
             .from_asset(path),
         ),
+        None if i as u8 == ARCH_LADDER => meshes.add(ladder_mesh()),
         None if matches!(
             i as u8,
             ARCH_WINDOW_BARS
@@ -2730,7 +2773,7 @@ pub fn build_kit(
         None if matches!(i as u8, ARCH_WINDOW_BARS | ARCH_GARAGE_DOOR) => {
             tier[MAT_METAL as usize][0][0].clone()
         }
-        None if i as u8 == ARCH_DOUBLE_DOOR => double_door_wood.clone(),
+        None if matches!(i as u8, ARCH_DOUBLE_DOOR | ARCH_LADDER) => double_door_wood.clone(),
         Some(path) => assets.load(
             GltfAssetLabel::Material {
                 index: 0,
@@ -4054,8 +4097,8 @@ pub fn deploy_fx_feet(
 /// One a body walks over — the bag, the fire — lying on bare ground is laid
 /// along the slope under it rather than stood level: it has no collision to
 /// disagree with, and a bedroll held level over a hillside is the floating
-/// this replaced. Everything that blocks stands upright on the lowest ground
-/// under its rectangle, exactly where the sim's box stands.
+/// this replaced. Everything that blocks, and a ladder, stands upright on the
+/// lowest ground under its rectangle, exactly where the sim's box stands.
 pub fn body_feet(
     seed: u64,
     haven: &terrain::Haven,
@@ -4069,7 +4112,7 @@ pub fn body_feet(
     let mut t = Transform::from_xyz(x, y, z).with_rotation(yaw);
     let on_ground =
         sim_core::deploy::built_floor(seed, haven, cols, rec.cx, rec.cz, rec.level, x, z).is_none();
-    if on_ground && sim_core::deploy::solid_vol(arch).is_none() {
+    if on_ground && !sim_core::deploy::upright(arch) {
         if let Some(r) = rec.rect(arch) {
             // The ground's slope along the deployable's own two axes.
             let g = |lx: f32, lz: f32| {

@@ -41,7 +41,7 @@ use crate::sound::birds::{self, Birds};
 use crate::sound::engine::{self, Cmd, Live, Stats, HELD_BEDS};
 use crate::sound::mixer::{Mixer, Request, Start, Takes};
 use crate::sound::music::{self, Director, Track};
-use crate::sound::steps::{Steps, Strokes};
+use crate::sound::steps::{Rungs, Steps, Strokes};
 use crate::sound::talk::TalkMsg;
 use crate::sound::voice::Voices;
 use crate::sound::water::Waterline;
@@ -886,6 +886,11 @@ pub fn steps(
     if let Some(gain) = sound.strokes.sample(pos, air.swimming, time.delta_secs()) {
         sound.play(Request::own(Cue::StepWater).with_gain(gain));
     }
+    let core = &net.session.core;
+    let on = !body.grounded && body.qvy == 0 && super::anim::at_ladder(core, Vec3::from(pos));
+    if air.rungs.sample(pos[1], on) {
+        sound.play(Request::own(Cue::StepWood).with_gain(crate::sound::steps::RUNG_GAIN));
+    }
     let walking = body.grounded && !air.swimming;
     let Some(mut step) = sound.steps.sample(pos, walking, time.delta_secs()) else {
         return;
@@ -896,7 +901,6 @@ pub fn steps(
     // A built floor's own material, else the same `splat` the ground under
     // the player is DRAWN with, so the sound cannot disagree with the
     // picture — see `sound::steps`.
-    let core = &net.session.core;
     let cue = floor_step(core, &world, pos).unwrap_or_else(|| {
         let splat = sim_core::terrain::splat(world.seed, pos[0], pos[2]);
         let below_sea = pos[1] < sim_core::terrain::SEA_LEVEL;
@@ -1053,6 +1057,7 @@ pub struct Air {
     airborne: bool,
     vy: f32,
     swimming: bool,
+    rungs: crate::sound::steps::Rungs,
 }
 
 /// How far a lit fire is heard crackling, metres (the cue's own radius).
@@ -1219,7 +1224,7 @@ pub fn geiger(
 /// map to sweep, no reset to remember). `bodies::stream` inserts it at
 /// spawn.
 #[derive(Component, Default)]
-pub struct RemoteSteps(pub Steps, pub Strokes);
+pub struct RemoteSteps(pub Steps, pub Strokes, pub Rungs);
 
 /// Another player's footsteps — the sound that decides fights, and until
 /// this system nothing produced it: only the local body has a predictor,
@@ -1260,6 +1265,10 @@ pub fn remote_steps(
         // A swimmer is heard stroking, at the body.
         if let Some(gain) = steps.1.sample(pos, anim.swimming, dt) {
             sound.play(Request::at(Cue::RemoteStepWater, pos).with_gain(gain));
+        }
+        if steps.2.sample(pos[1], anim.climbing) {
+            let gain = crate::sound::steps::RUNG_GAIN;
+            sound.play(Request::at(Cue::RemoteStepWood, pos).with_gain(gain));
         }
         let Some(mut step) = steps.0.sample_with(pos, walking, dt, rig.step_m(anim)) else {
             continue;

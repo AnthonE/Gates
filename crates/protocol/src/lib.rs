@@ -1475,8 +1475,8 @@ pub use voice::{
 /// labs' one door bit; and three labs' dwellers move the strays' and the
 /// carriers' slots down by 12.
 ///
-/// A deployable's archetype is 6 bits (`ARCH_BITS`): the large box (31) and
-/// the double doors (32).
+/// A deployable's archetype is 6 bits (`ARCH_BITS`): the large box (31),
+/// the double doors (32) and the ladder (33).
 ///
 /// Two species live in the labs (`mob::MOB_LURCHER`, `mob::MOB_WARDEN`): the
 /// heli's and the sentries' kinds move up two (7, 8), a bag's look widens to

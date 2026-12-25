@@ -951,6 +951,9 @@ pub struct BodyAnim {
     /// (`RemoteState::airborne`); `bodies::stream` sets it before
     /// [`BodyAnim::observe`] reads it.
     pub airborne: bool,
+    /// On a ladder's rungs: in the air with one in reach ([`at_ladder`]). Set
+    /// beside [`BodyAnim::airborne`].
+    pub climbing: bool,
     /// Crouched this frame, straight off the wire (`RemoteState::crouched`,
     /// v83); set beside [`BodyAnim::airborne`].
     pub crouched: bool,
@@ -974,6 +977,15 @@ pub struct BodyAnim {
     pub hold: bool,
 }
 
+/// Whether a body with its feet at `at` has a ladder in reach
+/// (`collide::ladder_at`, the climb's own question). Off the ground beside
+/// one, it is climbing.
+pub fn at_ladder(core: &client_core::core::ClientCore, at: Vec3) -> bool {
+    let seed = core.predict.seed();
+    let cols = core.pieces.cols();
+    sim_core::collide::ladder_at(seed, core.haven(), cols, at.x, at.z, at.y).is_some()
+}
+
 impl BodyAnim {
     /// Fold a new sample in and choose a gait. `dt` is the frame's delta.
     ///
@@ -992,7 +1004,13 @@ impl BodyAnim {
             // Horizontal only. A body riding terrain up a hill is walking, not
             // climbing, and counting the vertical would read a slope as speed.
             let step = pos - last;
-            let raw = Vec2::new(step.x, step.z) / dt;
+            // On a ladder it is all climbing, and the legs step to it: the
+            // walk, straight ahead going up and backward going down.
+            let raw = if self.climbing {
+                Vec2::new(self.facing.sin(), self.facing.cos()) * step.y / dt
+            } else {
+                Vec2::new(step.x, step.z) / dt
+            };
             // One-pole, fixed per-second constant so the smoothing does not
             // change with the frame rate.
             let k = 1.0 - (-12.0 * dt).exp();
@@ -1064,6 +1082,10 @@ impl BodyAnim {
         // feet on the bottom or a jump has lifted them off it.
         if self.swimming {
             return if moving { Clip::Swim } else { Clip::SwimIdle };
+        }
+        // The rig has no climb. The walk's legs find the rungs near enough.
+        if self.climbing {
+            return if moving { Clip::Walk } else { Clip::Idle };
         }
         // In the air the legs are not walking, whatever the speed says. The
         // speed keeps integrating, so the landing picks the right gait.

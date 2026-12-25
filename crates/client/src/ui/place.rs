@@ -1052,6 +1052,7 @@ pub fn blocked_by_deploy(arch: u8) -> &'static str {
         ARCH_VENDING => "blocked by a vending machine",
         ARCH_FLOOR_SPIKES => "blocked by floor spikes",
         ARCH_RUG => "blocked by a rug",
+        ARCH_LADDER => "blocked by a ladder",
         ARCH_CATCHER => "blocked by a water catcher",
         ARCH_GENERATOR => "blocked by a generator",
         ARCH_SOLAR => "blocked by a solar panel",
@@ -1600,6 +1601,52 @@ pub fn posed_insert_target(
         }
     }
     best.map(|(_, t)| t)
+}
+
+/// How near a wall or a floor's side a ladder's ghost turns square to it,
+/// metres from the aim point.
+pub const LADDER_SQUARE_M: f32 = 1.0;
+
+/// A ladder's pose turned square to the nearest wall or floor's side on its
+/// storey, facing the player's side of it: [`body_aim`] turns a front at the
+/// feet, and a ladder set crooked against a wall is not flush with it. As
+/// aimed when nothing is near.
+pub fn square_ladder(site: &DeploySite<'_>, t: Target, pose: Pose, turn: u8) -> Pose {
+    let (x, z) = sim_core::footprint::centre(t.cx, t.cz, pose);
+    let r = LADDER_SQUARE_M;
+    let mut best: Option<(f32, (f32, f32))> = None;
+    site.cols.hulls().near(x - r, z - r, x + r, z + r, |h| {
+        if h.level != t.level {
+            return false;
+        }
+        let (pts, n) = h.footprint();
+        for k in 0..n {
+            let (a, b) = (pts[k], pts[(k + 1) % n]);
+            let (ex, ez) = (b.0 - a.0, b.1 - a.1);
+            let len2 = ex * ex + ez * ez;
+            // Not the ends of a wall: its sides are what a ladder leans on.
+            if len2 < 1.0 {
+                continue;
+            }
+            let u = (((x - a.0) * ex + (z - a.1) * ez) / len2).clamp(0.0, 1.0);
+            let (dx, dz) = (x - (a.0 + ex * u), z - (a.1 + ez * u));
+            let d2 = dx * dx + dz * dz;
+            if d2 <= r * r && best.is_none_or(|(b, _)| d2 < b) {
+                best = Some((d2, (ez, -ex)));
+            }
+        }
+        false
+    });
+    let Some((_, (nx, nz))) = best else {
+        return pose;
+    };
+    let toward = (site.at.0 - x) * nx + (site.at.1 - z) * nz;
+    let side = if toward < 0.0 { -1.0 } else { 1.0 };
+    let turns = (nx * side).atan2(nz * side) / std::f32::consts::TAU;
+    Pose {
+        yaw: ((turns * 256.0).round().rem_euclid(256.0) as u8).wrapping_add(turn.wrapping_mul(64)),
+        ..pose
+    }
 }
 
 /// How far a body deployable's ghost may slide back toward the player to
@@ -2455,6 +2502,69 @@ mod tests {
             deploy_target_on(&aim, PLACE_DOOR, &deploys, &defs, 1).loc,
             LOC_PLANE
         );
+    }
+
+    /// Aimed at a wall on the slant, a ladder's ghost stands square to it and
+    /// flush with its face; in the open it keeps the facing it was aimed at.
+    #[test]
+    fn a_ladder_stands_square_against_the_wall_it_is_aimed_at() {
+        use sim_core::collide::{ColIndex, WALL_THICKNESS_M};
+        use sim_core::deploy::{DeployDef, ARCH_LADDER};
+        let seed = 20260731;
+        let haven = sim_core::terrain::haven(seed);
+        let (cx, cz) = (682u16, 682u16);
+        let mut cols = ColIndex::new();
+        cols.add(cx, cz, 0, LOC_PLANE, SHAPE_FOUNDATION, 0);
+        cols.add(cx, cz, 0, LOC_EDGE_ZLO, SHAPE_WALL, 0);
+        let mut defs = DeployContent::EMPTY;
+        defs.def_count = 1;
+        defs.defs[0] = DeployDef {
+            arch: ARCH_LADDER,
+            placement: PLACE_ANY,
+            hp: 50,
+            ..DeployDef::INERT
+        };
+        let (x, wall) = (
+            (cx as f32 + 0.5) * BUILD_CELL_M,
+            cz as f32 * BUILD_CELL_M - WALL_THICKNESS_M * 0.5,
+        );
+        let pieces = BuildContent::probe_fixture();
+        let site = DeploySite {
+            seed,
+            haven: &haven,
+            cols: &cols,
+            at: (x + 1.4, wall - 1.6),
+            pieces: &[],
+            piece_defs: &pieces,
+            piece_have: 0,
+            deploys: &[],
+            deploy_defs: &defs,
+            deploy_have: 1,
+            inv: &[ItemStack::EMPTY; INV_SLOTS],
+        };
+        let stand = |at: (f32, f32)| {
+            let aim = Aim {
+                at,
+                met: Met::Wall(0),
+                standing: 0,
+                beside: None,
+            };
+            let (t, aimed) = body_aim(&aim, site.at, 0).unwrap();
+            let pose = square_ladder(&site, t, aimed, 0);
+            let (t, pose) = body_slide(&site, PLACE_ANY, ARCH_LADDER, t, pose);
+            (t, aimed, pose)
+        };
+        let (t, aimed, pose) = stand((x, wall));
+        assert_ne!(aimed.yaw % 64, 0, "the fixture aims on the slant");
+        assert_eq!(pose.yaw % 128, 0, "square to the wall");
+        let (_, z) = sim_core::footprint::centre(t.cx, t.cz, pose);
+        assert!((wall - 0.1 - z).abs() < 0.03, "{} off it", wall - 0.1 - z);
+        assert_eq!(
+            deploy_verdict(t, pose, 0, &site),
+            DeployVerdict::No("item not in inventory")
+        );
+        let (_, aimed, pose) = stand((x, wall - 1.2));
+        assert_eq!(pose.yaw, aimed.yaw);
     }
 
     #[test]

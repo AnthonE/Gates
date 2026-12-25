@@ -86,12 +86,16 @@ item = "item.hatchet_metal"
 cost = 30
 requires = "item.hammer_salvaged"
 
-# Their chain: … Hatchet → Wooden Ladder → Wooden Barricade. The ladder is
-# not ours, so the hatchet.
+# Their chain: … Hatchet → Wooden Ladder → Wooden Barricade.
+[[research]]
+item = "item.ladder_wood"
+cost = 15
+requires = "item.hatchet_metal"
+
 [[research]]
 item = "item.barricade_wood"
 cost = 15
-requires = "item.hatchet_metal"
+requires = "item.ladder_wood"
 
 # Rust's first-bench attachments, off the hammer that roots the tree.
 [[research]]

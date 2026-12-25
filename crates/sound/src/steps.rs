@@ -244,3 +244,36 @@ impl Strokes {
         Some((0.4 + speed * 0.15).clamp(0.4, 1.0))
     }
 }
+
+/// Ladder climbed between two footfalls, metres: every other rung.
+pub const RUNG_M: f32 = 0.7;
+/// A foot on a rung is a careful one.
+pub const RUNG_GAIN: f32 = 0.6;
+
+/// A climber's feet on the rungs: one step per [`RUNG_M`] of height, up or
+/// down. The odometers above measure the ground covered, and a ladder covers
+/// none.
+#[derive(Default)]
+pub struct Rungs {
+    climbed: f32,
+    last: Option<f32>,
+}
+
+impl Rungs {
+    /// Whether a foot lands this frame. `on` false drops what was banked, and
+    /// so does a jump of more than a metre in one frame.
+    pub fn sample(&mut self, y: f32, on: bool) -> bool {
+        let last = self.last.replace(y);
+        let d = last.map_or(0.0, |l| (y - l).abs());
+        if !on || d > 1.0 {
+            self.climbed = 0.0;
+            return false;
+        }
+        self.climbed += d;
+        if self.climbed < RUNG_M {
+            return false;
+        }
+        self.climbed -= RUNG_M;
+        true
+    }
+}
