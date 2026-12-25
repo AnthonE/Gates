@@ -68,33 +68,33 @@ pub use event::{
     encode_event_auth, encode_event_bag_dropped, encode_event_bag_given, encode_event_bag_removed,
     encode_event_bag_sync, encode_event_bags, encode_event_beacon, encode_event_build_refused,
     encode_event_card_doors, encode_event_catalog, encode_event_charge_placed, encode_event_chat,
-    encode_event_consume_refused, encode_event_consumed, encode_event_cont_sync,
-    encode_event_craft_done, encode_event_craft_q, encode_event_craft_refused, encode_event_crew,
-    encode_event_dead, encode_event_death, encode_event_death_mark, encode_event_deploy_defs,
-    encode_event_deploy_placed, encode_event_deploy_refused, encode_event_deploy_sync,
-    encode_event_door, encode_event_drank, encode_event_env, encode_event_exposure,
-    encode_event_gate_spawn, encode_event_gather, encode_event_gather_refused,
-    encode_event_gitem_sync, encode_event_healed, encode_event_health, encode_event_heard,
-    encode_event_hit, encode_event_hostile, encode_event_howl, encode_event_hurt,
-    encode_event_impact, encode_event_inv, encode_event_knock, encode_event_known,
-    encode_event_move_refused, encode_event_moved, encode_event_node_stage, encode_event_oven,
-    encode_event_piece_defs, encode_event_piece_placed, encode_event_piece_repaired,
-    encode_event_piece_sync, encode_event_recipes, encode_event_recovered, encode_event_reload,
-    encode_event_reload_refused, encode_event_removed, encode_event_research,
-    encode_event_research_refused, encode_event_research_rows, encode_event_respawn,
-    encode_event_sentry_lock, encode_event_shot, encode_event_skins, encode_event_skins_owned,
-    encode_event_slot_change, encode_event_slot_grow_sync, encode_event_slot_respawned,
-    encode_event_slot_sync, encode_event_stock, encode_event_struct_hit,
-    encode_event_stump_grubbed, encode_event_swing, encode_event_swipe_refused, encode_event_tag,
-    encode_event_vend, encode_event_vend_offers, encode_event_vend_refused, encode_event_vessel,
-    encode_event_vitals, encode_event_weak_mark, encode_event_worn, encode_event_wounded,
-    shot_is_bullet, shot_is_gun, shot_is_instant, shot_is_quiet, EventMsg, GunRow, InvSlot,
-    ItemCatalog, ItemRow, ModRow, SkinCatalog, SkinRow, WireBag, WireBeacon, WireGItem, WireToss,
-    BAG_KIND_BODY, BAG_KIND_CRATE, BAG_KIND_PACK, BAG_SYNC_BATCH, CATALOG_BATCH, COIN_ELO,
-    COIN_JUNK, COIN_NONE, COIN_ORBS, CONT_SYNC_BATCH, DEPLOY_DEFS_BATCH, DEPLOY_SYNC_BATCH,
-    GITEM_SYNC_BATCH, GROW_SYNC_BATCH, MAX_EVENT_MSG_BYTES, MAX_ITEM_NAME_BYTES, NODE_STAGE_BATCH,
-    PIECE_DEFS_BATCH, PIECE_SYNC_BATCH, RECIPE_BATCH, RESEARCH_BATCH, SKIN_BATCH, SLOT_SYNC_BATCH,
-    VENDOR_NAME_BYTES, VEND_BATCH,
+    encode_event_claim, encode_event_consume_refused, encode_event_consumed,
+    encode_event_cont_sync, encode_event_craft_done, encode_event_craft_q,
+    encode_event_craft_refused, encode_event_crew, encode_event_dead, encode_event_death,
+    encode_event_death_mark, encode_event_deploy_defs, encode_event_deploy_placed,
+    encode_event_deploy_refused, encode_event_deploy_sync, encode_event_door, encode_event_drank,
+    encode_event_env, encode_event_exposure, encode_event_gate_spawn, encode_event_gather,
+    encode_event_gather_refused, encode_event_gitem_sync, encode_event_healed, encode_event_health,
+    encode_event_heard, encode_event_hit, encode_event_hostile, encode_event_howl,
+    encode_event_hurt, encode_event_impact, encode_event_inv, encode_event_knock,
+    encode_event_known, encode_event_move_refused, encode_event_moved, encode_event_node_stage,
+    encode_event_oven, encode_event_piece_defs, encode_event_piece_placed,
+    encode_event_piece_repaired, encode_event_piece_sync, encode_event_recipes,
+    encode_event_recovered, encode_event_reload, encode_event_reload_refused, encode_event_removed,
+    encode_event_research, encode_event_research_refused, encode_event_research_rows,
+    encode_event_respawn, encode_event_sentry_lock, encode_event_shot, encode_event_skins,
+    encode_event_skins_owned, encode_event_slot_change, encode_event_slot_grow_sync,
+    encode_event_slot_respawned, encode_event_slot_sync, encode_event_stock,
+    encode_event_struct_hit, encode_event_stump_grubbed, encode_event_swing,
+    encode_event_swipe_refused, encode_event_tag, encode_event_vend, encode_event_vend_offers,
+    encode_event_vend_refused, encode_event_vessel, encode_event_vitals, encode_event_weak_mark,
+    encode_event_worn, encode_event_wounded, shot_is_bullet, shot_is_gun, shot_is_instant,
+    shot_is_quiet, EventMsg, GunRow, InvSlot, ItemCatalog, ItemRow, ModRow, SkinCatalog, SkinRow,
+    WireBag, WireBeacon, WireGItem, WireToss, BAG_KIND_BODY, BAG_KIND_CRATE, BAG_KIND_PACK,
+    BAG_SYNC_BATCH, CATALOG_BATCH, COIN_ELO, COIN_JUNK, COIN_NONE, COIN_ORBS, CONT_SYNC_BATCH,
+    DEPLOY_DEFS_BATCH, DEPLOY_SYNC_BATCH, GITEM_SYNC_BATCH, GROW_SYNC_BATCH, MAX_EVENT_MSG_BYTES,
+    MAX_ITEM_NAME_BYTES, NODE_STAGE_BATCH, PIECE_DEFS_BATCH, PIECE_SYNC_BATCH, RECIPE_BATCH,
+    RESEARCH_BATCH, SKIN_BATCH, SLOT_SYNC_BATCH, VENDOR_NAME_BYTES, VEND_BATCH,
 };
 pub use event::{caption_key, encode_event_caption, Caption};
 pub use event::{encode_event_achievement, Achieved};
@@ -1464,6 +1464,8 @@ pub use voice::{
 /// `SUB_BEACON` (116) carries one of the island's announced things
 /// (`WireBeacon`, `sim_core::beacon`), and a bag's look admits
 /// `BAG_KIND_CRATE` (7), which fills its three bits.
+///
+/// `SUB_CLAIM` (117) says whose ground you stand on (`EventMsg::Claim`).
 pub const PROTO_VER: u16 = 159;
 
 /// Low bits of a player id that name its connection slot (v155). The rest,
@@ -2181,6 +2183,13 @@ pub const REFUSE_AGENTS: u8 = 10;
 /// No layout moved for this code: `Refuse.code` is a full `u8` and this is
 /// the twelfth of 256 values (the auth frame's tag is what bumps v142).
 pub const REFUSE_LINK: u8 = 11;
+/// The shard is stopping and keeps its world: a `/restart`, a deploy, a
+/// SIGTERM. Closes every live session, so nobody is told to update the game.
+///
+/// No layout moved for this or the next: `Refuse.code` is a full `u8`.
+pub const REFUSE_RESTART: u8 = 12;
+/// The wipe came due: the shard is stopping and its world ends here.
+pub const REFUSE_WIPE: u8 = 13;
 
 /// What to actually say to the player. One implementation, because the two
 /// call sites that print a refusal (the client's connect path and the bot
@@ -2219,6 +2228,10 @@ pub fn refuse_text(code: u8) -> Option<&'static str> {
             "the shard could not check which player your Solana wallet is linked to — \
              try again in a moment"
         }
+        REFUSE_RESTART => {
+            "the island is restarting and will be back in a minute, and you keep everything"
+        }
+        REFUSE_WIPE => "the island is gone, and a new one is coming up",
         _ => return None,
     })
 }
@@ -7329,6 +7342,8 @@ mod tests {
             (REFUSE_IN_USE, "REFUSE_IN_USE"),
             (REFUSE_AGENTS, "REFUSE_AGENTS"),
             (REFUSE_LINK, "REFUSE_LINK"),
+            (REFUSE_RESTART, "REFUSE_RESTART"),
+            (REFUSE_WIPE, "REFUSE_WIPE"),
         ] {
             assert!(
                 refuse_text(code).is_some(),
@@ -7337,7 +7352,7 @@ mod tests {
         }
         assert_eq!(
             declared.len(),
-            12,
+            14,
             "a REFUSE_* code was added ({declared:?}) — give it a sentence in \
              `refuse_text` and a row in this list, or a player meets it as a number"
         );
@@ -7648,6 +7663,8 @@ mod tests {
             REFUSE_IN_USE,
             REFUSE_AGENTS,
             REFUSE_LINK,
+            REFUSE_RESTART,
+            REFUSE_WIPE,
         ];
         for (i, a) in all.iter().enumerate() {
             for b in all.iter().skip(i + 1) {

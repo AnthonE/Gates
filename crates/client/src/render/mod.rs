@@ -1182,6 +1182,7 @@ impl Plugin for GatesRenderPlugin {
                 pause::click,
                 pause::keys,
                 pause::act,
+                pause::armed,
                 pause::friends_block,
                 pause::friend_click,
             )

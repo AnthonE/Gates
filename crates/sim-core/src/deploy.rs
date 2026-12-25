@@ -1404,6 +1404,25 @@ impl Deploys {
         best.map(|(hi, _)| hi)
     }
 
+    /// Whose ground the planar point is, for the BUILDING BLOCKED chip:
+    /// `(yours, blocked)` — inside the claim of a crew `id` is on, and inside
+    /// one it is not on. `blocked` is `claim::foreign_claim`'s answer off the
+    /// cache, so it wins where both are true. Same contract as
+    /// [`Deploys::crew_hearth_at`].
+    pub fn claim_at(&self, x: f32, z: f32, id: u32) -> (bool, bool) {
+        let (mut yours, mut blocked) = (false, false);
+        for (hi, h) in self.hearths().iter().enumerate() {
+            if self.hearth_covers(hi, x, z) {
+                if h.crew.contains(id) {
+                    yours = true;
+                } else {
+                    blocked = true;
+                }
+            }
+        }
+        (yours, blocked)
+    }
+
     pub fn len(&self) -> usize {
         self.len
     }

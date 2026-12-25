@@ -345,7 +345,7 @@ title = "THE STEEL DOORS"
 lines = [
     { when = "lit:work.gate", text = "Every steel door on the island stood open the hour the ring did. What comes out, comes out at the old places, one at a time, and walks to the loudest thing it hears. Kill one and another is out before long. Nobody has found a way to shut them again." },
     { when = "counting:work.gate", text = "Hear the far bell counting? When it stops, the ring opens, and every steel door on the island opens with it. Do not be standing in front of one. Do not be hammering, either." },
-    { text = "There is a steel door at every old place out there, and one outside our own wall. No handle, no hinge, no mark of who set it. Everything else on this island is older than anyone. That is not. It stays shut until the ring over the street opens." },
+    { text = "There is a steel door at every old place out there, and one outside our own wall. No handle, no lock, no mark of who set it. Everything else on this island is older than anyone. That is not. It stays shut until the ring over the street opens." },
 ]
 
 [[speaker]]
@@ -358,7 +358,7 @@ at = [0.0, 0.0, 35.0]
 [[speaker.topic]]
 title = "WHERE DO I START"
 lines = [
-    { text = "Trees, then rocks, then cloth off the tall green plant. Sleep on a bag you made. Put a lock on the door. After that, come back with something worth buying." },
+    { text = "Trees, then rocks, then cloth off the leafy plant that stands to your shoulder. Sleep on a bag you made. Put a lock on the door. After that, come back with something worth buying." },
 ]
 
 [[speaker.topic]]

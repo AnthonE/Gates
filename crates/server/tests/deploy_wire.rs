@@ -658,6 +658,135 @@ fn the_crew_in_their_claim_hear_the_stock_unasked() {
     }
     assert!(stocks(&seen, 0).is_empty(), "pushed outside the claim");
     assert_eq!(ShardStats::get(&stats.encode_range_errors), 0);
+
+    // Whose ground (wire v159): each crossing says so once, and standing
+    // still says nothing. The owner has just walked off; the stranger has
+    // stood in the claim throughout.
+    let claims = |seen: &[(usize, protocol::EventMsg)], slot: usize| -> Vec<(bool, bool)> {
+        seen.iter()
+            .filter_map(|(s, m)| match *m {
+                protocol::EventMsg::Claim { yours, blocked } if *s == slot => {
+                    Some((yours, blocked))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        claims(&seen, 0),
+        [(false, false)],
+        "the owner's one crossing"
+    );
+    assert!(claims(&seen, 1).is_empty(), "re-told while standing still");
+    assert_eq!(clients[1].1.claim, (false, true), "a stranger is blocked");
+    let w1 = world_slot(&core, id_of(1));
+    for (x, want) in [(far_x, (false, false)), (SPAWN.0, (false, true))] {
+        core.world.players[w1].body = sim_core::movement::Body::at(SEED, hv(SEED), x, SPAWN.1);
+        seen.clear();
+        for _ in 0..30 {
+            pump_seen(&mut core, &stats, &mut clients, &mut seen);
+        }
+        assert_eq!(claims(&seen, 1), [want], "one message a crossing");
+        assert_eq!(clients[1].1.claim, want);
+    }
+    core.world.players[w0].body = sim_core::movement::Body::at(SEED, hv(SEED), SPAWN.0, SPAWN.1);
+    for _ in 0..6 {
+        pump(&mut core, &stats, &mut clients);
+    }
+    assert_eq!(clients[0].1.claim, (true, false), "the crew's own ground");
+
+    // The stranger joins the crew by the hearth's code, then comes back from
+    // a disconnect 400 m off. They did not place it, so no walk sends them
+    // its record: they are told the hearth once, by address, for the map.
+    core.world.players[w0].inv[5] = ItemStack {
+        item: 7,
+        count: 1,
+        cond: 0,
+        skin: 0,
+        ..ItemStack::EMPTY
+    };
+    let loc = core.world.deploys.hearths()[0].loc;
+    act(
+        &mut core,
+        0,
+        ActionMsg::Deploy {
+            row: 5,
+            cx: CX,
+            cz: CZ,
+            level: 0,
+            loc,
+            pose: sim_core::footprint::Pose::CENTRE,
+        },
+    );
+    pump(&mut core, &stats, &mut clients);
+    let access = |op, code| ActionMsg::Access {
+        cx: CX,
+        cz: CZ,
+        level: 0,
+        loc,
+        op,
+        code,
+    };
+    for (slot, a) in [
+        (0, access(sim_core::deploy::ACCESS_OP_SET_CODE, 1234)),
+        (1, access(sim_core::deploy::ACCESS_OP_ENTER, 1234)),
+        (1, access(sim_core::deploy::ACCESS_OP_CREW_JOIN, 0)),
+    ] {
+        act(&mut core, slot, a);
+        pump(&mut core, &stats, &mut clients);
+    }
+    assert!(core.world.deploys.hearths()[0].crew.contains(id_of(1)));
+    core.disconnect(1);
+    pump(&mut core, &stats, &mut clients);
+    assert!(core.connect(1, id_of(1)));
+    clients[1].1 = ClientCore::new(SEED, id_of(1), 0);
+    pump(&mut core, &stats, &mut clients);
+    let w1 = world_slot(&core, id_of(1));
+    core.world.players[w1].body =
+        sim_core::movement::Body::at(SEED, hv(SEED), SPAWN.0 + 400.0, SPAWN.1);
+    // The join walk ran at the spawn, beside the hearth: resync out here.
+    pump(&mut core, &stats, &mut clients);
+    core.clients[1].ev_resync();
+    seen.clear();
+    for _ in 0..2 * CREW_VITAL_TICKS {
+        pump_seen(&mut core, &stats, &mut clients, &mut seen);
+    }
+    assert_eq!(stocks(&seen, 1), [(CX, CZ, 0)], "its crew's hearth, once");
+    assert_eq!(clients[1].1.stock_addr, (CX, CZ, 0));
+    assert!(clients[1].1.stock_count > 0);
+    assert_eq!(clients[1].1.deploys.len(), 0, "no record out here");
+
+    // Another hand clears the crew: whoever it dropped is told the hearth is
+    // not theirs, once, wherever they stand.
+    act(
+        &mut core,
+        0,
+        access(sim_core::deploy::ACCESS_OP_CREW_CLEAR, 0),
+    );
+    seen.clear();
+    for _ in 0..30 {
+        pump_seen(&mut core, &stats, &mut clients, &mut seen);
+    }
+    assert_eq!(stocks(&seen, 1).len(), 1, "taken back once");
+    assert_eq!(clients[1].1.stock_count, 0, "still marks a lost hearth");
+    assert!(clients[0].1.stock_count > 0, "the clearer keeps theirs");
+
+    // And when it comes down, so is the last of the crew.
+    let di = (0..core.world.deploys.len())
+        .find(|&i| core.world.deploys.entries()[i].row == 0)
+        .unwrap();
+    assert!(sim_core::deploy::damage_deploy(
+        &core.world.deploy,
+        &mut core.world.pieces,
+        &mut core.world.deploys,
+        di,
+        u16::MAX,
+        &mut core.world.events,
+    ));
+    for _ in 0..30 {
+        pump(&mut core, &stats, &mut clients);
+    }
+    assert_eq!(clients[0].1.stock_count, 0, "still marks a fallen hearth");
 }
 
 /// The door lane end to end (lock v1): a door places **bare** and closed

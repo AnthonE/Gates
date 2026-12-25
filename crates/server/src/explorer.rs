@@ -9449,7 +9449,7 @@ impl Survivor {
         // Its own cupboard's stock readout: a feed's reply, or the crew
         // vital's push while it stands in the claim. Either is a reading;
         // only a reply answers a feed (`StashJob::on_stock`).
-        if flags & APPLIED_STOCK != 0 {
+        if flags & APPLIED_STOCK != 0 && core.stock_count > 0 {
             let (cx, cz, level) = core.stock_addr;
             if self
                 .builder

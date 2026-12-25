@@ -292,3 +292,126 @@ fn the_opener_is_told_the_offers_and_every_press_is_answered() {
     pump_n(&mut core, &stats, &mut clients, 6);
     assert!(clients[0].1.shop_offers(key).unwrap().may_edit);
 }
+
+/// A machine with something for sale is on everybody's map: a client who
+/// joins half a kilometre off is walked it, is not walked the one beside it
+/// with nothing to sell, and loses it the moment it is taken down.
+#[test]
+fn a_shop_reaches_a_far_joiner_and_goes_when_it_goes() {
+    let stats = ShardStats::default();
+    let mut core = Box::new(ShardCore::new(SEED));
+    core.world.gather = GatherContent::probe_fixture();
+    core.world.build = BuildContent::probe_fixture();
+    let mut dc = DeployContent::probe_fixture();
+    let row = dc.def_count;
+    dc.defs[row as usize] = DeployDef {
+        arch: ARCH_VENDING,
+        placement: PLACE_ANY,
+        hp: 500,
+        item: MACHINE,
+        ..DeployDef::INERT
+    };
+    dc.def_count += 1;
+    dc.shop_coin = JUNK;
+    core.world.deploy = dc;
+    core.catalog = ItemCatalog::EMPTY;
+    let (cx, cz) = buildable_cell(&core);
+    let home = cell_center(cx, cz);
+    core.world.dev_spawn = Some(home);
+    assert!(core.connect(0, id_of(0)));
+    let mut clients = vec![(0usize, ClientCore::new(SEED, id_of(0), 0))];
+    pump_n(&mut core, &stats, &mut clients, 8);
+
+    let w0 = world_slot(&core, id_of(0));
+    // Beside both cells, in reach of each.
+    let (ox, oz) = (home.0 + BUILD_CELL_M * 0.5, home.1 - 2.5);
+    core.world.players[w0].body = Body::at(SEED, &core.world.haven, ox, oz);
+    core.world.players[w0].inv[1] = ItemStack {
+        item: MACHINE,
+        count: 1,
+        cond: 0,
+        skin: 0,
+        ..ItemStack::EMPTY
+    };
+    core.world.players[w0].inv[2] = core.world.players[w0].inv[1];
+    let place = |core: &mut ShardCore, cx: u16| {
+        core.world.tick(&[Command::PlaceDeploy {
+            id: id_of(0),
+            row,
+            cx,
+            cz,
+            level: 0,
+            loc: LOC_PLANE,
+            pose: sim_core::footprint::Pose::CENTRE,
+        }]);
+        let key = box_key(cx, cz, 0, LOC_PLANE);
+        core.world
+            .deploys
+            .vending_index(key)
+            .expect("the machine stands");
+        key
+    };
+    let key = place(&mut core, cx);
+    place(&mut core, cx + 1);
+    shop(
+        &mut core,
+        0,
+        key,
+        ShopAct::Set {
+            row: 0,
+            item: CORN,
+            lot: 2,
+            price: 3,
+        },
+    );
+    pump_n(&mut core, &stats, &mut clients, 6);
+
+    core.world.dev_spawn = Some((home.0 + 500.0, home.1));
+    assert!(core.connect(1, id_of(1)));
+    clients.push((1usize, ClientCore::new(SEED, id_of(1), 0)));
+    pump_n(&mut core, &stats, &mut clients, 40);
+    let held = |c: &ClientCore| -> Vec<(u16, u16)> {
+        c.deploys.entries().iter().map(|d| (d.cx, d.cz)).collect()
+    };
+    assert_eq!(core.world.deploys.len(), 2, "both machines stand");
+    assert_eq!(
+        held(&clients[1].1),
+        [(cx, cz)],
+        "the shop, and only the shop"
+    );
+
+    core.push_action(
+        0,
+        protocol::ActionMsg::Demolish {
+            deploy: true,
+            cx,
+            cz,
+            level: 0,
+            loc: LOC_PLANE,
+        },
+    );
+    pump_n(&mut core, &stats, &mut clients, 6);
+    assert!(
+        core.world.deploys.vending_index(key).is_none(),
+        "the takedown was refused"
+    );
+    assert!(held(&clients[1].1).is_empty(), "a shop that is not there");
+
+    // The other goes too, and says nothing to who never held it.
+    core.push_action(
+        0,
+        protocol::ActionMsg::Demolish {
+            deploy: true,
+            cx: cx + 1,
+            cz,
+            level: 0,
+            loc: LOC_PLANE,
+        },
+    );
+    let seen = pump_n(&mut core, &stats, &mut clients, 6);
+    let gone = |slot: usize| {
+        seen.iter()
+            .any(|(s, m)| *s == slot && matches!(m, EventMsg::DeployRemoved { .. }))
+    };
+    assert!(gone(0) && !gone(1), "a far machine with nothing to sell");
+}

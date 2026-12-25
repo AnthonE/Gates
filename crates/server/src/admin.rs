@@ -137,6 +137,7 @@ pub fn verb_of(cmd: &AdminCmd) -> u16 {
         AdminCmd::Bug { .. }
         | AdminCmd::Top
         | AdminCmd::Achievements
+        | AdminCmd::Kill
         | AdminCmd::Team { .. }
         | AdminCmd::Lang { .. }
         | AdminCmd::LangWhat => VERB_UNKNOWN,

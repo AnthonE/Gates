@@ -170,7 +170,7 @@ pub const FIRST_HOUR: usize = 4;
 /// Short lines under the bar. Bracketed keys are rewritten if the player
 /// rebound them (`binds::Binds::relabel`).
 pub const TIPS: [&str; 10] = [
-    "Hemp is the tall green plant. Three of them make a sleeping bag.",
+    "Hemp is the leafy plant that stands to your shoulder. Three of them make a sleeping bag.",
     "Twig rots away in an hour. [U] turns a wall to wood.",
     "A door without a lock opens for anybody.",
     "THE GATE is safe ground. Reach it once and you can wake there.",

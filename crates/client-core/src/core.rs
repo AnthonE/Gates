@@ -2320,6 +2320,9 @@ pub struct ClientCore {
     /// Until when you are hostile, the low 32 bits of the server tick
     /// (`EventMsg::Hostile`); 0 when you are not. See [`Self::hostile_left`].
     pub hostile_until: u32,
+    /// Whose ground you stand on (`EventMsg::Claim`), `(yours, blocked)`.
+    /// Where the BODY stands: the ghost's ground can be metres away.
+    pub claim: (bool, bool),
     /// THE GATE's respawn point (`EventMsg::GateSpawn`): 0 while locked,
     /// else the low 32 bits of the tick it is next free. See
     /// [`Self::gate_spawn_left`].
@@ -2548,7 +2551,7 @@ pub struct ClientCore {
     pub charge_deploy: bool,
     /// The last stock ack: hearth address, rows `(item, units, bill)` —
     /// `bill` being what one upkeep period charges in that material — and
-    /// the live row count.
+    /// the live row count. No rows: that hearth is not yours any more.
     pub stock_addr: (u16, u16, u8),
     pub stock: [(u16, u32, u32); HEARTH_STOCK_ROWS],
     pub stock_count: u8,
@@ -2755,6 +2758,7 @@ impl ClientCore {
             brew_min: [0; sim_core::exposure::BREW_KINDS],
             air_read: false,
             hostile_until: 0,
+            claim: (false, false),
             gate_spawn_at: 0,
             wounded_fact: None,
             recovered_fact: None,
@@ -3363,6 +3367,7 @@ impl ClientCore {
                 self.lore.gen = self.lore.gen.wrapping_add(1);
             }
             EventMsg::Hostile { until } => self.hostile_until = until,
+            EventMsg::Claim { yours, blocked } => self.claim = (yours, blocked),
             EventMsg::SwipeRefused { code, door } => {
                 if self.swipe_refusal_len == REFUSAL_RING {
                     self.swipe_refusal_head = (self.swipe_refusal_head + 1) % REFUSAL_RING;

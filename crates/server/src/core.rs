@@ -155,6 +155,13 @@ fn crew_vital_due(tick: u64, slot: usize) -> bool {
     (tick + phase).is_multiple_of(sim_core::deploy::CREW_VITAL_TICKS)
 }
 
+/// How often each connection is asked whose ground it stands on, in ticks
+/// (0.2 s), on a phase of its own.
+const CLAIM_TICKS: u64 = 6;
+
+/// How long after a `/kill` the next one waits: 60 s.
+const KILL_WAIT_TICKS: u64 = 60 * sim_core::limits::TICK_HZ as u64;
+
 /// Priority accumulator v0 weights (NETCODE.md §3): players w=100; the
 /// distance falloff half-scale is 32 m. Other classes land with their
 /// entities.
@@ -417,6 +424,10 @@ pub struct ShardCore {
     /// leaves, the seat stops receiving anything, and the accept loop closes
     /// it with `REFUSE_WATCH_ENDED` on its next sweep.
     watching: [Option<Seat>; MAX_SPECTATORS],
+    /// Box keys of the shops a deploy walk has sent to a client far from
+    /// them: what a removal has to reach everyone for. At most the vending
+    /// machines standing, since a removal takes its key.
+    shops_told: Vec<u32>,
     /// The trust ledger's sink (`trustlog.rs`), drained once per tick.
     /// `Tap::off()` unless the shard installed a log.
     pub trust: crate::trustlog::Tap,
@@ -1143,6 +1154,7 @@ impl ShardCore {
             evicted: EvictMemo::new(),
             evict_ids: EvictIds::default(),
             watching: [None; MAX_SPECTATORS],
+            shops_told: Vec::with_capacity(sim_core::limits::MAX_SHOPS),
             trust: crate::trustlog::Tap::off(),
             play: crate::playlog::Tap::off(),
             wipe: crate::wipe::Clock::off(),
@@ -5169,6 +5181,30 @@ impl ShardCore {
             return;
         }
 
+        // `/kill` is everybody's: the way out of a body that is stuck. The
+        // wait keeps it from being a teleport between beds.
+        if let AdminCmd::Kill = cmd {
+            let wait = self.clients[from_slot].kill_at.saturating_sub(tick);
+            let alive = self
+                .live_wslot(from_slot)
+                .is_some_and(|w| !self.world.players[w].dead);
+            let no = if !alive {
+                "you are already down for good".into()
+            } else if wait > 0 {
+                format!(
+                    "you can do that again in {} s",
+                    wait.div_ceil(sim_core::limits::TICK_HZ as u64)
+                )
+            } else if !self.queue(Command::Suicide { id: who }) {
+                "not now: try again".into()
+            } else {
+                self.clients[from_slot].kill_at = tick + KILL_WAIT_TICKS;
+                return;
+            };
+            self.answer(from_slot, no, stats, send);
+            return;
+        }
+
         // `/top` is everybody's: the standings, to the asker.
         if let AdminCmd::Top = cmd {
             let key = self.key_str(from_slot);
@@ -5411,6 +5447,7 @@ impl ShardCore {
             | AdminCmd::WipeWhen
             | AdminCmd::Top
             | AdminCmd::Achievements
+            | AdminCmd::Kill
             | AdminCmd::Team { .. }
             | AdminCmd::Lang { .. }
             | AdminCmd::LangWhat
@@ -7728,6 +7765,14 @@ impl ShardCore {
                             .find(cx, cz, level, loc)
                             .map(|r| (r.cx, r.cz)),
                     };
+                    // A shop told to clients far from it (`shops_told`) goes
+                    // from every map at once.
+                    let key = sim_core::deploy::box_key(cx, cz, level, loc);
+                    let shop = (!piece)
+                        .then(|| self.shops_told.iter().position(|&k| k == key))
+                        .flatten()
+                        .map(|i| self.shops_told.swap_remove(i))
+                        .is_some();
                     match encode_event_removed(piece, cx, cz, level, loc, &mut self.ev_buf) {
                         Ok(len) => {
                             for slot in 0..MAX_PLAYERS {
@@ -7740,6 +7785,7 @@ impl ShardCore {
                                 // `drop_deploy` names the owner in `c`.
                                 let own = !piece && ev.c == self.clients[slot].id;
                                 if !own
+                                    && !shop
                                     && tile
                                         .is_some_and(|(x, z)| !self.clients[slot].holds_tile(x, z))
                                 {
@@ -8517,6 +8563,18 @@ impl ShardCore {
         true
     }
 
+    /// The box key of a vending machine with something for sale, `None` for
+    /// anything else.
+    fn for_sale(&self, rec: &DeployRec) -> Option<u32> {
+        let arch = self.world.deploy.defs.get(rec.row as usize)?.arch;
+        if arch != sim_core::deploy::ARCH_VENDING {
+            return None;
+        }
+        let key = sim_core::deploy::box_key(rec.cx, rec.cz, rec.level, rec.loc);
+        let offers = self.world.deploys.shops().offers(key);
+        offers.iter().any(|o| o.live()).then_some(key)
+    }
+
     /// A piece or deployable at build cell `(cx, cz)` went to connection
     /// `slot` (`ClientNetState::held_tiles`). A seat's walk marks its
     /// target's map too: removals are routed on the players' maps and reach
@@ -8719,6 +8777,63 @@ impl ShardCore {
             }
         }
 
+        // Whose ground the body stands on (wire v159), when it moves: what
+        // the BUILDING BLOCKED chip says. A dead body keeps its last answer.
+        if (self.world.tick + slot as u64).is_multiple_of(CLAIM_TICKS) {
+            let here = self
+                .live_wslot(slot)
+                .filter(|&w| !self.world.players[w].dead)
+                .map(|w| {
+                    let b = self.world.players[w].body;
+                    self.world.deploys.claim_at(
+                        b.qx as f32 * sim_core::movement::POS_XZ_Q,
+                        b.qz as f32 * sim_core::movement::POS_XZ_Q,
+                        self.clients[slot].id,
+                    )
+                });
+            if let Some((yours, blocked)) = here {
+                if self.clients[slot].last_claim != here {
+                    match protocol::encode_event_claim(yours, blocked, &mut self.ev_buf) {
+                        Ok(len) => {
+                            if send(Lane::Event, slot, &self.ev_buf[..len]) {
+                                self.clients[slot].last_claim = here;
+                                ShardStats::bump(&stats.ev_sent);
+                            } else {
+                                return;
+                            }
+                        }
+                        Err(_) => ShardStats::bump(&stats.encode_range_errors),
+                    }
+                }
+            }
+            // The hearth this client holds a reading of is no longer its
+            // own: the crew was cleared by another hand, or it came down.
+            // An empty `Stock` takes the reading back, and the mark the map
+            // draws off it; the crew vital may then name another.
+            let c = &self.clients[slot];
+            let lost = c.stock_hearth.filter(|&at| {
+                !self
+                    .world
+                    .deploys
+                    .hearths()
+                    .iter()
+                    .any(|h| (h.cx, h.cz, h.level) == at && h.crew.contains(c.id))
+            });
+            if let Some((cx, cz, level)) = lost {
+                match encode_event_stock(cx, cz, level, &[], &mut self.ev_buf) {
+                    Ok(len) => {
+                        if send(Lane::Event, slot, &self.ev_buf[..len]) {
+                            self.clients[slot].stock_hearth = None;
+                            ShardStats::bump(&stats.ev_sent);
+                        } else {
+                            return;
+                        }
+                    }
+                    Err(_) => ShardStats::bump(&stats.encode_range_errors),
+                }
+            }
+        }
+
         // THE GATE's respawn point (wire v92), for the death screen: 0 while
         // locked, else the tick it is next free (1 when it never rested).
         if let Some(wslot) = self.live_wslot(slot) {
@@ -8888,8 +9003,11 @@ impl ShardCore {
         // Phased by slot, so a full shard pays at most one bill a tick. A
         // full ring skips one push; the next is ten seconds off. A seat runs
         // it against its target's body and id, as it runs every drip.
+        //
+        // A client that holds no hearth's reading is told one of its own
+        // from anywhere, once: the map marks it.
         if crew_vital_due(self.world.tick, slot) {
-            let hi = self.live_wslot(slot).and_then(|w| {
+            let here = self.live_wslot(slot).and_then(|w| {
                 let b = self.world.players[w].body;
                 let (x, z) = (
                     b.qx as f32 * sim_core::movement::POS_XZ_Q,
@@ -8901,6 +9019,11 @@ impl ShardCore {
                 self.world
                     .deploys
                     .crew_hearth_at(x, z, c.id, c.stock_hearth)
+            });
+            let c = &self.clients[slot];
+            let hi = here.or_else(|| {
+                let mut all = self.world.deploys.hearths().iter();
+                all.position(|h| c.stock_hearth.is_none() && h.crew.contains(c.id))
             });
             let stock = hi.and_then(|hi| self.encode_stock(hi, stats).map(|len| (hi, len)));
             if let Some((hi, len)) = stock {
@@ -9760,8 +9883,8 @@ impl ShardCore {
         // the cursor only needs clamping; aimed from the same anchor, so a
         // joiner pays for the deployables it landed beside. The one
         // difference is the owner's exemption (`interest::
-        // owned_in_interest`): a client's own beds and hearths are always
-        // owed, because its map draws them wherever it stands.
+        // owned_in_interest`): a client's own deployables are always owed,
+        // because its map draws its beds wherever it stands.
         let c = &self.clients[slot];
         let deploys = self.world.deploys.entries();
         let anchor = c.piece_anchor_cm;
@@ -9789,7 +9912,14 @@ impl ShardCore {
             for src in deploys[owed - window..owed].iter().rev() {
                 scanned += 1;
                 if !interest::deploy_in_interest(anchor, viewer, src, &self.world.pieces) {
-                    continue;
+                    // A shop is on everybody's map (`ui::map`), from
+                    // anywhere: at most `MAX_SHOPS` extra records.
+                    let Some(key) = self.for_sale(src) else {
+                        continue;
+                    };
+                    if !self.shops_told.contains(&key) {
+                        self.shops_told.push(key);
+                    }
                 }
                 let dst = &mut wire[n];
                 *dst = *src;
@@ -9828,8 +9958,8 @@ impl ShardCore {
             // a record the anchor sent. The owner's exemption walks its own
             // from anywhere, and marking those tiles would hand it every
             // removal around them: a cheap bed beside a base would be a raid
-            // radar on it. Its own removals reach it by id instead
-            // (`route_events`).
+            // radar on it. Its own removals reach it by id instead, and a
+            // far shop's by `shops_told` (`route_events`).
             for d in &wire[..n] {
                 let (x, z) = interest::deploy_cell(d, &self.world.pieces);
                 if interest::point_in_interest(anchor, interest::cell_cm(x, z)) {

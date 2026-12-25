@@ -2682,7 +2682,26 @@ async fn accept_loop(
                     // nobody would ever read.
                     drain_until_abandoned(&mut save_rx, &mut write_tx, &mut store, &keys, &stats)
                         .await;
-                    endpoint.close(wtransport::VarInt::from_u32(0), b"shutdown");
+                    // Every session is told which it is: its event writer
+                    // posts the code (a page cannot read a close code), then
+                    // the close carries it. The sim is gone, so nothing frees
+                    // these slots again.
+                    let code = if ShardStats::raised(&stats.wipe_due) {
+                        protocol::REFUSE_WIPE
+                    } else {
+                        protocol::REFUSE_RESTART
+                    };
+                    for s in 0..MAX_CONNS {
+                        let w = slots.load(s);
+                        if state_of(w) == SLOT_LIVE {
+                            slots.mark_leaving_why(s, generation_of(w), code);
+                        }
+                    }
+                    tokio::time::sleep(KICK_GRACE).await;
+                    endpoint.close(
+                        wtransport::VarInt::from_u32(code as u32),
+                        protocol::refuse_text(code).unwrap_or("closed").as_bytes(),
+                    );
                     return;
                 }
             }

@@ -66,7 +66,8 @@ pub const HOST_LINE: &str = "I am at THE GATE and free to team up. Say team? nex
 
 const LOCK: &str = "Put a lock on your door or anybody walks in.";
 const GATE: &str = "THE GATE is near the middle of the island. Nobody can draw a weapon in there.";
-const BAG: &str = "Hemp is the tall green plant. Three of them make a sleeping bag.";
+const BAG: &str =
+    "Hemp is the leafy plant that stands to your shoulder. Three of them make a sleeping bag.";
 const WALLS: &str = "Twig rots in an hour. Get your walls up to wood.";
 const STONE: &str =
     "Big boulders pay nothing. Stone is in the small ones: hit the glow and it goes faster.";

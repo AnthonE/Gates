@@ -523,7 +523,7 @@ pub struct ClientNetState {
     /// connection was sent — what its client's `stock_addr` holds. The crew
     /// vital's push keeps to it while it still covers the body, so a push
     /// never re-latches the client away from a panel open at it (NOW §0up
-    /// 3). `None` at a fresh join.
+    /// 3). `None` at a fresh join, and once the client is off its crew.
     pub stock_hearth: Option<(u16, u16, u8)>,
     /// Next skin-catalog row the drip sends (skins v0).
     pub skins_cursor: usize,
@@ -575,12 +575,17 @@ pub struct ClientNetState {
     /// A priced gift's payment is queued and not yet answered
     /// (`Command::Pay`): asking again meanwhile charges nothing twice.
     pub paying: bool,
+    /// The tick `/kill` works again (`core::KILL_WAIT_TICKS`).
+    pub kill_at: u64,
     /// The wet/cold readout as last sent, `(wet %, cold %, hurting)`.
     /// `None` owes the client the reading.
     pub last_expo: Option<sim_core::exposure::Readout>,
     /// Until when the owner is hostile, as last sent (`EventMsg::Hostile`).
     /// `None` owes the client the reading.
     pub last_hostile: Option<u32>,
+    /// Whose ground the owner stands on, as last sent (`EventMsg::Claim`).
+    /// `None` owes the client the reading.
+    pub last_claim: Option<(bool, bool)>,
     /// THE GATE's respawn point as last sent (`EventMsg::GateSpawn`).
     /// `None` owes the client the reading.
     pub last_gate_spawn: Option<u32>,
@@ -729,8 +734,10 @@ impl ClientNetState {
             skins_platform: sim_core::skin::SkinSet::EMPTY,
             skins_solana: sim_core::skin::SkinSet::EMPTY,
             paying: false,
+            kill_at: 0,
             last_expo: None,
             last_hostile: None,
+            last_claim: None,
             last_gate_spawn: None,
             last_death_mark: None,
             dead_owed: true,
@@ -821,6 +828,7 @@ impl ClientNetState {
         self.bags_owed = true;
         self.last_expo = None;
         self.last_hostile = None;
+        self.last_claim = None;
         self.last_gate_spawn = None;
         self.last_death_mark = None;
         self.dead_owed = true;
