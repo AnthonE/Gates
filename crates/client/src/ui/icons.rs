@@ -90,7 +90,7 @@ pub fn looks(
 /// (`ci/finish_icons.py`: a render of the model, or the silhouette painted)
 /// and draw untinted; everything else is a white glyph the draw tints —
 /// see [`is_glyph`].
-pub const STEMS: [&str; 225] = [
+pub const STEMS: [&str; 228] = [
     // the shape wheel
     "metal_window_bars",
     "garage_door",
@@ -117,8 +117,12 @@ pub const STEMS: [&str; 225] = [
     "shape_tri_floor_frame",
     "shape_roof",
     "shape_tri_roof",
-    // the hammer wheel's verbs (`ui::hammer::verb_icon`)
+    // the hammer wheel's verbs (`ui::hammer::verb_icon`), after the
+    // builder's achievement (`server::achievements`)
     "verb_upgrade",
+    "grade_wood",
+    "grade_stone",
+    "grade_metal",
     "verb_repair",
     "verb_demolish",
     "verb_pick_up",
@@ -363,7 +367,7 @@ pub const STEMS: [&str; 225] = [
 /// picture multiplied by one is mud, so every call site that tints needs to
 /// know which it holds.
 pub fn is_glyph(stem: &str) -> bool {
-    ["shape_", "verb_", "vital_", "map_", "ui_"]
+    ["shape_", "verb_", "grade_", "vital_", "map_", "ui_"]
         .iter()
         .any(|p| stem.starts_with(p))
         || stem == "backpack"
@@ -382,6 +386,7 @@ mod tests {
         assert!(is_glyph("map_bed"));
         assert!(is_glyph("shape_wall"));
         assert!(is_glyph("verb_upgrade"));
+        assert!(is_glyph("grade_stone"));
         assert!(is_glyph("vital_hp"));
         assert!(is_glyph("backpack"));
     }

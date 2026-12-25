@@ -269,6 +269,7 @@ pub fn enter(
     // click the moment slot 2 was in hand.
     if let Some(mut net) = net {
         net.light = false;
+        net.stance = Default::default();
         let sel = net.sel;
         net.session.core.set_input(
             0,

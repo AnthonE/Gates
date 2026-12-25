@@ -169,6 +169,8 @@ pub struct Settings {
     /// The first-hour guide (`ui::guide`), and the steps of it done.
     pub guide: bool,
     pub guide_done: u32,
+    /// Crouch flips on each press instead of holding (`ui::stance`).
+    pub crouch_toggle: bool,
     /// How hard the camera shakes and kicks (`render/shake.rs`), 0..1.
     /// Zero turns it off for players it makes queasy.
     pub shake: f32,
@@ -287,6 +289,7 @@ impl Default for Settings {
             occlusion: true,
             guide: true,
             guide_done: 0,
+            crouch_toggle: false,
             shake: 1.0,
             cat: 0,
             back: Screen::Menu,
@@ -340,6 +343,7 @@ pub enum Knob {
     Occlusion,
     Shake,
     Guide,
+    CrouchToggle,
 }
 
 impl Knob {
@@ -473,6 +477,7 @@ impl Settings {
             Knob::Vsync => self.vsync = !self.vsync,
             Knob::Occlusion => self.occlusion = !self.occlusion,
             Knob::Guide => self.toggle_guide(),
+            Knob::CrouchToggle => self.crouch_toggle = !self.crouch_toggle,
             Knob::MaxFps => self.max_fps = step_fps(self.max_fps, delta),
             Knob::Fullscreen => self.fullscreen = !self.fullscreen,
             // **Turning presence off takes sharing with it**, and that is the
@@ -634,6 +639,7 @@ impl Settings {
                 Knob::MuteUnfocused => self.mute_unfocused = d.mute_unfocused,
                 Knob::Occlusion => self.occlusion = d.occlusion,
                 Knob::Guide => self.guide = d.guide,
+                Knob::CrouchToggle => self.crouch_toggle = d.crouch_toggle,
             }
         }
         self.dirty = true;
@@ -673,6 +679,7 @@ impl Settings {
             Knob::Vsync => on_off(self.vsync),
             Knob::Occlusion => on_off(self.occlusion),
             Knob::Guide => on_off(self.guide_showing()),
+            Knob::CrouchToggle => on_off(self.crouch_toggle),
             Knob::MaxFps => {
                 if self.max_fps == 0 {
                     "UNCAPPED".to_string()
@@ -749,6 +756,7 @@ impl Settings {
             occlusion: self.occlusion,
             guide: self.guide,
             guide_done: self.guide_done,
+            crouch_toggle: self.crouch_toggle,
             shake: self.shake,
             discord_presence: self.discord_presence,
             discord_share_server: self.discord_share_server,
@@ -826,6 +834,7 @@ impl Settings {
             occlusion: p.occlusion,
             guide: p.guide,
             guide_done: p.guide_done,
+            crouch_toggle: p.crouch_toggle,
             shake: step(p.shake, VOL_STEP).clamp(0.0, 1.0),
             discord_presence: p.discord_presence,
             // **Sanitized, not just loaded.** A hand-edited file could carry
@@ -1394,6 +1403,7 @@ fn rows(cat: usize) -> Vec<Row> {
         "CONTROLS" => vec![
             Row::Number("MOUSE SENSITIVITY", Knob::Sensitivity, "x base"),
             Row::Toggle("INVERT LOOK", Knob::InvertLook),
+            Row::Toggle("CROUCH IS A TOGGLE", Knob::CrouchToggle),
         ],
         "SOCIAL" => vec![
             Row::Toggle("DISCORD STATUS", Knob::DiscordPresence),

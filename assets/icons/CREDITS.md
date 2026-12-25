@@ -212,6 +212,9 @@ more (`ci/bake_icons.py` fetches from GitHub).
 | `blue_keycard.png` | `ci/icons/keycards.py` (ours) |
 | `full_water_jug.png` | `ci/icons/water_vessels.py` (ours) |
 | `burnt_meat.png` | `ci/icons/burnt_meat.svg` (ours) |
+| `grade_metal.png` | `ci/icons/grade_icons.py` (ours) |
+| `grade_stone.png` | `ci/icons/grade_icons.py` (ours) |
+| `grade_wood.png` | `ci/icons/grade_icons.py` (ours) |
 | `green_keycard.png` | `ci/icons/keycards.py` (ours) |
 | `map_player.png` | `ci/icons/map_player.svg` (ours) |
 | `red_keycard.png` | `ci/icons/keycards.py` (ours) |

@@ -324,6 +324,8 @@ pub struct Persisted {
     /// (`ui::guide::Step`).
     pub guide: bool,
     pub guide_done: u32,
+    /// Crouch is a toggle rather than a held key.
+    pub crouch_toggle: bool,
     /// How hard the camera shakes, 0..1 (`render/shake.rs`).
     pub shake: f32,
     /// Tell Discord what the player is doing (`crate::discord`). On by
@@ -456,6 +458,7 @@ pub fn parse(text: &str, defaults: Persisted) -> Loaded {
             "occlusion" => flag(&mut v.occlusion, value),
             "guide" => flag(&mut v.guide, value),
             "guide_done" => count(&mut v.guide_done, value),
+            "crouch_toggle" => flag(&mut v.crouch_toggle, value),
             "shake" => num(&mut v.shake, value),
             "discord_presence" => flag(&mut v.discord_presence, value),
             "discord_share_server" => flag(&mut v.discord_share_server, value),
@@ -641,6 +644,7 @@ pub fn serialize(
     s.push_str(&format!("occlusion = {}\n", v.occlusion));
     s.push_str(&format!("guide = {}\n", v.guide));
     s.push_str(&format!("guide_done = {}\n", v.guide_done));
+    s.push_str(&format!("crouch_toggle = {}\n", v.crouch_toggle));
     s.push_str(&format!("shake = {}\n", v.shake));
     s.push_str(&format!("discord_presence = {}\n", v.discord_presence));
     s.push_str(&format!(
@@ -808,6 +812,7 @@ mod tests {
             occlusion: true,
             guide: true,
             guide_done: 0,
+            crouch_toggle: false,
             shake: 1.0,
             discord_presence: false,
             discord_share_server: true,
@@ -846,6 +851,7 @@ mod tests {
             occlusion: false,
             guide: false,
             guide_done: 0x8000_1fff,
+            crouch_toggle: true,
             shake: 0.5,
             discord_presence: true,
             discord_share_server: false,

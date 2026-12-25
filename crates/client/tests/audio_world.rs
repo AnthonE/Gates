@@ -118,6 +118,7 @@ fn boot() -> (App, Replay) {
         session,
         sel: 0,
         light: false,
+        stance: Default::default(),
         farm_sent: None,
     });
     feet(&mut app, FEET);

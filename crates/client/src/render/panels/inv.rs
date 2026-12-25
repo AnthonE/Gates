@@ -2608,6 +2608,28 @@ fn quick(
             return;
         }
     }
+    // A load for a furnace or a recycler goes over its slots, which all work
+    // at once (`oven_ui::spread`). Anything it does not spread is the plain
+    // container's move below.
+    if let Some(arch) = open_converter(core).filter(|_| kind == CONT_SELF) {
+        let load = oven_ui::spread(
+            arch,
+            core.cont_handle,
+            slot,
+            &core.catalog,
+            &core.inv,
+            &core.cont,
+            &core.worn,
+        );
+        if !load.is_empty() {
+            let n = load.len();
+            let went = load.into_iter().all(|args| send_move(ui, net, args));
+            if went && n > 1 {
+                ui.say(format!("spread over {n} slots - they all work at once"));
+            }
+            return;
+        }
+    }
     // The plain container's plan is the whole stack, the first move and
     // every one after it (`quick_move_stack`); a fire's and a table's stay
     // one move, by their own rules.
@@ -2689,6 +2711,58 @@ fn quick(
         }
         Quick::Use(slot) => use_item(ui, net, bite, now, slot),
         Quick::Refused(why) => ui.say(why),
+    }
+}
+
+/// `1`-`6` over a slot sends its stack to that belt slot
+/// (`ui::slots::to_belt`). The hotbar's own binds: with this page up they
+/// select nothing (`input::gather` stands down).
+pub fn belt_keys(
+    mut ui: ResMut<Ui>,
+    net: NonSend<super::super::Net>,
+    keyboard: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    binds: Res<super::super::binds::Binds>,
+    chat: Option<Res<super::super::chat::Chat>>,
+    cells: Query<(&SlotCell, &Interaction)>,
+) {
+    if ui.panel != Panel::Inventory || ui.drag.is_some() || chat.is_some_and(|c| c.open()) {
+        return;
+    }
+    let Some(belt) = super::super::binds::HOTBAR
+        .iter()
+        .position(|&a| binds.just_pressed(a, &keyboard, &mouse))
+    else {
+        return;
+    };
+    let Some(cell) = cells
+        .iter()
+        .find(|(_, i)| !matches!(i, Interaction::None))
+        .map(|(c, _)| *c)
+    else {
+        return;
+    };
+    let core = &net.session.core;
+    match crate::ui::slots::to_belt(
+        core.cont_handle,
+        take_only_bag(core.cont_kind, core.cont_handle, core.bags.entries()),
+        cell.kind,
+        cell.slot,
+        belt,
+        &core.catalog,
+        &core.inv,
+        &core.cont,
+        &core.worn,
+    ) {
+        Some(Quick::Send(args)) => {
+            // The card follows its stack, as a drag's does.
+            if send_move(&mut ui, &net, args) && ui.pick == Some((cell.kind, cell.slot)) {
+                ui.pick = Some((CONT_SELF, belt));
+                ui.dirty = true;
+            }
+        }
+        Some(Quick::Refused(why)) => ui.say(why),
+        _ => {}
     }
 }
 

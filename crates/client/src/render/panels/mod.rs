@@ -228,8 +228,10 @@ pub struct Ui {
     /// what the release fires, which is why `keys` reads it before
     /// `wheel::track` clears it.
     pub hover: Option<usize>,
-    /// The building skin picked for each grade on the hammer's Upgrade
-    /// wedge, by material (`ui::hammer::grade_skins`; 0 is the grade's own
+    /// The last grade picked on the hammer's wheel, which `U` repeats.
+    pub last_grade: Option<u8>,
+    /// The building skin picked for each grade on the hammer's wheel, by
+    /// material (`ui::hammer::grade_skins`; 0 is the grade's own
     /// look). Kept per grade across wheel opens, as the reference does.
     pub grade_skin: [u8; 4],
     /// The tech tree's selected node — a recipe index, the sidebar's
@@ -416,6 +418,7 @@ impl Default for Ui {
             status: String::new(),
             shape: 0,
             hover: None,
+            last_grade: None,
             grade_skin: [0; 4],
             tech_sel: None,
             tech_tier: 1,
@@ -989,7 +992,7 @@ pub fn register(app: &mut App) {
             Update,
             (
                 keys,
-                (inv::drag_pointer, inv::hover_loot).chain(),
+                (inv::drag_pointer, inv::belt_keys, inv::hover_loot).chain(),
                 inv::skin_keys,
                 inv::table_clicks,
                 (
@@ -1217,8 +1220,8 @@ pub fn keys(
     }
 
     // **`Q` and `E` pick the building skin on the hammer's wheel** (the
-    // reference's arrangement): over the Upgrade wedge they step the
-    // target grade's looks. Taken while the wheel is up either way, so `Q`
+    // reference's arrangement): over a grade's wedge they step
+    // that grade's looks. Taken while the wheel is up either way, so `Q`
     // does not open the crafting page out from under a held wheel.
     if ui.panel == Panel::Hammer {
         let step = if keyboard.just_pressed(KeyCode::KeyQ) {
@@ -1234,18 +1237,10 @@ pub fn keys(
             let verb = ui
                 .hover
                 .and_then(|i| crate::ui::hammer::VERBS.get(i).copied());
-            if verb == Some(crate::ui::hammer::Verb::Upgrade) {
-                if let crate::ui::hammer::Act::Upgrade { material, .. } = crate::ui::hammer::act(
-                    crate::ui::hammer::Verb::Upgrade,
-                    near.0.as_ref(),
-                    &core.piece_defs,
-                    core.piece_defs_have,
-                ) {
-                    let m = material as usize % ui.grade_skin.len();
-                    ui.grade_skin[m] =
-                        crate::ui::hammer::step_skin(ui.grade_skin[m], step, material);
-                    ui.dirty = true;
-                }
+            if let Some(crate::ui::hammer::Verb::Grade(material)) = verb {
+                let m = material as usize % ui.grade_skin.len();
+                ui.grade_skin[m] = crate::ui::hammer::step_skin(ui.grade_skin[m], step, material);
+                ui.dirty = true;
             }
         }
     }
@@ -1439,6 +1434,11 @@ pub fn keys(
             // is not a release.
             if ui.panel == Panel::Hammer && want == Panel::None {
                 if let Some(seg) = ui.hover {
+                    if let Some(crate::ui::hammer::Verb::Grade(m)) =
+                        crate::ui::hammer::VERBS.get(seg)
+                    {
+                        ui.last_grade = Some(*m);
+                    }
                     super::verbs::hammer_fire(&net, &near.0, seg, &mut toast);
                 }
             }

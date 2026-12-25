@@ -372,9 +372,8 @@ pub fn row_for_item(defs: &DeployContent, have: u16, stack: ItemStack) -> Option
 /// The material one rung above this piece's, or `None` at the top of the
 /// ladder.
 ///
-/// The sim refuses an upgrade that is not to the next rung
-/// (`REFUSE_B_TIER`), so picking the rung client-side is what turns `U` into
-/// one press instead of a guess between three.
+/// The sim takes any higher grade; this is only what `U` means until a grade
+/// has been picked on the hammer's wheel ([`grade_for_u`]).
 pub fn next_material(piece_defs: &BuildContent, have: u16, row: u8) -> Option<u8> {
     if (row as u16) >= have {
         return None;
@@ -384,6 +383,13 @@ pub fn next_material(piece_defs: &BuildContent, have: u16, row: u8) -> Option<u8
         return None;
     }
     Some(current + 1)
+}
+
+/// The grade `U` asks for: the `last` one picked on the hammer's wheel while
+/// it is above this piece's own, else the next rung up.
+pub fn grade_for_u(piece_defs: &BuildContent, have: u16, row: u8, last: Option<u8>) -> Option<u8> {
+    let next = next_material(piece_defs, have, row)?;
+    Some(last.map_or(next, |m| m.max(next)))
 }
 
 #[cfg(test)]
@@ -737,6 +743,13 @@ mod tests {
         assert_eq!(next_material(&pd, ph, 2), None);
         // An undripped row has no known material, so no rung either.
         assert_eq!(next_material(&pd, 0, 0), None);
+        // `U` repeats the grade last picked while the piece is under it, and
+        // is the next rung again once it is not.
+        assert_eq!(grade_for_u(&pd, ph, 0, None), Some(MAT_STONE));
+        assert_eq!(grade_for_u(&pd, ph, 0, Some(MAT_METAL)), Some(MAT_METAL));
+        assert_eq!(grade_for_u(&pd, ph, 1, Some(MAT_STONE)), Some(MAT_METAL));
+        assert_eq!(grade_for_u(&pd, ph, 1, Some(MAT_WOOD)), Some(MAT_METAL));
+        assert_eq!(grade_for_u(&pd, ph, 2, Some(MAT_METAL)), None);
     }
 
     #[test]

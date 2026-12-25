@@ -878,6 +878,66 @@ pub fn quick_move_stack(
     first
 }
 
+/// `1`-`6` over a slot: the stack under the pointer goes to belt slot
+/// `belt`, topping up its like, else moving in or trading places. `None` over
+/// that belt slot itself. `take_only` is [`take_only_bag`] of what is open.
+#[allow(clippy::too_many_arguments)]
+pub fn to_belt(
+    cont_handle: u32,
+    take_only: bool,
+    from_kind: u8,
+    from_slot: usize,
+    belt: usize,
+    catalog: &ItemCatalog,
+    inv: &[ItemStack; INV_SLOTS],
+    cont: &[ItemStack; INV_SLOTS],
+    worn: &[ItemStack],
+) -> Option<Quick> {
+    if from_kind == CONT_SELF && from_slot == belt {
+        return None;
+    }
+    let from: &[ItemStack] = match from_kind {
+        CONT_SELF => inv,
+        CONT_WEAR => worn,
+        _ => cont,
+    };
+    let src = from.get(from_slot).copied().unwrap_or_default();
+    let dst = inv.get(belt).copied().unwrap_or_default();
+    if src.count == 0 {
+        return Some(Quick::Refused("there is nothing in that slot"));
+    }
+    // A swap puts the belt's stack back where this one came from, and a crate
+    // or a carcass takes nothing.
+    if deposit_refused(from_kind, CONT_SELF, src, dst)
+        || take_only_refused(take_only, from_kind, CONT_SELF, src, dst)
+    {
+        return Some(Quick::Refused(refusal_text_in(
+            sim_core::inventory::REFUSE_M_NO_INPUT as u8,
+            from_kind,
+        )));
+    }
+    let cap = catalog.stack_max(src.item as usize);
+    let grab = if dst.count > 0 && dst.joins(&src) && cap > 0 {
+        match cap.saturating_sub(dst.count) {
+            0 => return Some(Quick::Refused("that stack is full")),
+            room => Grab::Fit(room),
+        }
+    } else {
+        Grab::All
+    };
+    Some(finish(
+        cont_handle,
+        from_kind,
+        from_slot,
+        CONT_SELF,
+        belt,
+        grab,
+        inv,
+        cont,
+        worn,
+    ))
+}
+
 /// Play a planned move onto the planning copies the way `plan_move` and
 /// `resolve` will on the shard: the source loses `count` (and an emptied
 /// slot zeroes both fields, `gather.rs`'s canonical empty), the
@@ -885,7 +945,7 @@ pub fn quick_move_stack(
 /// condition and skin. A looting quick-move only ever plans a transfer —
 /// a merge of the same item and skin, or into an empty slot — so there is
 /// no swap arm to mirror (a wear can swap, and is never applied).
-fn apply(
+pub(crate) fn apply(
     a: &MoveArgs,
     inv: &mut [ItemStack; INV_SLOTS],
     cont: &mut [ItemStack; INV_SLOTS],

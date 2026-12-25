@@ -13,12 +13,14 @@ use protocol::event::ItemCatalog;
 use sim_core::deploy::{box_key, DeployContent, DeployRec};
 use sim_core::gather::ItemStack;
 use sim_core::inventory::{is_own, CONT_BOX, CONT_SELF, CONT_WEAR, REFUSE_M_OVEN};
-use sim_core::limits::INV_SLOTS;
+use sim_core::limits::{ACTION_RING_CAP, INV_SLOTS, WEAR_SLOTS};
 use sim_core::oven::{
     layout, slot_takes, unpack_roles, OvenLayout, ROLE_FUEL, ROLE_INPUT, ROLE_OUTPUT,
 };
 
-use crate::ui::slots::{move_args, quick_move, refusal_text, Grab, Quick};
+use crate::ui::slots::{
+    apply, move_args, quick_move, refusal_text, slots_in, Grab, MoveArgs, Quick,
+};
 
 /// The open container's archetype and sections, if it is a sectioned
 /// converter — the camp fire. Resolved off the deploy sync the way
@@ -294,6 +296,125 @@ pub fn fire_quick_move(
     }
 }
 
+/// The slots a loaded converter keeps for what is not its input: a furnace's
+/// wood, product and charcoal; a recycler has no fuel and more products.
+fn kept_slots(arch: u8) -> usize {
+    if arch == sim_core::deploy::ARCH_RECYCLER {
+        4
+    } else {
+        3
+    }
+}
+
+/// A right-clicked load, spread over the slots of an open furnace or recycler
+/// (`arch`): every slot of one works at once, on its own clock
+/// (`sim_core::oven::sweep`), so eight stacks of ore smelt in an eighth of
+/// the time and wood that one does.
+///
+/// The load is levelled over the slots that already hold the same thing and
+/// the empty ones, short of the empty slots the products still need
+/// ([`kept_slots`], and never the last one: a furnace with nowhere to put its
+/// metal stops). At most the action lane's depth of moves. Empty for anything
+/// that is not an input, and for no slot to spread to: the plain quick-move
+/// answers those.
+pub fn spread(
+    arch: u8,
+    cont_handle: u32,
+    from_slot: usize,
+    catalog: &ItemCatalog,
+    inv: &[ItemStack; INV_SLOTS],
+    cont: &[ItemStack; INV_SLOTS],
+    worn: &[ItemStack],
+) -> Vec<MoveArgs> {
+    // How many slots the open converter has.
+    let width = slots_in(CONT_BOX);
+    let mut out = Vec::new();
+    let src = inv.get(from_slot).copied().unwrap_or_default();
+    // 0 is a row that has not dripped in, not a ceiling.
+    let cap = catalog.stack_max(src.item as usize);
+    let input = |item: u16| {
+        roles_of(catalog, arch, item).is_some_and(|r| r & ROLE_INPUT != 0 && r & ROLE_FUEL == 0)
+    };
+    if src.count == 0 || cap == 0 || !input(src.item) {
+        return out;
+    }
+    // Every other thing in there: a fuel or a product is one kept slot
+    // already spoken for, another input is one more product to come.
+    let mut kept = kept_slots(arch);
+    for (s, there) in cont.iter().enumerate().take(width) {
+        if there.count == 0
+            || there.item == src.item
+            || cont[..s]
+                .iter()
+                .any(|t| t.count > 0 && t.item == there.item)
+        {
+            continue;
+        }
+        let roles = roles_of(catalog, arch, there.item).unwrap_or(0);
+        if input(there.item) {
+            kept += 1;
+        } else if roles & (ROLE_FUEL | ROLE_OUTPUT) != 0 {
+            kept = kept.saturating_sub(1);
+        }
+    }
+    let empties = cont[..width].iter().filter(|t| t.count == 0).count();
+    let same =
+        (0..width).filter(|&s| cont[s].count > 0 && cont[s].count < cap && cont[s].joins(&src));
+    let empty = (0..width)
+        .filter(|&s| cont[s].count == 0)
+        .take(empties.saturating_sub(kept.max(1)));
+    let slots: Vec<usize> = same.chain(empty).take(ACTION_RING_CAP).collect();
+
+    // The highest level the load brings them all up to, then one more each
+    // for what is left over.
+    let load = u32::from(src.count);
+    let need = |level: u16| -> u32 {
+        slots
+            .iter()
+            .map(|&s| u32::from(level.saturating_sub(cont[s].count)))
+            .sum()
+    };
+    let (mut level, mut top) = (0u16, cap);
+    while level < top {
+        let mid = top - (top - level) / 2;
+        if need(mid) <= load {
+            level = mid;
+        } else {
+            top = mid - 1;
+        }
+    }
+    let mut over = load - need(level);
+    let (mut inv, mut cont) = (*inv, *cont);
+    let mut body = [ItemStack::default(); WEAR_SLOTS];
+    let n = worn.len().min(WEAR_SLOTS);
+    body[..n].copy_from_slice(&worn[..n]);
+    for s in slots {
+        let mut give = level.saturating_sub(cont[s].count);
+        if over > 0 && cont[s].count <= level && level < cap {
+            give += 1;
+            over -= 1;
+        }
+        let grab = Grab::Fit(give);
+        // Nothing to give this one: `move_args` refuses a count of zero.
+        let Some(args) = move_args(
+            cont_handle,
+            CONT_SELF,
+            from_slot,
+            CONT_BOX,
+            s,
+            grab,
+            &inv,
+            &cont,
+            &body[..n],
+        ) else {
+            continue;
+        };
+        apply(&args, &mut inv, &mut cont, &mut body[..n]);
+        out.push(args);
+    }
+    out
+}
+
 /// Does this slot of the fire burn or cook right now — the flame the panel
 /// draws on it. Only while lit, only on a stack, and never in the output.
 pub fn burning(l: OvenLayout, slot: usize, stack: ItemStack, lit: bool) -> bool {
@@ -489,5 +610,126 @@ mod tests {
         assert!(leftovers(l, &cont).is_empty());
         cont[7] = stack(WOOD, 3);
         assert_eq!(leftovers(l, &cont), 4..8);
+    }
+
+    const ORE: u16 = 6;
+    const FRAGS: u16 = 7;
+    const SULFUR: u16 = 8;
+    /// A row that has not dripped in.
+    const LATER: u16 = 9;
+
+    /// [`catalog`] with a furnace's ore, its metal and another ore.
+    fn smelting() -> ItemCatalog {
+        let mut c = catalog();
+        for (name, i, oven) in [
+            (&b"Metal Ore"[..], ORE, 0b010_000),
+            (b"Metal Fragments", FRAGS, 0b100_000),
+            (b"Sulfur Ore", SULFUR, 0b010_000),
+        ] {
+            let row = protocol::ItemRow {
+                stack_max: 1000,
+                oven,
+                ..protocol::ItemRow::EMPTY
+            };
+            c.set(i as usize, name, row).unwrap();
+        }
+        c.count = 9;
+        c
+    }
+
+    /// Spread `load` over a furnace holding `held`, played as the sim plays
+    /// it: each slot's count after, what is left in the pack, and the moves.
+    fn load(load: ItemStack, held: &[(usize, ItemStack)]) -> (Vec<u16>, u16, usize) {
+        let mut inv = [ItemStack::EMPTY; INV_SLOTS];
+        let mut cont = [ItemStack::EMPTY; INV_SLOTS];
+        inv[9] = load;
+        for &(s, st) in held {
+            cont[s] = st;
+        }
+        let c = smelting();
+        let arch = sim_core::deploy::ARCH_FURNACE;
+        let moves = spread(arch, 0x10, 9, &c, &inv, &cont, &[]);
+        for m in &moves {
+            let cap = c.stack_max(inv[9].item as usize);
+            let (src, dst) = (inv[9], cont[m.to_slot as usize]);
+            assert_eq!((m.bag, m.from_slot, m.to_kind), (0x10, 9, CONT_BOX));
+            assert!((m.to_slot as usize) < slots_in(CONT_BOX));
+            sim_core::inventory::plan_move(cap, src, dst, m.count).expect("the sim takes it");
+            apply(m, &mut inv, &mut cont, &mut []);
+        }
+        let counts = cont[..slots_in(CONT_BOX)].iter().map(|s| s.count);
+        (counts.collect(), inv[9].count, moves.len())
+    }
+
+    #[test]
+    fn a_load_of_ore_goes_over_the_slots_level() {
+        // Into an empty furnace: eight slots, and four left for the wood,
+        // the metal and the charcoal.
+        let (counts, left, moves) = load(stack(ORE, 1000), &[]);
+        assert_eq!(counts, [125, 125, 125, 125, 125, 125, 125, 125, 0, 0, 0, 0]);
+        assert_eq!((left, moves), (0, 8));
+        // Into one that is running already, the wood and coal in the way.
+        let (counts, left, moves) = load(
+            stack(ORE, 1000),
+            &[(0, stack(WOOD, 90)), (3, stack(CHAR, 20))],
+        );
+        assert_eq!(
+            counts,
+            [90, 125, 125, 20, 125, 125, 125, 125, 125, 125, 0, 0]
+        );
+        assert_eq!((left, moves), (0, 8));
+        // A few go one to a slot.
+        assert_eq!(load(stack(ORE, 3), &[]).0[..4], [1, 1, 1, 0]);
+        assert_eq!(load(stack(ORE, 3), &[]).2, 3);
+        // What does not divide is one more each for the first of them.
+        assert_eq!(
+            load(stack(ORE, 1003), &[]).0[..8],
+            [126, 126, 126, 125, 125, 125, 125, 125]
+        );
+    }
+
+    #[test]
+    fn a_top_up_brings_an_uneven_load_level() {
+        // Three slots of ore with only the kept ones free beside them: the
+        // full one is left alone.
+        let mut held = vec![
+            (0, stack(ORE, 1000)),
+            (1, stack(ORE, 40)),
+            (2, stack(ORE, 10)),
+        ];
+        held.extend((3..10).map(|s| (s, stack(ROCK, 1))));
+        let (counts, left, _) = load(stack(ORE, 50), &held);
+        assert_eq!(counts[..3], [1000, 50, 50]);
+        assert_eq!(left, 0);
+        // More than they have room for stays in the pack.
+        let (counts, left, _) = load(stack(ORE, 1000), &[(0, stack(ORE, 900))]);
+        assert_eq!(counts[..8], [900, 143, 143, 143, 143, 143, 143, 142]);
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn a_furnace_keeps_a_slot_for_what_it_makes() {
+        // Wood, coal and metal from the last load, and a different ore now:
+        // its own metal still needs somewhere to go.
+        let mut held = vec![
+            (0, stack(WOOD, 90)),
+            (1, stack(CHAR, 20)),
+            (2, stack(FRAGS, 300)),
+        ];
+        held.extend((3..9).map(|s| (s, stack(ORE, 5))));
+        let (counts, ..) = load(stack(SULFUR, 100), &held);
+        assert_eq!(counts[9..], [50, 50, 0]);
+        // Full of other things: nothing planned, and the caller's own move
+        // says so.
+        let full: Vec<_> = (0..12).map(|s| (s, stack(ROCK, 1))).collect();
+        assert_eq!(load(stack(ORE, 1000), &full).2, 0);
+    }
+
+    #[test]
+    fn only_a_known_input_is_spread() {
+        assert_eq!(load(stack(WOOD, 90), &[]).2, 0, "wood burns in one slot");
+        assert_eq!(load(stack(FRAGS, 90), &[]).2, 0, "nor what it makes");
+        assert_eq!(load(stack(LATER, 90), &[]).2, 0, "nor an unknown row");
+        assert_eq!(load(ItemStack::EMPTY, &[]).2, 0);
     }
 }

@@ -11,7 +11,8 @@
 //!
 //! ## The segment set is the live-command set
 //!
-//! Upgrade is `U`'s `encode_action_upgrade`, repair is `R`'s
+//! Wood, Stone and Metal are `encode_action_upgrade` to the grade named (the
+//! sim takes any higher one, at that grade's own price), repair is `R`'s
 //! `encode_action_repair`, and demolish and pick-up are both `Backspace`'s
 //! `encode_action_demolish`, because the sim makes them one command with a
 //! store bit: a **piece** comes down inside its grace window and refunds
@@ -29,39 +30,44 @@
 //! does not hold, and the sim's refusal (`REFUSE_B_WINDOW`) already has a
 //! sentence.
 
-use sim_core::build::{repair_quote, shape_has_facing, BuildContent, MAX_REPAIR_COSTS};
+use sim_core::build::{
+    repair_quote, row_of, shape_has_facing, BuildContent, MAT_METAL, MAT_STONE, MAT_WOOD,
+    MAX_REPAIR_COSTS,
+};
 use sim_core::craft::inv_count;
 use sim_core::deploy::DeployContent;
 use sim_core::gather::ItemStack;
 use sim_core::limits::INV_SLOTS;
 
 use super::build::{Cost, Rings};
-use super::structure::{self, Store, Target};
+use super::structure::{Store, Target};
 
 /// The verbs on the ring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verb {
-    Upgrade,
+    /// Upgrade the piece to this material.
+    Grade(u8),
     Repair,
     Demolish,
     PickUp,
     Rotate,
 }
 
-/// The ring, clockwise from the top. Upgrade sits at the top as the verb a
-/// base-builder reaches for most; demolish remains on the lower half,
-/// separated from Upgrade by Repair.
-pub const VERBS: [Verb; 5] = [
-    Verb::Upgrade,
+/// The ring, clockwise from the top: wood, stone and metal read left to
+/// right across it, and demolish is at the bottom, never beside a grade.
+pub const VERBS: [Verb; 7] = [
+    Verb::Grade(MAT_STONE),
+    Verb::Grade(MAT_METAL),
     Verb::Repair,
     Verb::Demolish,
     Verb::PickUp,
     Verb::Rotate,
+    Verb::Grade(MAT_WOOD),
 ];
 
 pub fn label(v: Verb) -> &'static str {
     match v {
-        Verb::Upgrade => "Upgrade",
+        Verb::Grade(m) => super::build::material_label(m),
         Verb::Repair => "Repair",
         Verb::Demolish => "Demolish",
         Verb::PickUp => "Pick Up",
@@ -80,7 +86,9 @@ pub fn label(v: Verb) -> &'static str {
 /// the wheel it had before these were baked.
 pub fn verb_icon(v: Verb) -> &'static str {
     match v {
-        Verb::Upgrade => "verb_upgrade",
+        Verb::Grade(MAT_WOOD) => "grade_wood",
+        Verb::Grade(MAT_STONE) => "grade_stone",
+        Verb::Grade(_) => "grade_metal",
         Verb::Repair => "verb_repair",
         Verb::Demolish => "verb_demolish",
         Verb::PickUp => "verb_pick_up",
@@ -91,7 +99,7 @@ pub fn verb_icon(v: Verb) -> &'static str {
 /// The centre's one-liner, the shape wheel's `shape_blurb` for verbs.
 pub fn blurb(v: Verb) -> &'static str {
     match v {
-        Verb::Upgrade => "Take the piece one rung up the material ladder.",
+        Verb::Grade(m) => grade_blurb(m),
         Verb::Repair => "Mend what stands here.",
         Verb::Demolish => "Take a fresh piece back down for a full refund.",
         Verb::PickUp => "Lift a deployable back into your bag.",
@@ -100,7 +108,7 @@ pub fn blurb(v: Verb) -> &'static str {
 }
 
 /// A building skin: a look for one grade, picked with `Q` and `E` on the
-/// Upgrade wedge the way the reference picks Adobe or Brick for stone.
+/// grade's wedge the way the reference picks Adobe or Brick for stone.
 ///
 /// **Prep, not yet a look on the wire.** A piece record carries its row and
 /// nothing else (`sim_core::build::PieceRec`), so the pick is the client's
@@ -152,7 +160,6 @@ const METAL_SKINS: [GradeSkin; 2] = [
 
 /// The skins a grade can wear besides its own look (pick 0).
 pub fn grade_skins(material: u8) -> &'static [GradeSkin] {
-    use sim_core::build::{MAT_METAL, MAT_STONE, MAT_WOOD};
     match material {
         MAT_WOOD => &WOOD_SKINS,
         MAT_STONE => &STONE_SKINS,
@@ -179,14 +186,13 @@ pub fn skin_name(material: u8, pick: u8) -> &'static str {
     }
 }
 
-/// The Upgrade wedge's line under its title: what the grade is.
+/// A grade wedge's line under its title: what the grade is.
 pub fn grade_blurb(material: u8) -> &'static str {
-    use sim_core::build::{MAT_METAL, MAT_STONE, MAT_WOOD};
     match material {
         MAT_WOOD => "Timber. The first real wall.",
         MAT_STONE => "A strong material. Heavier and harder to break than wood.",
         MAT_METAL => "Sheet metal. The toughest grade.",
-        _ => "Take the piece one rung up the material ladder.",
+        _ => "",
     }
 }
 
@@ -220,8 +226,7 @@ pub enum Act {
         level: u8,
         loc: u8,
     },
-    /// `encode_action_upgrade`, to the rung `structure::next_material`
-    /// picked — the same one press `U` sends.
+    /// `encode_action_upgrade`, to the grade the wedge names.
     Upgrade {
         cx: u16,
         cz: u16,
@@ -292,12 +297,20 @@ pub fn act(verb: Verb, near: Option<&Target>, piece_defs: &BuildContent, have: u
                 loc: t.loc,
             },
         },
-        Verb::Upgrade => match near {
+        Verb::Grade(material) => match near {
             None => Act::Say("nothing to upgrade in reach"),
             Some(t) if t.store != Store::Piece => Act::Say("that is not a building piece"),
-            Some(t) => match structure::next_material(piece_defs, have, t.row) {
-                None => Act::Say("nothing to upgrade into"),
-                Some(material) => Act::Upgrade {
+            Some(t) if t.row as u16 >= have.min(piece_defs.piece_count) => {
+                Act::Say("waiting for building details")
+            }
+            Some(t) if material <= piece_defs.pieces[t.row as usize].material => {
+                Act::Say("already that grade or better")
+            }
+            Some(t) => match upgrade_row(t, piece_defs, have, material) {
+                // The row may be one that has not dripped in yet.
+                None if have < piece_defs.piece_count => Act::Say("waiting for building details"),
+                None => Act::Say("no such grade for this piece"),
+                Some(_) => Act::Upgrade {
                     cx: t.cx,
                     cz: t.cz,
                     level: t.level,
@@ -323,18 +336,14 @@ pub fn act(verb: Verb, near: Option<&Target>, piece_defs: &BuildContent, have: u
     }
 }
 
-/// The row an upgrade actually purchases. Restrict the lookup to received
-/// rows: an undripped row must never look like a free upgrade in the wheel.
-pub fn upgrade_row(near: &Target, defs: &BuildContent, have: u16) -> Option<u16> {
+/// The row an upgrade to `material` purchases. Restrict the lookup to
+/// received rows: an undripped row must never look like a free upgrade in the
+/// wheel.
+pub fn upgrade_row(near: &Target, defs: &BuildContent, have: u16, material: u8) -> Option<u16> {
     if near.store != Store::Piece || near.row as u16 >= have.min(defs.piece_count) {
         return None;
     }
-    let material = structure::next_material(defs, have, near.row)?;
-    let shape = defs.pieces[near.row as usize].shape;
-    (0..have.min(defs.piece_count)).find(|&row| {
-        let def = defs.pieces[row as usize];
-        def.shape == shape && def.material == material
-    })
+    row_of(defs, defs.pieces[near.row as usize].shape, material).filter(|&row| row < have)
 }
 
 /// What mending `t` takes, row by row against the pack: its own cost rows,
@@ -447,7 +456,7 @@ pub fn target_name(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sim_core::build::{MAT_STONE, MAT_TWIG};
+    use sim_core::build::MAT_TWIG;
 
     #[test]
     fn q_and_e_walk_a_grades_looks_and_wrap() {

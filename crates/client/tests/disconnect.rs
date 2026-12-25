@@ -108,6 +108,7 @@ fn boot(state: Screen, entries: Vec<Entry>, with_world: bool) -> (App, Replay) {
         session,
         sel: 0,
         light: false,
+        stance: Default::default(),
         farm_sent: None,
     });
     if with_world {
