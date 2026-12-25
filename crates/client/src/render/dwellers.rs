@@ -43,9 +43,9 @@ pub struct Fitted;
 
 /// Where an ear stands on the wolf's skull at rest, one side; the other
 /// mirrors. Held to the model by `tests/beasts.rs`.
-pub const EAR_AT: Vec3 = Vec3::new(0.055, 0.875, 0.60);
+pub const EAR_AT: Vec3 = Vec3::new(0.05, 0.86, 0.60);
 pub const EAR_LEN_M: f32 = 0.36;
-const EAR_HALF_M: f32 = 0.062;
+const EAR_HALF_M: f32 = 0.05;
 /// How far an ear leans out and back, radians.
 const EAR_OUT_RAD: f32 = 0.42;
 const EAR_BACK_RAD: f32 = 0.5;
@@ -58,15 +58,16 @@ pub fn ear_mesh() -> Mesh {
     let (mut pos, mut col, mut idx) = (Vec::new(), Vec::new(), Vec::new());
     for i in 0..=N {
         let t = i as f32 / N as f32;
-        let round = ((0.12 + 0.88 * t) * std::f32::consts::PI).sin().max(0.0);
-        let half = EAR_HALF_M * round.powf(0.7);
+        // A hare's: wide low down, drawn out to a point.
+        let half = EAR_HALF_M * 1.6 * (t + 0.22).sqrt() * (1.0 - t).powf(0.75);
         for j in 0..=U {
             let u = j as f32 / U as f32 * 2.0 - 1.0;
             // Cupped: its edges stand forward of its spine, less at the tip.
-            let cup = 0.045 * u * u * (1.0 - 0.7 * t);
+            let cup = 0.05 * u * u * (1.0 - 0.6 * t);
             pos.push([half * u, EAR_LEN_M * t, cup - 0.07 * t * t]);
-            let shade = 0.55 + 0.45 * u.abs() - 0.25 * t;
-            col.push([0.50 * shade, 0.36 * shade, 0.32 * shade, 1.0]);
+            // The hide's own colour at the rim, raw down the hollow.
+            let raw = 0.55 * (1.0 - u.abs());
+            col.push([0.48 - 0.12 * raw, 0.41 - 0.3 * raw, 0.35 - 0.28 * raw, 1.0]);
         }
     }
     let row = U as u32 + 1;
@@ -90,17 +91,22 @@ fn ear_at(side: f32) -> Transform {
     )
 }
 
-/// The frame a model's standing shape lies in as its carcass
-/// (`beasts::BEAST_CARCASS_GLB`): on its right side, its back toward −X, its
-/// left flank up, `half` its own half-width off the ground.
-fn lain(at: Transform, half: f32) -> Transform {
-    Transform::from_xyz(0.0, half, 0.0)
-        .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2))
+/// Where `at`, on a standing model whose back is `h` up and whose flanks are
+/// `half` out, lies on its carcass (`beasts::BEAST_CARCASS_GLB`): on its
+/// side, its back along x = 0 and its legs toward −X.
+pub fn lain(at: Transform, h: f32, half: f32) -> Transform {
+    Transform::from_xyz(-h, half, 0.0)
+        .with_rotation(Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2))
         * at
 }
 
+/// The wolf's back and flank, and the pig's, as [`lain`] asks for them; a
+/// dead wolf's head hangs, and the ears with it.
+pub const WOLF_LAIN: (f32, f32) = (0.93, 0.16);
+pub const PIG_LAIN: (f32, f32) = (0.82, 0.2);
+
 /// Put the ears on every lurcher once its model's skeleton is known, and set
-/// its head listening.
+/// its head listening; and on its carcass where it lies.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn ears(
     mut commands: Commands,
@@ -108,12 +114,21 @@ pub fn ears(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     alive: Query<(Entity, &FelBones), (With<Lurcher>, Without<Fitted>)>,
+    dead: Query<(Entity, &Coat), (With<Dead>, Without<Fitted>)>,
     children: Query<&Children>,
     skins: Query<&SkinnedMesh>,
     poses: Res<Assets<SkinnedMeshInverseBindposes>>,
 ) {
-    for (root, bones) in &alive {
-        let rest = |at: Transform| rest_in_bone(root, bones.head, at, &children, &skins, &poses);
+    let on = alive.iter().map(|(root, b)| (root, Some(b.head))).chain(
+        dead.iter()
+            .filter(|(_, c)| **c == Coat::Lurcher)
+            .map(|(e, _)| (e, None)),
+    );
+    for (root, head) in on {
+        let rest = |at: Transform| match head {
+            Some(head) => rest_in_bone(root, head, at, &children, &skins, &poses),
+            None => Some(lain(at, WOLF_LAIN.0, WOLF_LAIN.1)),
+        };
         let Some(frame) = rest(Transform::IDENTITY) else {
             continue;
         };
@@ -133,7 +148,7 @@ pub fn ears(
         for side in [-1.0f32, 1.0] {
             if let Some(t) = rest(ear_at(side)) {
                 commands.spawn((
-                    ChildOf(bones.head),
+                    ChildOf(head.unwrap_or(root)),
                     Trim,
                     Mesh3d(mesh.clone()),
                     MeshMaterial3d(mat.clone()),
@@ -141,16 +156,16 @@ pub fn ears(
                 ));
             }
         }
-        commands.entity(root).insert((
-            Fitted,
-            Listening {
-                head: bones.head,
+        commands.entity(root).insert(Fitted);
+        if let Some(head) = head {
+            commands.entity(root).insert(Listening {
+                head,
                 frame: frame.rotation,
                 clip: Quat::IDENTITY,
                 written: Quat::IDENTITY,
                 at: Vec3::ZERO,
-            },
-        ));
+            });
+        }
     }
 }
 
@@ -236,15 +251,15 @@ pub fn sway(coat: Option<Coat>, gait: &Gait) -> Quat {
 /// how high the back is under its two ends, metres in the model's own frame.
 /// Held to the model by `tests/beasts.rs`.
 pub const PLATES: [[f32; 4]; 4] = [
-    [-0.36, -0.17, 0.66, 0.715],
-    [-0.14, 0.05, 0.72, 0.76],
-    [0.08, 0.26, 0.78, 0.815],
+    [-0.36, -0.155, 0.66, 0.715],
+    [-0.143, 0.062, 0.72, 0.765],
+    [0.074, 0.278, 0.775, 0.815],
     [0.29, 0.47, 0.815, 0.80],
 ];
 /// How thick a plate is, and how far its nose-ward edge stands off the hide:
 /// they lap like shingles.
 const PLATE_M: f32 = 0.034;
-const LIFT_M: f32 = 0.05;
+const LIFT_M: f32 = 0.022;
 /// How far off the hide the line between two plates lies.
 const GLOW_M: f32 = 0.03;
 const STONE: u32 = 0x2b2d33;
@@ -262,11 +277,13 @@ fn slab(s: &mut Soup, q: [Vec3; 4], t: f32) {
         let k = 0.75 + 0.6 * (p.x.abs() * 7.0 + p.z * 13.0).sin().abs();
         [c[0] * k, c[1] * k, c[2] * k, 1.0]
     };
+    // The underside too: its raised edge shows it.
     let mut quad = |a: Vec3, b: Vec3, c: Vec3, d: Vec3| {
         s.tri(a, b, c, col, None, 0.0);
         s.tri(a, c, d, col, None, 0.0);
     };
     quad(q[0], q[1], q[2], q[3]);
+    quad(i[3], i[2], i[1], i[0]);
     for k in 0..4 {
         let j = (k + 1) % 4;
         quad(q[k], i[k], i[j], q[j]);
@@ -280,12 +297,14 @@ pub fn plate_meshes() -> [Mesh; 2] {
     let white = |_: Vec3| [1.0f32; 4];
     for (i, p) in PLATES.iter().enumerate() {
         let at = |rib: usize, side: f32, z: f32, y: f32, off: f32| {
-            Vec3::new(side * (RIB[rib][0] + off * 0.6), y - RIB[rib][1] + off, z)
+            // The two halves meet along the ridge.
+            let out = if rib == 0 { 0.0 } else { off * 0.6 };
+            Vec3::new(side * (RIB[rib][0] + out), y - RIB[rib][1] + off, z)
         };
         for side in [-1.0f32, 1.0] {
             for r in 0..2 {
-                // The flank's two are shorter, so the row's edge is broken.
-                let trim = 0.02 * r as f32 + 0.012 * hash01(i as u32, r as u32 + 7);
+                // No two quite the same length, so the line between is broken.
+                let trim = 0.004 * r as f32 + 0.006 * hash01(i as u32, r as u32 + 7);
                 let (z0, z1) = (p[0] + trim, p[1] - trim);
                 let (back, front) = (PLATE_M, PLATE_M + LIFT_M);
                 let gap = if r == 0 { 0.0 } else { 0.012 };
@@ -303,7 +322,7 @@ pub fn plate_meshes() -> [Mesh; 2] {
         }
         // The line in the gap before the next plate, over the back and down.
         let Some(next) = PLATES.get(i + 1) else { break };
-        let (z0, z1) = (p[1] - 0.03, next[0] + 0.03);
+        let (z0, z1) = (p[1] - 0.02, next[0] + 0.02);
         for side in [-1.0f32, 1.0] {
             for r in 0..2 {
                 let mut q = [
@@ -347,7 +366,14 @@ pub fn plates(
         .chain(
             dead.iter()
                 .filter(|(_, c)| **c == Coat::Warden)
-                .map(|(e, _)| (e, e, lain(Transform::IDENTITY, RIB[2][0]), false)),
+                .map(|(e, _)| {
+                    (
+                        e,
+                        e,
+                        lain(Transform::IDENTITY, PIG_LAIN.0, PIG_LAIN.1),
+                        false,
+                    )
+                }),
         );
     for (root, parent, at, lit) in on {
         let kit = kit.get_or_insert_with(|| {
@@ -359,6 +385,8 @@ pub fn plates(
                         base_color: Color::WHITE,
                         perceptual_roughness: 0.82,
                         reflectance: super::fresnel::DIELECTRIC,
+                        double_sided: true,
+                        cull_mode: None,
                         ..default()
                     }),
                 ),

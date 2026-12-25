@@ -123,6 +123,25 @@ fn the_load_sits_on_the_stag_and_the_eyes_in_the_wolf() {
             assert!((back - y).abs() < 0.04, "back at {back}, plate at {y}");
         }
     }
+    // And both lie where the carcass does.
+    use bevy::prelude::{Transform, Vec3};
+    let onto = |glb: &str, at: Vec3, (h, half): (f32, f32)| {
+        let p = dwellers::lain(Transform::from_translation(at), h, half).translation;
+        vertices(glb)
+            .iter()
+            .map(|v| Vec3::from_array(*v).distance(p))
+            .fold(f32::MAX, f32::min)
+    };
+    for [z0, z1, y0, y1] in dwellers::PLATES {
+        for (z, y) in [(z0, y0), (z1, y1)] {
+            let glb = BEAST_CARCASS_GLB[FEL_PIG][guise::TIER];
+            let off = onto(glb, Vec3::new(0.0, y, z), dwellers::PIG_LAIN);
+            assert!(off < 0.08, "a dead warden's plate {off} m off at {z}");
+        }
+    }
+    let glb = BEAST_CARCASS_GLB[FEL_WOLF][guise::TIER];
+    let off = onto(glb, dwellers::EAR_AT, dwellers::WOLF_LAIN);
+    assert!(off < 0.08, "a dead lurcher's ear {off} m off");
 }
 
 fn arc(states: &[(u8, u8)]) -> ArcView {
