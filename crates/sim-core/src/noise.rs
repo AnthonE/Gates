@@ -7,7 +7,7 @@
 //!
 //! **What this is.** A noise is a point, a kind and a tick. The world
 //! records them from facts the tick already produced — `EV_SHOT` (a firearm
-//! is loud and a bow is not), `EV_IMPACT` (something struck a surface: a
+//! is loud, a bow and a silenced gun are not), `EV_IMPACT` (something struck a surface: a
 //! tree being felled, a node being mined, a bullet landing), a hammer at
 //! work (`EV_PIECE_PLACED`, `EV_PIECE_REPAIRED`: a piece placed, upgraded,
 //! turned or mended) — and from a charge whose fuse runs out, into a small
@@ -25,7 +25,11 @@
 
 use crate::build::Pieces;
 use crate::limits::{MAX_NOISES, MAX_PLAYERS, MOB_THINK_TICKS};
-use crate::world::{EventQueue, Player, EV_IMPACT, EV_PIECE_PLACED, EV_PIECE_REPAIRED, EV_SHOT};
+use crate::mob::{self, Mobs};
+use crate::world::{
+    EventQueue, Player, EV_IMPACT, EV_PIECE_PLACED, EV_PIECE_REPAIRED, EV_SHOT, SHOT_BULLET,
+    SHOT_QUIET,
+};
 
 /// What made a noise: which of a listener's ranges it is heard at.
 #[repr(u8)]
@@ -36,8 +40,8 @@ pub enum Sound {
     Silence = 0,
     /// A firearm going off.
     Gun = 1,
-    /// A bow loosing: quiet, the reason to hunt with one (an arrow reaches
-    /// an animal since `ranged::Quarry`).
+    /// A bow loosing, or a silenced gun: quiet, the reason to hunt with one
+    /// (an arrow reaches an animal since `ranged::Quarry`).
     Bow = 2,
     /// A strike on a surface: a hatchet in a trunk, a pick on a node, a
     /// round landing in the dirt, a hammer on a wall going up.
@@ -150,25 +154,25 @@ impl Noises {
         tick: u64,
         events: &EventQueue,
         players: &[Player; MAX_PLAYERS],
+        mobs: &Mobs,
         pieces: &Pieces,
     ) {
         for e in events.entries() {
             match e.code {
-                // A shot, from the shooter: speed zero is a firearm (the
-                // event's own convention), anything else is a bow.
+                // A shot, from whoever fired it: a player, or a gun that
+                // rides the roster (the heli, a sentry, a player's turret).
                 EV_SHOT => {
-                    let Some(p) = players.iter().find(|p| p.active && p.id == e.a) else {
-                        continue;
-                    };
-                    let sound = if e.c >> 16 == 0 {
-                        Sound::Gun
-                    } else {
-                        Sound::Bow
+                    let body = match mob::slot_of_id(e.a) {
+                        Some(m) => &mobs.m[m].body,
+                        None => match players.iter().find(|p| p.active && p.id == e.a) {
+                            Some(p) => &p.body,
+                            None => continue,
+                        },
                     };
                     self.push(Noise {
-                        qx: p.body.qx,
-                        qz: p.body.qz,
-                        sound,
+                        qx: body.qx,
+                        qz: body.qz,
+                        sound: shot_sound(e.c),
                         at: tick,
                     });
                 }
@@ -206,6 +210,18 @@ impl Noises {
     }
 }
 
+/// What `EV_SHOT.c` sounds like: a firearm, whether its round is instant
+/// (speed zero) or flies ([`SHOT_BULLET`]), unless it is silenced; an arrow
+/// is a bow.
+fn shot_sound(c: u32) -> Sound {
+    let instant = c >> 16 == 0;
+    if instant || (c & SHOT_BULLET != 0 && c & SHOT_QUIET == 0) {
+        Sound::Gun
+    } else {
+        Sound::Bow
+    }
+}
+
 /// Where the structure a build event's address names stands, metres:
 /// `a` the cell key (`gather::cell_key`), `b` level << 16 | loc << 8 (the
 /// deploy bit and the row above and below it are not read). A grid address
@@ -230,6 +246,7 @@ fn hammered_at(pieces: &Pieces, a: u32, b: u32) -> Option<(f32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terrain;
 
     /// The shipped species' ears: 100, 15, 25 and 200 m.
     const EARS: Hearing = crate::mob::MobContent::FIXTURE_EARS;
@@ -327,19 +344,39 @@ mod tests {
         players[3].body.qx = 500;
         players[3].body.qz = 700;
         let mut ev = EventQueue::default();
-        ev.push(EV_SHOT, 77, 0, 0); // speed 0: a firearm
-        ev.push(EV_SHOT, 77, 0, 40 << 16); // a flight: a bow
+        // A shipped rifle round flies: 375 m/s with a drop and a reach.
+        let bullet = |quiet| crate::world::shot_bullet_c(12_500, 10, 170_000, quiet);
+        ev.push(EV_SHOT, 77, 0, bullet(false));
+        ev.push(EV_SHOT, 77, 0, 40 << 16); // an arrow
+        ev.push(EV_SHOT, 77, 0, bullet(true)); // silenced
+        ev.push(EV_SHOT, 77, 0, 500); // speed 0: an instant round
+                                      // The heli's gun, from where it hangs.
+        let mut mobs = Mobs::new(1, &terrain::haven(1));
+        mobs.m[mob::HELI_SLOT].body.qx = 4_000;
+        mobs.m[mob::HELI_SLOT].body.qz = 5_000;
+        ev.push(EV_SHOT, mob::mob_id(mob::HELI_SLOT), 0, 500);
 
         // A hatchet blow: the weapon kind sits above x in `a`, and must not
         // move the noise.
         let a = crate::world::impact_a(crate::ranged::SURF_WORLD, crate::ranged::IMPACT_MELEE, 900);
         ev.push(EV_IMPACT, a, 1_100, 0);
         let mut n = Noises::new();
-        n.record(5, &ev, &players, &Pieces::new());
-        let kinds: Vec<Sound> = n.ring[..3].iter().map(|x| x.sound).collect();
-        assert_eq!(kinds, [Sound::Gun, Sound::Bow, Sound::Strike]);
+        n.record(5, &ev, &players, &mobs, &Pieces::new());
+        let kinds: Vec<Sound> = n.ring[..6].iter().map(|x| x.sound).collect();
+        assert_eq!(
+            kinds,
+            [
+                Sound::Gun,
+                Sound::Bow,
+                Sound::Bow,
+                Sound::Gun,
+                Sound::Gun,
+                Sound::Strike
+            ]
+        );
         assert_eq!((n.ring[0].qx, n.ring[0].qz), (500, 700));
-        assert_eq!((n.ring[2].qx, n.ring[2].qz), (900, 1_100));
+        assert_eq!((n.ring[4].qx, n.ring[4].qz), (4_000, 5_000));
+        assert_eq!((n.ring[5].qx, n.ring[5].qz), (900, 1_100));
     }
 
     /// **A hammer is heard.** A foundation placed is a strike at its cell's
@@ -370,7 +407,7 @@ mod tests {
         );
         ev.push(EV_PIECE_PLACED, cell_key(9, 9), addr(0, LOC_NONE, 0), 0);
         let mut n = Noises::new();
-        n.record(5, &ev, &players, &pieces);
+        n.record(5, &ev, &players, &Mobs::new(1, &terrain::haven(1)), &pieces);
         assert!(
             n.ring.iter().all(|x| x.sound == Sound::Silence),
             "a refusal, a box set down or a vanished piece made a noise"
@@ -384,7 +421,7 @@ mod tests {
             STRUCT_DEPLOY_BIT | addr(1, LOC_EDGE_XLO, 3),
             40 << 16 | 100,
         );
-        n.record(6, &ev, &players, &pieces);
+        n.record(6, &ev, &players, &Mobs::new(1, &terrain::haven(1)), &pieces);
         let (x0, z0) = (cx as f32 * 3.0, cz as f32 * 3.0);
         let placed = (q(x0 + 1.5), q(z0 + 1.5));
         let mended = (q(x0), q(z0 + 1.5));

@@ -8,7 +8,7 @@
 //! **It leaves the naked alone** — Rust's own rule: its heli targets only a
 //! player whose threat level is over 0.5 (`BasePlayer.GetThreatLevel`: a
 //! gun on the belt, or more than two pieces of clothing). Ours is a gun on
-//! the hotbar, or both armour slots worn ([`threat`]). **And it does not fly
+//! the hotbar, or more than two pieces worn ([`threat`]). **And it does not fly
 //! in the rain** ([`RAIN_GROUNDED_PM`]): it waits out a wet arrival and
 //! heads home when the rain comes, because a rotor you cannot hear over the
 //! rain is a gun with no warning.
@@ -513,15 +513,19 @@ fn huntable(cc: &CombatContent, p: &Player) -> bool {
         && threat(cc, p)
 }
 
+/// Clothing slots worn past which a player is a threat with no gun: Rust's
+/// threat level counts more than two of its seven, and ours are the same
+/// seven (`limits::WEAR_SLOTS`).
+const THREAT_WORN: usize = 2;
+
 /// Worth the heli's while: a gun (a firearm, not a bow) on the hotbar, or
-/// both armour slots worn. Rust's threat level counts a gun on the belt or
-/// more than two of seven clothing slots; ours has two, so a full set.
-/// Read at every look, so a target that puts its gun away is let go.
+/// more than [`THREAT_WORN`] pieces worn. Read at every look, so a target
+/// that puts its gun away is let go.
 pub fn threat(cc: &CombatContent, p: &Player) -> bool {
     let gun = p.inv[..HOTBAR_SLOTS]
         .iter()
         .any(|s| s.count > 0 && cc.held_ranged(s.item).is_some_and(|d| d.hitscan));
-    gun || p.worn.iter().all(|s| s.count > 0)
+    gun || p.worn.iter().filter(|s| s.count > 0).count() > THREAT_WORN
 }
 
 /// The look: confirm the target, or scan for one.
