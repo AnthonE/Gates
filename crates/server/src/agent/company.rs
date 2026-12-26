@@ -32,7 +32,8 @@ pub const RUN_TICKS: u32 = 20 * MINUTE;
 /// Whoever is this near the meeting place has come.
 pub const RALLY_M: f32 = 15.0;
 /// They leave with this many, no sooner than `RALLY_LEAST_TICKS`; after
-/// `RALLY_TICKS`, with [`GO_LEAST`], and after `RALLY_OFF_TICKS` not at all.
+/// `RALLY_TICKS`, with [`GO_LEAST`], a guest counted; and after
+/// `RALLY_OFF_TICKS` not at all.
 pub const GO_WITH: usize = 3;
 pub const GO_LEAST: usize = 2;
 pub const RALLY_LEAST_TICKS: u32 = 30 * TICK_HZ;
@@ -305,8 +306,15 @@ impl Run {
         match s.leg {
             Leg::Rally => {
                 let here = self.count(tick);
+                // Whoever is coming along makes up the number, not the start.
+                let guest = self.guest.filter(|g| {
+                    g.trusted
+                        && since(g.heard, tick) < FRESH_TICKS
+                        && apart(g.at, self.home) <= RALLY_M
+                });
+                let with = here + usize::from(here > 0 && guest.is_some());
                 let enough = (here >= GO_WITH && spent >= RALLY_LEAST_TICKS)
-                    || (here >= GO_LEAST && spent >= RALLY_TICKS);
+                    || (with >= GO_LEAST && spent >= RALLY_TICKS);
                 let asking = self.guest.is_none()
                     && !s.refused
                     && self
@@ -314,9 +322,9 @@ impl Run {
                         .is_some_and(|(_, at)| since(at, tick) < ANSWER_TICKS);
                 let waiting = self.guest.is_some_and(|g| {
                     let said = since(g.since, tick);
-                    let by =
-                        since(g.heard, tick) < FRESH_TICKS && apart(g.at, self.home) <= RALLY_M;
-                    g.trusted && (said < INVITE_WAIT_TICKS || (!by && said < GUEST_WAIT_TICKS))
+                    g.trusted
+                        && (said < INVITE_WAIT_TICKS
+                            || (guest.is_none() && said < GUEST_WAIT_TICKS))
                 });
                 if enough && !asking && !waiting {
                     let going = self
@@ -1094,6 +1102,13 @@ mod tests {
         assert_eq!(n.run(0).wait_for(2, t), Some([4.0, 0.0]));
         assert!(!n.welcome(KEY, t) && n.welcome(78, t));
         assert!(n.welcome(KEY, t + GUEST_AGAIN_TICKS));
+        // One crewmate and a guest are a run, once nobody else has come.
+        let n = called();
+        assert!(n.yes(0, YOU, KEY, [4.0, 0.0], 100));
+        for t in (0..130).map(|s| 100 + s * S) {
+            n.beat(0, Some((2, [5.0, 0.0])), Some([4.0, 0.0]), t);
+        }
+        assert_eq!(n.run(0).leg(), Leg::Out);
         // A no, or no answer: they leave without them, and nobody is held.
         let n = called();
         let t = stand(&n, &[2, 3, 5], 5.0, 100, 28);
