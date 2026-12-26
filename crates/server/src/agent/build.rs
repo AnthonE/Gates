@@ -3014,6 +3014,20 @@ pub struct BuildStats {
     pub adopted: u64,
 }
 
+impl BuildStats {
+    /// Things done towards the base: put up, bettered, bolted on, learned
+    /// or made.
+    pub fn work(&self) -> u64 {
+        self.placed
+            + self.deployed
+            + self.graded
+            + self.locks
+            + self.codes
+            + self.learned
+            + self.crafted
+    }
+}
+
 /// The airlock's two outer walls, each with the spot inside it a body breaks
 /// it from and the way out through it, from the airlock's corner.
 type Outer = ((i8, i8, u8, u8), [f32; 2], [f32; 2]);

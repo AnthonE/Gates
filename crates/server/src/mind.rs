@@ -2194,10 +2194,11 @@ pub const SCRIPTED_DELIVER_FREE: u8 = 4;
 /// What a society's farmers aim to keep in the crew's boxes: a supply run
 /// goes for whichever of these the boxes hold least of, as a share of its
 /// aim — a base burns wood and stone by the thousand, ore by the hundred
-/// and cloth by the score.
+/// and cloth by the score. Each under what the boxes take of it
+/// (`agent::stash::stock_cap`), by enough that a run's load still goes in.
 pub const FARM_AIMS: [(&str, u32); 4] = [
-    ("Wood", 5000),
-    ("Stone", 5000),
+    ("Wood", 3500),
+    ("Stone", 3500),
     ("Metal Ore", 1500),
     ("Cloth", 300),
 ];
@@ -6247,6 +6248,53 @@ mod tests {
     /// farmer runs for what the boxes hold least of against its aim, a
     /// guard walks its ring, a farmer leaves a teammate's fight to the
     /// guards, and a founder never trails its crew about.
+    /// Boxes that hold all they take of wood and stone send nobody for more:
+    /// farmers aimed for more than a base keeps, and 576 loads in two days
+    /// were turned back at the box.
+    #[test]
+    fn boxes_at_their_cap_are_not_short_of_anything() {
+        use crate::agent::stash::stock_cap;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
+        let content = content::Content::load_dir(&dir).expect("shipped content loads");
+        let mut s = Summary::EMPTY;
+        (s.food_max, s.water_max, s.food, s.water) = (100, 100, 100, 100);
+        s.free_slots = 20;
+        s.society = SocietySense {
+            set: true,
+            role: Role::Farmer,
+            crew: 3,
+            founded: true,
+            ..SocietySense::NONE
+        };
+        s.team.mates = 3;
+        s.team.home.add(12.0, 0);
+        for (i, (name, aim)) in FARM_AIMS.into_iter().enumerate() {
+            let item = content.items.iter().find(|r| r.name == name).unwrap();
+            let cap = stock_cap(item.stack as u16);
+            // Room past the aim for half a stack of a run's load.
+            assert!(aim + item.stack / 2 <= cap, "{name}");
+            s.home_holds[i] = (Name::new(name.as_bytes()).unwrap(), cap);
+        }
+        s.home_holds_len = FARM_AIMS.len() as u8;
+        s.trees.add(20.0, 0);
+        s.stone_nodes.add(20.0, 0);
+        for g in [Goal::Explore, Goal::SupplyWood, Goal::SupplyStone] {
+            s.offer(g);
+        }
+        let pick = |s: &Summary| society_work(s).map(|p| p.0);
+        assert_eq!(pick(&s), None);
+        s.home_holds[1].1 = 3000;
+        assert_eq!(pick(&s), Some(Goal::SupplyStone));
+        // Nor does a runner walk its load home for them.
+        s.society.role = Role::Runner;
+        s.items[0] = (Name::new(b"Stone").unwrap(), RUNNER_SELL_AT);
+        s.items_len = 1;
+        s.offer(Goal::Deliver);
+        assert_eq!(pick(&s), Some(Goal::Deliver));
+        s.home_holds[1].1 = 4000;
+        assert_ne!(pick(&s), Some(Goal::Deliver));
+    }
+
     #[test]
     fn a_society_comes_together_and_goes_to_work() {
         let mut scripted = Scripted::default();
@@ -6290,7 +6338,7 @@ mod tests {
         // Home: the boxes hold plenty of wood and little stone.
         s.team.mates = 3;
         s.team.home.add(12.0, 0);
-        s.home_holds[0] = (Name::new(b"Wood").unwrap(), 4900);
+        s.home_holds[0] = (Name::new(b"Wood").unwrap(), 3400);
         s.home_holds[1] = (Name::new(b"Stone").unwrap(), 100);
         s.home_holds_len = 2;
         for g in [
@@ -6376,7 +6424,7 @@ mod tests {
         need(&mut s, b"Stone");
         s.offer(Goal::FeedWork);
         assert_eq!(pick(&mut scripted, &s), Goal::Deliver, "the boxes first");
-        s.home_holds[1].1 = 5000;
+        s.home_holds[1].1 = 3500;
         assert_eq!(pick(&mut scripted, &s), Goal::FeedWork);
         // A work that takes junk is not given the few a runner is saving.
         need(&mut s, b"Junk");
