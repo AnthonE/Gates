@@ -649,6 +649,14 @@ pub enum Kind {
 /// How many [`Kind`]s there are — the length of every per-kind table.
 const KINDS: usize = 5;
 
+/// What a supply run of each kind brings home.
+const SUPPLIES: [(Kind, &[&str]); 4] = [
+    (Kind::Wood, &["Wood"]),
+    (Kind::Stone, &["Stone"]),
+    (Kind::Ore, &["Metal Ore", "Sulfur Ore"]),
+    (Kind::Hemp, &["Cloth"]),
+];
+
 impl Kind {
     fn of(occupant: Occupant) -> Option<Kind> {
         match occupant {
@@ -993,8 +1001,9 @@ pub struct Memory {
     pub shared: bool,
     pub deliver: bool,
     pub deliver_held: bool,
-    /// A supply run for this kind found no room in the team's boxes a while
-    /// ago: what another would gather has nowhere to go.
+    /// The team's boxes are known to take no more of this kind, or a supply
+    /// run found no room for it a while ago: what another would gather has
+    /// nowhere to go.
     pub box_full_held: [bool; KINDS],
     /// Every one of the team's boxes was full when last opened.
     pub home_full: bool,
@@ -9802,6 +9811,14 @@ impl Survivor {
             self.memory.box_full_held = self
                 .box_full
                 .map(|b| b.is_some_and(|at| tick.wrapping_sub(at) < supply::BOX_FULL_RETRY_TICKS));
+            for (kind, stuff) in SUPPLIES {
+                let mut known = stuff
+                    .iter()
+                    .filter_map(|n| crate::agent::build::item_named(core, n))
+                    .peekable();
+                self.memory.box_full_held[kind as usize] |= known.peek().is_some()
+                    && known.all(|item| self.shared.refuses(core, &self.book, item));
+            }
             self.memory.home_alarm = self
                 .home_alarm
                 .is_some_and(|at| tick.wrapping_sub(at) < home::HOME_ALARM_TICKS);
@@ -13820,6 +13837,40 @@ mod tests {
         bot.deliver_over(200, Outcome::Failed(Why::BoxFull));
         let held: Vec<usize> = (0..KINDS).filter(|&k| bot.box_full[k].is_some()).collect();
         assert_eq!(held, [Kind::Wood as usize]);
+    }
+
+    /// A crew's boxes take no more wood at the stock a base keeps, nor
+    /// anything new with every slot taken, and a farmer knows it before it
+    /// sets out: 130 loads of stone in a day came home to 3,000 and no slot.
+    #[test]
+    fn a_crews_boxes_say_what_they_take_before_a_supply_run() {
+        let (mut bot, _, _) = fixture();
+        let stack = |item: u16, count: u16| ItemStack {
+            item,
+            count,
+            ..ItemStack::EMPTY
+        };
+        let at = sim_core::bots::OpAddr {
+            cx: 100,
+            cz: 100,
+            level: 0,
+            loc: 0,
+        };
+        let refuses = |bot: &mut Survivor, slots: &[ItemStack], item: u16| {
+            bot.shared.set_box(at, slots);
+            let core = bot.core.as_ref().unwrap();
+            bot.shared.refuses(core, &bot.book, item)
+        };
+        const WOOD: u16 = 5;
+        let cap = [stack(WOOD, 1000); stash::STOCK_STACKS as usize];
+        let mut slots = [ItemStack::EMPTY; 6];
+        slots[..4].copy_from_slice(&cap);
+        assert!(refuses(&mut bot, &slots, WOOD));
+        assert!(!refuses(&mut bot, &slots, 1), "a slot for another thing");
+        slots[3] = stack(WOOD, 900);
+        assert!(!refuses(&mut bot, &slots, WOOD));
+        slots[3..].fill(stack(3, 1));
+        assert!(refuses(&mut bot, &slots, WOOD), "no slot for the fourth");
     }
 
     #[test]
