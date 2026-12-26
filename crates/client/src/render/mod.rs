@@ -1135,6 +1135,12 @@ impl Plugin for GatesRenderPlugin {
             Update,
             web::heap_report.run_if(|| cfg!(target_arch = "wasm32")),
         )
+        // A page's pictures go to the graphics card once, whole
+        // (`mipmap::hold_back`).
+        .add_systems(
+            Last,
+            mipmap::hold_back.run_if(|| cfg!(target_arch = "wasm32")),
+        )
         // The same for a desktop window dragged small.
         .add_systems(
             Update,

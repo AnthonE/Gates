@@ -551,6 +551,41 @@ pub fn wants(image: &Image) -> bool {
 #[derive(Resource, Default)]
 pub struct Pending(pub Vec<AssetId<Image>>);
 
+/// The path of an image out of [`MIPPED_DIRS`]. `None` for any other, and for
+/// one built in code and handed to `Assets::add` (the ripple map, the needle
+/// mask), which carries its own chain.
+fn mipped(assets: &AssetServer, id: AssetId<Image>) -> Option<String> {
+    let path = assets.get_path(id)?.path().to_str()?.to_owned();
+    MIPPED_DIRS
+        .iter()
+        .any(|d| path.starts_with(d))
+        .then_some(path)
+}
+
+/// A page's pictures wait for their chain on this side of the graphics card.
+///
+/// Sent up as they came they would go twice, once with one level and again
+/// with all of them, and each sending is a whole copy in the page's heap until
+/// the card has caught up. In `Last`, between the frame's asset events and the
+/// extract that acts on them; [`drain`] lets each go when it is whole.
+pub fn hold_back(
+    mut events: MessageReader<AssetEvent<Image>>,
+    assets: Res<AssetServer>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    for event in events.read() {
+        let AssetEvent::Added { id } = event else {
+            continue;
+        };
+        if mipped(&assets, *id).is_none() {
+            continue;
+        }
+        if let Some(image) = images.get_mut_untracked(*id).filter(|i| wants(i)) {
+            image.asset_usage = RenderAssetUsages::MAIN_WORLD;
+        }
+    }
+}
+
 /// Note every newly loaded `textures/` image for the drain below.
 pub fn enqueue(
     mut events: MessageReader<AssetEvent<Image>>,
@@ -561,18 +596,9 @@ pub fn enqueue(
         let AssetEvent::Added { id } = event else {
             continue;
         };
-        // No path means the image was built in code and handed to
-        // `Assets::add` — the ripple map and the needle mask, both of which
-        // carry their own chain. Nothing to do either way.
-        let Some(path) = assets.get_path(*id) else {
+        let Some(path) = mipped(&assets, *id) else {
             continue;
         };
-        let Some(path) = path.path().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if !MIPPED_DIRS.iter().any(|d| path.starts_with(d)) {
-            continue;
-        }
         // The photographs go to the end the drain pops from, and a model's
         // maps to the other: on a browser ~300 model images arrive with the
         // ground's 20, and `textures::stack_ground` cannot build the ground
@@ -603,6 +629,7 @@ pub fn drain(
     mut chained: ResMut<Chained>,
     mut images: ResMut<Assets<Image>>,
     assets: Res<AssetServer>,
+    ground: Option<Res<super::textures::GroundMaps>>,
 ) {
     // What waited at this frame's start: a page takes models in by it. And a
     // page's pile, which only the loading makes, goes half at a time, so that
@@ -625,16 +652,16 @@ pub fn drain(
         let Some(image) = images.get_mut(id) else {
             continue;
         };
-        // **A page keeps no model map's pixels once they are on the GPU.**
+        // **A page keeps no picture's pixels once they are on the GPU.**
         // Loaded with Bevy's default usage, every image keeps its CPU copy
         // in the main world, and in a browser that copy is the wasm heap:
         // 0.9.0's ~820 images took a page from 560 MB to 2 GB in eleven
-        // seconds and it died there (2026-10-23). A `models/` map is only
-        // ever sampled by a material, so it goes RENDER_WORLD, and the
-        // extract hands its buffer to the GPU instead of cloning it. The
-        // ground's photographs keep theirs: `textures::stack_ground` reads
-        // them on the CPU.
-        let release = cfg!(target_arch = "wasm32") && path.starts_with(MIPPED_DIRS[1]);
+        // seconds and it died there (2026-10-23). A map is only ever sampled
+        // by a material, so it goes RENDER_WORLD, and the extract hands its
+        // buffer to the GPU instead of cloning it. The ground's sources keep
+        // theirs: `textures::stack_ground` reads them on the CPU.
+        let page = cfg!(target_arch = "wasm32");
+        let release = page && !ground.as_ref().is_some_and(|g| g.holds(id));
         if !wants(image) {
             if release && image.asset_usage != RenderAssetUsages::RENDER_WORLD {
                 image.asset_usage = RenderAssetUsages::RENDER_WORLD;
@@ -660,8 +687,12 @@ pub fn drain(
         // field directly rather than going through it.
         image.texture_descriptor.mip_level_count = levels(w, h);
         image.data = Some(data);
-        if release {
-            image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+        if page {
+            image.asset_usage = if release {
+                RenderAssetUsages::RENDER_WORLD
+            } else {
+                RenderAssetUsages::default()
+            };
         }
         chained.0.push(id);
         budget = budget.saturating_sub(u64::from(w) * u64::from(h));
