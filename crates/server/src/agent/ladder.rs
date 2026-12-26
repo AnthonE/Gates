@@ -5,12 +5,12 @@
 
 use crate::agent::hands::Hands;
 use crate::agent::home::HOLD_TICKS;
-use crate::agent::intent::{Intent, Look};
+use crate::agent::intent::{yaw_toward, Intent, Look};
 use client_core::core::ClientCore;
 use protocol::EntityState;
 use sim_core::bots::OpAddr;
-use sim_core::build::BUILD_REACH_M;
-use sim_core::deploy::{piece_crosses_deploys, DeployRec, ARCH_LADDER};
+use sim_core::build::{anchor, BUILD_REACH_M};
+use sim_core::deploy::{piece_crosses_deploys, rec_anchor, DeployRec, ARCH_LADDER};
 use sim_core::footprint::Pose;
 use sim_core::limits::TICK_HZ;
 use sim_core::movement::{POS_XZ_Q, POS_Y_Q};
@@ -23,6 +23,8 @@ pub const LET_BE_TICKS: u32 = 120 * TICK_HZ;
 /// and presses before it is let be.
 const VERDICT_TICKS: u32 = 3 * TICK_HZ;
 const TRIES: u8 = 3;
+/// The last steps up to one, at most.
+const WALK_TICKS: u32 = 6 * TICK_HZ;
 /// Inside the hand's reach by this much.
 const REACH_SLACK_M: f32 = 0.25;
 
@@ -108,10 +110,34 @@ pub fn in_hand(core: &ClientCore, body: &EntityState, at: OpAddr) -> bool {
     })
 }
 
+/// Is the ladder at `at` the nearest thing built to a body at (`x`, `z`):
+/// what a person stands by to take it, and not the wall behind it.
+fn nearest(core: &ClientCore, at: OpAddr, x: f32, z: f32) -> bool {
+    let cols = core.pieces.cols();
+    let off = |(ax, az): (f32, f32)| (ax - x).hypot(az - z);
+    let deploys = core.deploys.entries();
+    let Some(own) = deploys.iter().find(|d| addr(d) == at) else {
+        return false;
+    };
+    let mine = off(rec_anchor(cols, own));
+    let pieces = core.pieces.entries().iter();
+    pieces
+        .map(|p| off(anchor(p.cx, p.cz, p.loc)))
+        .chain(
+            deploys
+                .iter()
+                .filter(|d| addr(d) != at)
+                .map(|d| off(rec_anchor(cols, d))),
+        )
+        .all(|d| mine < d)
+}
+
 /// Taking one ladder down.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Lift {
     at: Option<OpAddr>,
+    /// Walking up to it since, and standing by it since.
+    began: u32,
     since: u32,
     sent: Option<u32>,
     tries: u8,
@@ -130,12 +156,14 @@ pub enum Hand {
 impl Lift {
     pub const IDLE: Lift = Lift {
         at: None,
+        began: 0,
         since: 0,
         sent: None,
         tries: 0,
     };
 
-    /// Eyes on the ladder at `at` ([`in_hand`]), then the take-down's key.
+    /// Up to the ladder at `at` ([`in_hand`]), eyes on it, then the
+    /// take-down's key.
     pub fn step(
         &mut self,
         core: &ClientCore,
@@ -147,6 +175,7 @@ impl Lift {
         if self.at != Some(at) {
             *self = Lift {
                 at: Some(at),
+                began: tick,
                 since: tick,
                 ..Lift::IDLE
             };
@@ -162,6 +191,15 @@ impl Lift {
         if self.tries >= TRIES && self.sent.is_none_or(late) {
             *self = Lift::IDLE;
             return Hand::LetBe;
+        }
+        let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
+        if self.sent.is_none() && !nearest(core, at, x, z) {
+            if tick.wrapping_sub(self.began) >= WALK_TICKS {
+                *self = Lift::IDLE;
+                return Hand::LetBe;
+            }
+            self.since = tick;
+            return Hand::Go(Intent::walk(yaw_toward(t.x - x, t.z - z)));
         }
         if tick.wrapping_sub(self.since) < HOLD_TICKS
             || !hands.settled_on_point()
