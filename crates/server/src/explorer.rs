@@ -9187,6 +9187,12 @@ impl Survivor {
         if self.stash_job.gave_up() {
             self.home.stash_failed(tick);
         }
+        // What called for it is seen to: the next look round, a second from
+        // now, says whether anything still does. Chosen again before that, it
+        // opened the box for nothing after every visit.
+        self.memory.take_out = false;
+        self.memory.feed = false;
+        self.memory.put_away = false;
         self.end_goal(tick, Outcome::Done);
     }
 
