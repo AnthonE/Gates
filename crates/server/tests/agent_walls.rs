@@ -7711,7 +7711,18 @@ fn a_walk_home_from_a_card_room_starts_with_its_lever() {
     let mut h = Harness::with_mind(true, (x, z), mind);
     h.until(5, |_| false);
     let at = sim_core::movement::Body::at(SEED, &haven, x, z);
-    h.stage(move |p| p.body = at);
+    let content = common::content();
+    let kit = ["item.building_plan", "item.hammer", "item.wood"].map(|n| {
+        let s = common::stack(&content, n);
+        sim_core::gather::ItemStack {
+            count: if n == "item.wood" { 1000 } else { 1 },
+            ..s
+        }
+    });
+    h.stage(move |p| {
+        p.body = at;
+        p.inv[HOTBAR_SLOTS..HOTBAR_SLOTS + 3].copy_from_slice(&kit);
+    });
     assert_eq!(where_in(&h, &zig).0, Some(0), "in the green room");
     for _ in 0..90 * TICK_HZ {
         if where_in(&h, &zig).0.is_none() {
