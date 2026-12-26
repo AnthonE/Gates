@@ -9129,6 +9129,45 @@ fn a_founder_brings_a_guest_in_and_sees_them_off() {
     }
 }
 
+/// A buddy (`--friend`) walks up to its friend and asks them onto its team.
+/// Whom it spares is left out of whom it looks for a fight among, and it once
+/// looked for its friend there too: it never asked.
+#[test]
+fn a_buddy_asks_its_friend_onto_its_team() {
+    let wallet = protocol::Address([0x11; protocol::ADDRESS_BYTES]);
+    let key = server::store::PlayerKey::new(&wallet.to_hex());
+    let mind = Mind::inline(Scripted::default(), MindConfig::default()).unwrap();
+    let opts = server::explorer::SurvivorOpts {
+        friend: Some(wallet),
+        ..Default::default()
+    };
+    let mut h = Harness::with_opts(false, common::clearing(3), mind, opts);
+    for core in [&mut h.shard, &mut h.replay] {
+        assert!(core.connect(STRANGER_SLOT, STRANGER));
+        core.tag_join(STRANGER_SLOT, STRANGER, key.as_ref());
+    }
+    h.until(2, |_| false);
+    (h.puppet_id, h.puppet_slot) = (STRANGER, STRANGER_SLOT);
+    let start = feet(&h);
+    let by = [start[0] + 8.0, start[1]];
+    let mates = |h: &Harness| h.shard.teams.team_of(STRANGER).len();
+    for _ in 0..90 {
+        for _ in 0..TICK_HZ {
+            h.puppet_at(by[0], by[1], 0, Default::default(), false);
+            h.step();
+        }
+        h.puppet_act(ActionMsg::Team {
+            op: protocol::TEAM_OP_ACCEPT,
+            target: ID,
+        });
+        if mates(&h) == 2 {
+            break;
+        }
+    }
+    assert_eq!(mates(&h), 2, "{}", h.explain());
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
 /// A person who strikes one of the crew is remembered for it: no run takes
 /// them, whoever they ask.
 #[test]

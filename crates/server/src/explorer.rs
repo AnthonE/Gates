@@ -9408,10 +9408,12 @@ impl Survivor {
         let own_pos = self.tracks.own().map(|o| [o.pos[0], o.pos[2]]);
         let mut friend_at = None;
         if self.friend_id != 0 {
+            // Of all it sees: `recent` leaves out whoever is spared, and they
+            // are.
             if let Some(t) = self
                 .tracks
-                .recent(tick, TICK_HZ)
-                .find(|t| t.id == self.friend_id && t.visible)
+                .all()
+                .find(|t| t.id == self.friend_id && t.visible && t.active())
             {
                 self.friend_seen = tick;
                 friend_at = Some([t.pos[0], t.pos[2]]);
