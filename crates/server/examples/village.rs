@@ -196,16 +196,13 @@ fn main() -> Result<(), String> {
     let every = (arg("--every", 30.0) * 60.0 * 30.0) as u64;
     let wall = Instant::now();
     let trace = arg("--trace", -1.0);
+    let from = (arg("--probe", -1.0) * 1800.0) as i64;
+    let until = from + 30 * arg("--secs", 30.0) as i64;
+    let who = arg("--who", 0.0) as usize;
     for t in 0..ticks {
         island.step();
         {
-            let from = (arg("--probe", -1.0) * 1800.0) as i64;
-            let who = arg("--who", 0.0) as usize;
-            if from >= 0
-                && (t as i64) >= from
-                && (t as i64) < from + 30 * arg("--secs", 30.0) as i64
-                && t % 10 == 0
-            {
+            if from >= 0 && (t as i64) >= from && (t as i64) < until && t % 10 == 0 {
                 let s = &island.seats[who];
                 let p = &island.core.world.players[who];
                 let it = s.bot.intent();

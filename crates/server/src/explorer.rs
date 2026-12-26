@@ -267,6 +267,8 @@ pub const STRIKE_HOLD_TICKS: u32 = 2 * 60 * TICK_HZ;
 pub const STRIKE_HOLD_MAX_TICKS: u32 = 64 * 60 * TICK_HZ;
 /// How many goals' runs of failures are kept at once.
 const STRIKE_ROWS: usize = 12;
+/// It looks to its feet this often while it keeps to one heading.
+const FOOTING_TICKS: u32 = 3;
 /// Rings the land is searched for water at once a body is thirsty, metres:
 /// what the map shows anyone who opens it.
 pub const WATER_FAR_M: [f32; 8] = [48.0, 72.0, 104.0, 144.0, 200.0, 280.0, 380.0, 500.0];
@@ -1364,6 +1366,8 @@ pub struct Survivor {
     walled_in: u8,
     /// When a walk to its stations last came to nothing.
     station_failed: Option<u32>,
+    /// The ground the way it walks, when it last looked, and which way.
+    footing: Option<(u32, u16, (Option<u16>, bool))>,
     /// Where the body stood this frame, and where it did as its goal began.
     here: [f32; 2],
     set_out: [f32; 2],
@@ -1671,6 +1675,7 @@ impl Survivor {
             leave_stuck: None,
             walled_in: 0,
             station_failed: None,
+            footing: None,
             here: [0.0; 2],
             set_out: [0.0; 2],
             failures: Failures::default(),
@@ -2279,7 +2284,15 @@ impl Survivor {
         let body = view.get(player);
         // Whatever the legs were told, not over a cliff.
         if let (Some(yaw), Some(b)) = (intent.travel, body.filter(|b| b.grounded)) {
-            let (way, steep) = foothold(core, b, yaw);
+            let tick = view.newest_applied.unwrap_or_default();
+            let (way, steep) = match self.footing {
+                Some((at, y, seen)) if y == yaw && tick.wrapping_sub(at) < FOOTING_TICKS => seen,
+                _ => {
+                    let seen = foothold(core, b, yaw);
+                    self.footing = Some((tick, yaw, seen));
+                    seen
+                }
+            };
             if way != Some(yaw) {
                 intent.travel = way;
                 intent.buttons &= !sim_core::input::BTN_JUMP;

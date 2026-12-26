@@ -4611,6 +4611,12 @@ impl Scripted {
             && s.threats_len == 0
             && s.offers(Goal::GoHome)
         {
+            if s.team.home_has_needs && s.offers(Goal::Deliver) {
+                return (
+                    Goal::Deliver,
+                    "scripted: freezing, home for the makings of a fire",
+                );
+            }
             return (Goal::GoHome, "scripted: freezing, in under my roof");
         }
         // A teammate's word: a run or the walk home once, then a follow

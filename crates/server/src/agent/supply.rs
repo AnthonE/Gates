@@ -58,8 +58,11 @@ pub const HOME_M: f32 = 15.0;
 /// Boxes of it kept in mind.
 pub const HOME_BOXES: usize = 6;
 /// What a trip home takes out: a stack of food, of meds, a tool for wood
-/// and one for stone.
-pub const WANT_ROWS: usize = 4;
+/// and one for stone, and a crewmate a fire's wood.
+pub const WANT_ROWS: usize = 5;
+/// Wood a crewmate keeps on it, units: a camp fire and an hour's burning.
+/// Guards put all of theirs in the boxes and froze at home beside them.
+pub const FIRE_WOOD: u32 = 200;
 /// A trip home that failed is not offered again for this long.
 pub const DELIVER_RETRY_TICKS: u32 = 60 * TICK_HZ;
 /// A supply run that found the boxes full is not offered again for this
@@ -620,6 +623,17 @@ impl TeamHome {
                     out[n] = (item, 1);
                     n += 1;
                 }
+            }
+        }
+        // Asked for once it has none; what it has of it stays on it.
+        let wood = crate::agent::build::item_named(core, "Wood").filter(|_| self.crews);
+        if let Some(wood) = wood.filter(|_| n < WANT_ROWS) {
+            let carried = carried(core, wood);
+            let boxed = stored.iter().any(|r| r.0 == wood);
+            if carried > 0 || boxed {
+                let units = if carried > 0 { carried } else { FIRE_WOOD };
+                out[n] = (wood, units.min(FIRE_WOOD));
+                n += 1;
             }
         }
         n
