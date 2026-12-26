@@ -13305,6 +13305,7 @@ mod tests {
                         if lane == Lane::Event && slot == 0 {
                             match decode_event(bytes) {
                                 Ok(EventMsg::Chat { text, .. }) => {
+                                    let text = text.unmarked();
                                     said.push(String::from_utf8(text.as_bytes().into()).unwrap())
                                 }
                                 Ok(EventMsg::WorkDef { def, .. }) => {
