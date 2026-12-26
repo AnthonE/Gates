@@ -7313,6 +7313,8 @@ fn a_ladder_leaned_on_the_yard_comes_down_and_the_bench_goes_in() {
     kit.extend(vec![stack("item.stone", 1000); 7]);
     kit.push(stack("item.cloth", 60));
     kit.push(stack("item.metal_frags", 100));
+    // The furnace goes in before the bench.
+    kit.push(stack("item.lowgrade", 100));
     h.stage(|p| {
         for (i, s) in kit.iter().enumerate() {
             p.inv[HOTBAR_SLOTS + i] = *s;
@@ -7367,7 +7369,9 @@ fn a_ladder_leaned_on_the_yard_comes_down_and_the_bench_goes_in() {
     // Its hand is empty again, and it is nowhere near.
     to(&mut h, x + 300.0, z - 300.0);
 
-    let bench = h.until(30_000, |b| {
+    // Time for a second try at it: one that would not come away is let be for
+    // two minutes.
+    let bench = h.until(45_000, |b| {
         b.core()
             .is_some_and(|c| b.builder().stations(c).bench.is_some())
     });

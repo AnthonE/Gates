@@ -101,10 +101,14 @@ pub const SCRIPTED_LOW_METER_PCT: u32 = 40;
 /// and looks for food: some minutes from starving. A body wakes on the beach
 /// at 15 %, and the walk to its crew passes bushes.
 pub const STARVING_PCT: u32 = 5;
-/// Under this share of either any body stops what it is at and finds some:
+/// Under this share of either a crewmate stops what it is at and finds some:
 /// half an hour before it bites. Only a crew still forming did, and
 /// founders stood at THE GATE at nothing for a day.
 pub const HUNGRY_PCT: u32 = 25;
+/// The same for a body on its own, under what it wakes with (15 % food, 20 %
+/// water): it makes its first tools on that, as a player does, and eats the
+/// berries it passes.
+pub const LONE_HUNGRY_PCT: u32 = 10;
 /// Food and water for a walk to THE GATE on the base's business.
 pub const ERRAND_METER_PCT: u32 = 35;
 /// What THE GATE's stalls sell that a base's steps take: short of one, a
@@ -4830,8 +4834,10 @@ impl Scripted {
         // One that is out for a convoy or a crate sees it through first.
         let hungry = if outing::under_way(s) {
             low
-        } else {
+        } else if s.society.set {
             HUNGRY_PCT
+        } else {
+            LONE_HUNGRY_PCT
         };
         if least < hungry && s.threats_len == 0 {
             if let Some(pick) = find_food(s) {
