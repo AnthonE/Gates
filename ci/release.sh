@@ -437,7 +437,13 @@ for i in "${!STEPS[@]}"; do
   if ! run "${cmd[@]}"; then
     echo
     echo "  !! stopped at: ${STEPS[$i]}"
-    [ "$i" = 0 ] && [ "$WIPE" = 1 ] && echo "     $UNIT was stopped for the wipe and stays down until the deploy succeeds."
+    if [ "$i" = 0 ] && [ "$WIPE" = 1 ]; then
+      if systemctl is-active --quiet "$UNIT"; then
+        echo "     $UNIT is up again; what stopped is a step after it (above)."
+      else
+        echo "     $UNIT was stopped for the wipe and stays down until the deploy succeeds."
+      fi
+    fi
     echo "     finish by hand, in this order:"
     for ((j = i; j < ${#STEPS[@]}; j++)); do echo "       ${STEPS[$j]}"; done
     echo "       then ./ci/release.sh's steps 5-7 (the check, the store pull, the tag)"
