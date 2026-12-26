@@ -4,7 +4,7 @@ use server::agent::society::{self, Board, Kin, Role, Society};
 use server::agent_demo::{bot_name, check_page, Door, MindArgs, Source, AGENT_NAME, MIND_USAGE};
 use server::explorer::Survivor;
 use sim_core::limits::TICK_HZ;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -871,7 +871,16 @@ async fn run(options: Options) -> Result<(), String> {
             .iter()
             .map(|d| d.key.as_ref().map(|k| k.address()))
             .collect();
-        let board: &'static Board = Box::leak(Box::new(Board::new()));
+        let board: &'static Board = Box::leak(Box::new(match &options.mind.memory {
+            Some(file) => village_board(file, options.bots),
+            None => Board::new(),
+        }));
+        if let Some(file) = &options.mind.memory {
+            keep_people(
+                board,
+                server::distill::journal_path(file, VILLAGE, options.bots),
+            );
+        }
         let plans = plan_society(&options, &names, &wallets, &locks, board)?;
         for c in 0..crew_count(&options) {
             let crew: Vec<String> = plans
@@ -1054,6 +1063,35 @@ async fn run(options: Options) -> Result<(), String> {
         }
     }
     failed.map_or(Ok(()), Err)
+}
+
+/// What a society's own memory is called, beside its bodies' (`--memory`).
+const VILLAGE: &str = "village";
+
+/// The village's board, with the people it knew before a restart.
+fn village_board(memory: &Path, bots: usize) -> Board {
+    let path = server::distill::journal_path(memory, VILLAGE, bots);
+    server::memory::load_file(&path, server::agent::company::Notes::from_save)
+        .map_or_else(Board::new, Board::with_notes)
+}
+
+/// Save who the village remembers whenever that has changed, for as long as
+/// the process lives: a service is stopped by a signal that ends it at once.
+fn keep_people(board: &'static Board, path: PathBuf) {
+    std::thread::spawn(move || {
+        let mut saved = serde_json::Value::Null;
+        loop {
+            std::thread::sleep(server::memory::SAVE_EVERY);
+            let now = board.notes().save_json();
+            if now == saved {
+                continue;
+            }
+            match server::memory::save_file(&path, &now) {
+                Ok(()) => saved = now,
+                Err(e) => eprintln!("memory: {e}"),
+            }
+        }
+    });
 }
 
 /// `--bench`: the mind on fresh private islands, run after run, and the

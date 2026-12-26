@@ -759,15 +759,22 @@ there or two after two minutes, keep together, loot the place (its vault, once
 the vaults open) and walk home. A person standing with them as they gather is
 asked along; a yes, or asking to join, gets the founder's invite to the team's
 eighth place, half of what one of them brought in at the door, and a goodbye
-off the team. One run a person an hour, no door code, and no orders from a
-guest. Whoever strikes the crew or its walls is never taken again that wipe.
+off the team. For five minutes after, no guard minds what they hold. One run a
+person an hour, no door code, and no orders from a guest: a society hears team
+orders only from its own, its allies, its `--friend` and its commander. Whoever
+strikes the crew or its walls is never taken again that wipe. People are known
+by wallet, else by name; one with neither is a stranger again when they
+reconnect. With `--memory FILE` a society keeps who it knows across restarts,
+in `<stem>-village.<ext>` beside its bodies' files; without it, for as long as
+the process runs.
 
 **What a village says** (`agent::voices`). `[culture.lines]` in its file: a
 line or up to four for each of `greet`, `price`, `warn`, `again`, `thanks`,
 `taunt`, `gate`, `convoy`, `ask`, `welcome`, `bye` and `chair`, 120 bytes with
 the blanks filled. Scripted bodies say them, one a minute a crew at most, one
 to the island in ten minutes a village, and none while a person near is
-talking. A guard warns an armed person once and gives them four seconds.
+talking. A guard warns an armed person once and gives them four seconds, unless
+they swing or shoot. Empty hands are never fought for looking.
 `python3 ops/test_personas.py` checks the lines.
 
 **A crew leader.** The drop-in `ops/gates-village-claude.conf` adds

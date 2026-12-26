@@ -44,9 +44,6 @@ pub struct Abroad {
     pub last_minutes: bool,
     /// Its part in its crew's run, while there is one.
     pub company: Option<Due>,
-    /// The person along on it, who is on the team for that and gives no
-    /// orders. Never leaves the agent, as no entity id does.
-    pub guest: u32,
 }
 
 /// In, and the door shut, and there until it is over.

@@ -1671,6 +1671,9 @@ pub struct HeardLine {
     pub channel: protocol::Channel,
     /// This body's own line, come back from the shard.
     pub me: bool,
+    /// It lives in a society and the speaker is none of theirs
+    /// (`agent::society::Kin`), nor its friend.
+    pub outsider: bool,
     /// Its eyes had the speaker within [`crate::explorer::ASKED_M`] as they
     /// said it.
     pub near: bool,
@@ -1691,6 +1694,7 @@ impl HeardLine {
         agent: false,
         channel: protocol::Channel::Local,
         me: false,
+        outsider: false,
         near: false,
         text: protocol::ChatText::EMPTY,
         voice: false,
@@ -2586,7 +2590,6 @@ impl Summary {
             indoors: false,
             last_minutes: false,
             company: None,
-            guest: 0,
         },
         stones_read: 0,
         stones_known: 0,
@@ -4299,8 +4302,8 @@ impl Scripted {
             }
             let text = line.text.as_bytes();
             match line.channel {
-                // Along for one run, and nobody's boss.
-                protocol::Channel::Team if line.from != 0 && line.from == s.abroad.guest => {}
+                // On the team for a run, or by an old invite: nobody's boss.
+                protocol::Channel::Team if line.outsider && !leader => {}
                 protocol::Channel::Team => {
                     // With a commander, only its line (and the crew
                     // leader's) is an order; a line may name who it is
@@ -5394,30 +5397,35 @@ mod tests {
         assert_eq!(v["pack"]["items"][0]["name"], "Wood");
     }
 
-    /// Heard lines reach an external source labelled the way a player's
-    /// chat log labels them, the ring keeps the newest, and none of it is
-    /// in the observation.
-    /// Whoever came along on a crew's run is on its team for that and gives
-    /// it no orders, nor its doors a code; a teammate does.
+    /// Whoever is on a society's team and none of its own gives it no orders,
+    /// nor its doors a code, a run on or not; its own and its commander do.
     #[test]
     fn a_guest_on_the_team_gives_no_orders() {
-        for (guest, taken) in [(0, true), (7, false)] {
+        let boss = protocol::Address([0x33; protocol::ADDRESS_BYTES]);
+        for (outsider, commander, taken) in [
+            (false, None, true),
+            (true, None, false),
+            (true, Some(boss), true),
+        ] {
             let mut s = Summary::EMPTY;
             s.team.mates = 1;
-            s.abroad.guest = guest;
             let line = |text| HeardLine {
-                from: 7,
+                address: boss,
+                outsider,
                 ..heard(protocol::Channel::Team, text, false)
             };
             s.heard.push(line("follow me"));
             s.heard.push(line("the code is 1234"));
-            let mut mind = Scripted::default();
+            let mut mind = Scripted::default().with_commander(commander);
             mind.hear(&s);
             assert_eq!(mind.standing.is_some(), taken);
             assert_eq!(mind.code.is_some(), taken);
         }
     }
 
+    /// Heard lines reach an external source labelled the way a player's
+    /// chat log labels them, the ring keeps the newest, and none of it is
+    /// in the observation.
     #[test]
     fn heard_lines_are_labelled_capped_and_kept_out_of_the_observation() {
         let line = |from: u32, text: &str| HeardLine {

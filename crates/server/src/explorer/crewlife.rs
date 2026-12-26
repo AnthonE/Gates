@@ -62,8 +62,6 @@ pub(super) struct CrewLife {
     held: Option<u32>,
     /// Who the founder has asked onto the team for this run.
     invited: u32,
-    /// Whoever is along now: never a quarry.
-    pub guest: u32,
     /// A person near last spoke, or one on global chat.
     talked: Option<u32>,
     global: Option<u32>,
@@ -147,9 +145,7 @@ impl Survivor {
     /// [`Self::look_abroad`].
     pub(super) fn look_crew(&mut self, core: &ClientCore, body: &EntityState, tick: u32) {
         self.memory.abroad.company = None;
-        self.memory.abroad.guest = 0;
         let Some((soc, board)) = self.village() else {
-            self.life.guest = 0;
             return;
         };
         let here = at(body);
@@ -163,11 +159,6 @@ impl Survivor {
         let mine = !soc.founder() && (self.goal() == Some(Goal::GroupRun) || run.going(soc.me));
         let guest = run.guest().and_then(|g| self.sighted(core, g.id));
         let run = notes.beat(soc.crew_no, mine.then_some((soc.me, here)), guest, tick);
-        self.memory.abroad.guest = run.guest().map_or(0, |g| g.id);
-        self.life.guest = run
-            .guest()
-            .filter(|g| run.on() && g.trusted)
-            .map_or(0, |g| g.id);
         self.memory.abroad.company = self.due(core, notes, soc, &run, here, tick);
         self.watch_people(core, notes, tick);
         if self.goal().is_none_or(|g| !urgent(g, true)) && !self.combat.engaged() {
@@ -192,8 +183,8 @@ impl Survivor {
         let team = *core.team();
         let run = notes.run(crew);
         let guest = run.guest().map(|g| (g.id, run.on() && g.trusted));
-        // Theirs is over, or they are nobody's guest: a run cut off by a
-        // restart leaves one too.
+        // Theirs is over, whenever they took the invite, or they are
+        // nobody's guest: a run cut off by a restart leaves one too.
         let odd = team
             .members()
             .iter()
@@ -202,6 +193,7 @@ impl Survivor {
                 id != core.player_id
                     && !core.is_agent(id)
                     && !self.kin.is_kin(id)
+                    && id != self.friend_id
                     && guest != Some((id, true))
             })
             .filter(|_| team.leader == core.player_id);
@@ -216,8 +208,6 @@ impl Survivor {
             {
                 self.life.odd = None;
             }
-        } else if guest.is_some_and(|(id, on)| !on && !team.has(id)) {
-            notes.seen_off(crew);
         }
         let sense = self.senses.society;
         let ready = sense.founded
@@ -685,9 +675,9 @@ impl Survivor {
 
     /// Somebody armed inside the ward: told once, and given
     /// [`voices::WARNING_TICKS`] to put it away or go. `None` when the
-    /// talking is over. One who has swung or shot, or has the guard in their
-    /// sights, gets no warning; nor does another agent, who would not hear
-    /// it.
+    /// talking is over. One who has swung or shot gets no warning; nor does
+    /// another agent, who would not hear it. Whoever looks at the guard, as
+    /// anybody spoken to does, is still being spoken to.
     pub(super) fn warn(
         &mut self,
         core: &mut ClientCore,
@@ -701,7 +691,7 @@ impl Survivor {
             .into_iter()
             .flatten()
             .any(|a| tick.wrapping_sub(a) < society::WARD_FOUGHT_TICKS);
-        if t.species != Species::Player || core.is_agent(id) || fought || t.aiming_at_me {
+        if t.species != Species::Player || core.is_agent(id) || fought {
             return None;
         }
         let key = company::who(core, id);
@@ -788,7 +778,7 @@ impl Survivor {
         let by = off(spot, run.home) <= company::RALLY_M + ASK_M;
         let cue = if by && notes.yes(crew, from, key, spot, tick) {
             Cue::Welcome
-        } else if run.guest().is_none()
+        } else if (!run.on() || run.guest().is_none())
             && notes.recall(key).is_none_or(|k| k.struck == 0)
             && self
                 .patrol_centre()

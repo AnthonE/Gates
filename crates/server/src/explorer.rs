@@ -3889,7 +3889,6 @@ impl Survivor {
             last_minutes: claim::opening(core).is_some(),
             // `look_crew`'s, next.
             company: None,
-            guest: 0,
         };
     }
 
@@ -6273,10 +6272,11 @@ impl Survivor {
     /// newcomer, whatever they wear ([`Tracks::grudge`]).
     fn grudge_raiders(&mut self, core: &ClientCore, at: [f32; 2], tick: u32) {
         let mut raiders = [0u32; tracks::MARK_ROWS];
-        for (out, t) in raiders
-            .iter_mut()
-            .zip(self.tracks.seen().filter(|t| combat::breaks(t, at, tick)))
-        {
+        for (out, t) in raiders.iter_mut().zip(
+            self.tracks
+                .suspects()
+                .filter(|t| combat::breaks(t, at, tick)),
+        ) {
             *out = t.id;
         }
         for id in raiders {
@@ -9024,8 +9024,12 @@ impl Survivor {
             }
             self.tracks.spare(id);
         }
-        // Whoever came along on its crew's run.
-        self.tracks.spare(self.life.guest);
+        // Whoever is along on its village's runs, or just home from one.
+        if let Some(board) = self.society.and_then(|soc| soc.board) {
+            for id in board.notes().guests(tick) {
+                self.tracks.host(id);
+            }
+        }
         // Whoever is asking it onto their team, face to face, is not a
         // threat for asking: spared while the invite waits. Not a truce:
         // seen swinging or shooting lately, they are sized up like anyone.
@@ -9886,6 +9890,9 @@ impl Survivor {
                 agent,
                 channel,
                 me,
+                outsider: self.society.is_some()
+                    && !self.kin.is_kin(from)
+                    && from != self.friend_id,
                 near,
                 text,
                 voice: false,
@@ -10525,6 +10532,7 @@ impl BotDriver for Survivor {
                     agent: core.is_some_and(|c| c.is_agent(from)),
                     channel: protocol::Channel::Local,
                     me: false,
+                    outsider: false,
                     near: true,
                     text,
                     voice: true,

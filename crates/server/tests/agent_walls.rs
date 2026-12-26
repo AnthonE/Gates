@@ -8875,22 +8875,39 @@ fn heard_by_the_stranger(h: &Harness) -> Vec<String> {
         .collect()
 }
 
+/// The yaw that looks from `from` at the agent.
+fn at_the_agent(h: &Harness, from: [f32; 2]) -> u16 {
+    let to = feet(h);
+    server::agent::intent::yaw_toward(to[0] - from[0], to[1] - from[1])
+}
+
 /// Somebody walks up to the base with a weapon out: the guard comes to them,
 /// says so once and stands facing them, and goes for them only when they
-/// have not put it away. One who does is let be.
+/// have not put it away, wherever they look meanwhile. One who does put it
+/// away is let be.
 #[test]
 fn a_guard_warns_a_person_before_it_strikes() {
     let spear = common::stack(&common::content(), "item.spear_wood");
-    for puts_it_away in [true, false] {
+    // Whether it goes away once they are told, and whether they look at the
+    // guard before and after.
+    for (puts_it_away, before, after) in [
+        (true, true, true),
+        (false, false, false),
+        (false, true, true),
+        (false, false, true),
+    ] {
         let (mut h, home, _) = a_talking_guard();
         h.with_stranger();
         (h.puppet_id, h.puppet_slot) = (STRANGER, STRANGER_SLOT);
         h.puppet_chat.clear();
+        let by = [home[0] + 10.0, home[1] - 12.0];
         let mut told = None;
         for _ in 0..90 * TICK_HZ {
             let away = puts_it_away && told.is_some();
             let held = if away { Default::default() } else { spear };
-            h.puppet_at(home[0] + 10.0, home[1] - 12.0, 0, held, false);
+            let looks = if told.is_some() { after } else { before };
+            let yaw = if looks { at_the_agent(&h, by) } else { 0 };
+            h.puppet_at(by[0], by[1], yaw, held, false);
             h.step();
             if told.is_none() && !heard_by_the_stranger(&h).is_empty() {
                 assert_eq!(h.bot.combat().stats.engages, 0, "struck unwarned");
@@ -8913,10 +8930,38 @@ fn a_guard_warns_a_person_before_it_strikes() {
     }
 }
 
+/// Somebody dressed, with nothing in their hands, stands in the ward and
+/// looks at the guard: they are a visitor.
+#[test]
+fn a_guard_lets_a_visitor_look_at_it() {
+    let tunic = common::stack(&common::content(), "item.armor_burlap_body");
+    let slot = usize::from(sim_core::combat::WEAR_SHIRT) - 1;
+    let (mut h, home, _) = a_talking_guard();
+    h.with_stranger();
+    (h.puppet_id, h.puppet_slot) = (STRANGER, STRANGER_SLOT);
+    let by = [home[0] + 10.0, home[1] - 12.0];
+    let mut looked = false;
+    for _ in 0..60 * TICK_HZ {
+        for core in [&mut h.shard, &mut h.replay] {
+            let mut all = core.world.players.iter_mut();
+            let p = all.find(|p| p.active && p.id == STRANGER).unwrap();
+            p.worn[slot] = tunic;
+        }
+        let yaw = at_the_agent(&h, by);
+        h.puppet_at(by[0], by[1], yaw, Default::default(), false);
+        h.step();
+        let seen = h.bot.tracks().get(STRANGER);
+        looked |= seen.is_some_and(|t| t.visible && t.aiming_at_me && !t.bare);
+        assert_eq!(h.bot.combat().stats.engages, 0, "{}", h.explain());
+    }
+    assert!(looked, "{}", h.explain());
+}
+
 /// A run called while a person stands by: they are asked along once, their
 /// yes makes them the crew's guest, they are waited for on the way, and home
-/// again they are handed half of what the guard brought in, and no more. A
-/// crewmate is played by its words on the board.
+/// again they are handed half of what the guard brought in, and no more. The
+/// weapon they had out there is nobody's business at the door, until they
+/// strike with it. A crewmate is played by its words on the board.
 #[test]
 fn a_person_goes_along_on_a_run_and_has_a_share_of_it() {
     use server::agent::company::{Bound, Leg};
@@ -8935,12 +8980,14 @@ fn a_person_goes_along_on_a_run_and_has_a_share_of_it() {
     notes.call(0, to, door, now);
     // Something in the hand it is stood there with, and nothing of a weapon.
     let plan = common::stack(&common::content(), "item.building_plan");
+    let spear = common::stack(&common::content(), "item.spear_wood");
+    let held = std::cell::Cell::new(plan);
     let legs = |h: &mut Harness, them: [f32; 2], person: [f32; 2], want: Leg, secs: u32| {
         for s in 0..secs * TICK_HZ {
             if s % TICK_HZ == 0 {
                 notes.beat(0, Some((3, them)), None, h.tick);
             }
-            h.puppet_at(person[0], person[1], 0, plan, false);
+            h.puppet_at(person[0], person[1], 0, held.get(), false);
             h.step();
             if notes.run(0).leg() == want {
                 return true;
@@ -8967,6 +9014,7 @@ fn a_person_goes_along_on_a_run_and_has_a_share_of_it() {
     }
     assert_eq!(notes.run(0).guest().map(|g| g.id), Some(STRANGER));
     assert!(legs(&mut h, door, by, Leg::Out, 150), "{}", h.explain());
+    held.set(spear);
     // What it set out with is its own.
     legs(&mut h, door, by, Leg::Over, 3);
     let stone = common::stack(&common::content(), "item.stone");
@@ -8991,56 +9039,96 @@ fn a_person_goes_along_on_a_run_and_has_a_share_of_it() {
         of.map(|s| u32::from(s.count)).sum()
     };
     assert_eq!(carries, 1000, "{}", h.explain());
+    // Home, its crewmate too, and stood there armed, looking about.
+    notes.off(0, 3, h.tick);
+    legs(&mut h, door, by, Leg::Rally, 60);
+    assert_eq!(notes.run(0).leg(), Leg::Over);
+    let armed = h.bot.tracks().get(STRANGER);
+    assert!(armed.is_some_and(|t| t.held.is_some()), "{}", h.explain());
+    assert_eq!(h.bot.combat().stats.engages, 0, "{}", h.explain());
+    assert_eq!(count(&h, "Put that away"), 0);
+    // A blow ends it.
+    let key = server::agent::company::who(h.bot.core().unwrap(), STRANGER);
+    for _ in 0..30 * TICK_HZ {
+        h.puppet_step(spear);
+        h.step();
+        if h.bot.combat().stats.engages > 0 {
+            break;
+        }
+    }
+    assert!(notes.recall(key).unwrap().struck > 0, "{}", h.explain());
+    assert!(h.bot.combat().stats.engages > 0, "{}", h.explain());
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
 
 /// The founder's part of a run: whoever said yes is walked up to and asked
 /// onto the team, has its last place while the run is on, and is seen off it
-/// once it is over.
+/// once it is over; at once, when they take the invite only then. Its own
+/// friend (`--friend`) stays.
 #[test]
 fn a_founder_brings_a_guest_in_and_sees_them_off() {
     use server::agent::company::Bound;
-    let at = common::clearing(3);
-    let mind = Mind::inline(Prefer(&[Goal::GroupRun], None), MindConfig::default()).unwrap();
-    let opts = in_a_crew(0);
-    let notes = opts.society.unwrap().board.unwrap().notes();
-    let mut h = Harness::with_opts(false, at, mind, opts);
-    h.with_stranger();
-    (h.puppet_id, h.puppet_slot) = (STRANGER, STRANGER_SLOT);
-    let start = feet(&h);
-    let by = [start[0] + 12.0, start[1]];
-    let stand = |h: &mut Harness, secs: u32| {
-        for _ in 0..secs * TICK_HZ {
-            h.puppet_at(by[0], by[1], 0, Default::default(), false);
-            h.step();
+    const OFF_SECS: u32 = server::agent::company::RALLY_OFF_TICKS / TICK_HZ;
+    let wallet = protocol::Address([0x11; protocol::ADDRESS_BYTES]);
+    let key = server::store::PlayerKey::new(&wallet.to_hex());
+    for (late, friend) in [(false, false), (true, false), (false, true)] {
+        let at = common::clearing(3);
+        let mind = Mind::inline(Prefer(&[Goal::GroupRun], None), MindConfig::default()).unwrap();
+        let mut opts = in_a_crew(0);
+        opts.friend = friend.then_some(wallet);
+        let notes = opts.society.unwrap().board.unwrap().notes();
+        let mut h = Harness::with_opts(false, at, mind, opts);
+        for core in [&mut h.shard, &mut h.replay] {
+            assert!(core.connect(STRANGER_SLOT, STRANGER));
+            core.tag_join(STRANGER_SLOT, STRANGER, key.as_ref());
         }
-    };
-    let to = Bound {
-        place: 1,
-        at: [start[0], start[1] - 300.0],
-    };
-    stand(&mut h, 3);
-    notes.call(0, to, start, h.tick);
-    stand(&mut h, 5);
-    let on = |h: &Harness| h.shard.teams.team_of(STRANGER).len();
-    assert!(notes.yes(0, STRANGER, 77, by, h.tick));
-    stand(&mut h, 15);
-    let ask = ActionMsg::Team {
-        op: protocol::TEAM_OP_ACCEPT,
-        target: ID,
-    };
-    h.puppet_act(ask);
-    stand(&mut h, 3);
-    assert_eq!(on(&h), 2, "{}", h.explain());
-    // The run still on, they stay; nobody else came, and it is called off.
-    stand(&mut h, 60);
-    assert_eq!(on(&h), 2, "{:?}", notes.run(0));
-    stand(
-        &mut h,
-        server::agent::company::RALLY_OFF_TICKS / TICK_HZ - 60,
-    );
-    assert_eq!(on(&h), 0, "{:?} {}", notes.run(0), h.explain());
-    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+        h.until(2, |_| false);
+        (h.puppet_id, h.puppet_slot) = (STRANGER, STRANGER_SLOT);
+        let start = feet(&h);
+        let by = [start[0] + 12.0, start[1]];
+        let stand = |h: &mut Harness, secs: u32| {
+            for _ in 0..secs * TICK_HZ {
+                h.puppet_at(by[0], by[1], 0, Default::default(), false);
+                h.step();
+            }
+        };
+        let to = Bound {
+            place: 1,
+            at: [start[0], start[1] - 300.0],
+        };
+        stand(&mut h, 3);
+        notes.call(0, to, start, h.tick);
+        stand(&mut h, 5);
+        let on = |h: &Harness| h.shard.teams.team_of(STRANGER).len();
+        assert!(notes.yes(0, STRANGER, 77, by, h.tick));
+        stand(&mut h, 15);
+        if late {
+            stand(&mut h, OFF_SECS);
+            assert!(!notes.run(0).on());
+        }
+        let ask = ActionMsg::Team {
+            op: protocol::TEAM_OP_ACCEPT,
+            target: ID,
+        };
+        h.puppet_act(ask);
+        for _ in 0..3 * TICK_HZ {
+            if on(&h) == 2 {
+                break;
+            }
+            stand(&mut h, 1);
+        }
+        if !late {
+            stand(&mut h, 60);
+            // The run still on, they stay; nobody else came, and it is
+            // called off.
+            assert_eq!(on(&h), 2, "{:?} {}", notes.run(0), h.explain());
+            stand(&mut h, OFF_SECS - 60);
+        }
+        stand(&mut h, 5);
+        let left = if friend { 2 } else { 0 };
+        assert_eq!(on(&h), left, "{:?} {}", notes.run(0), h.explain());
+        assert_eq!(h.heap_ops, 0, "the frame path allocated");
+    }
 }
 
 /// A person who strikes one of the crew is remembered for it: no run takes

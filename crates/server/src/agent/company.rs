@@ -21,6 +21,7 @@ use super::voices::{
 use crate::agent::society::MAX_CREWS;
 use client_core::core::ClientCore;
 use protocol::TEAM_MAX;
+use serde_json::{json, Value};
 use sim_core::limits::TICK_HZ;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 
@@ -57,6 +58,9 @@ const LOST_M: f32 = 150.0;
 /// A body not heard from in this long is not with them.
 const FRESH_TICKS: u32 = 4 * TICK_HZ;
 const GONE_TICKS: u32 = 60 * TICK_HZ;
+/// Whoever was along is let be this long once it is over, armed or not: they
+/// are stood at the door with what they carried.
+pub const HOME_FREE_TICKS: u32 = 5 * MINUTE;
 /// One run a person in this long.
 pub const GUEST_AGAIN_TICKS: u32 = 60 * MINUTE;
 /// Places kept count of (`loot::places`).
@@ -65,6 +69,8 @@ const PLACES: usize = 64;
 pub const PEOPLE_MAX: usize = 64;
 /// Two blows this close together are one fight.
 const STRUCK_TICKS: u32 = 10 * TICK_HZ;
+/// What a save says it is.
+const FORMAT: &str = "gates-village-1";
 /// A shard's clock this far behind the last word of it is another world's.
 const REWOUND_TICKS: u32 = 60 * MINUTE;
 
@@ -87,21 +93,24 @@ fn apart(a: [f32; 2], b: [f32; 2]) -> f32 {
 }
 
 /// Who a person is, for the count kept of them: their wallet, their name if
-/// they have only that, else the id they wear this session.
+/// they have only that, else the id they wear this session ([`NAMELESS`]).
 pub fn who(core: &ClientCore, id: u32) -> u64 {
     let hash = |kind: u8, bytes: &[u8]| {
         let seed = 0xcbf2_9ce4_8422_2325 ^ u64::from(kind);
         let h = bytes.iter().fold(seed, |h, &b| {
             (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
         });
-        h.max(1)
+        (h & !NAMELESS).max(1)
     };
     match core.tag(id) {
         Some(t) if !t.address.is_guest() => hash(1, &t.address.0),
         Some(t) if !t.name.is_empty() => hash(2, t.name.as_str().as_bytes()),
-        _ => hash(3, &id.to_le_bytes()),
+        _ => hash(3, &id.to_le_bytes()) | NAMELESS,
     }
 }
+
+/// The bit of [`who`] that says it is somebody for this session only.
+const NAMELESS: u64 = 1 << 63;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Leg {
@@ -213,6 +222,13 @@ impl Run {
     /// over, for the founder to see off the team.
     pub fn guest(&self) -> Option<Guest> {
         self.guest
+    }
+
+    /// The guest nobody of the village is to go for: along on it, or home
+    /// from it lately, and no trouble.
+    fn spared(&self, tick: u32) -> Option<u32> {
+        let free = self.on() || since(self.state.began, tick) < HOME_FREE_TICKS;
+        self.guest.filter(|g| free && g.trusted).map(|g| g.id)
     }
 
     pub fn going(&self, me: u8) -> bool {
@@ -506,8 +522,9 @@ impl Row {
         }
     }
 
-    fn clear(&self) {
-        for w in [
+    /// All but whose it is, in the order they are saved.
+    fn words(&self) -> [&AtomicU32; 8] {
+        [
             &self.last,
             &self.struck,
             &self.helped,
@@ -516,7 +533,11 @@ impl Row {
             &self.warned,
             &self.thanked,
             &self.ran,
-        ] {
+        ]
+    }
+
+    fn clear(&self) {
+        for w in self.words() {
             w.store(0, SeqCst);
         }
     }
@@ -787,9 +808,9 @@ impl Notes {
         }
     }
 
-    /// They are off the team, and nobody's guest.
-    pub fn seen_off(&self, crew: u8) {
-        self.crew(crew).guest.store(0, SeqCst);
+    /// Every crew's guest its guards let be.
+    pub fn guests(&self, tick: u32) -> impl Iterator<Item = u32> + '_ {
+        (0..MAX_CREWS).filter_map(move |c| self.run(c as u8).spared(tick))
     }
 
     // --- who may speak ---
@@ -920,6 +941,50 @@ impl Notes {
     /// The warning is this body's to give.
     pub fn warn(&self, key: u64, tick: u32) -> bool {
         take(&self.person(key, tick).warned, tick, WARN_AGAIN_TICKS)
+    }
+
+    // --- kept past a restart ---
+
+    /// Everybody remembered, and of which island and when. Not those known
+    /// only by a session's id: it is somebody else's in the next.
+    pub fn save_json(&self) -> Value {
+        let people: Vec<_> = self
+            .people
+            .iter()
+            .map(|r| (r.key.load(SeqCst), r))
+            .filter(|&(key, _)| key != 0 && key & NAMELESS == 0)
+            .map(|(key, r)| json!([key, r.words().map(|w| w.load(SeqCst))]))
+            .collect();
+        json!({
+            "format": FORMAT,
+            "seed": self.seed.load(SeqCst),
+            "clock": self.clock.load(SeqCst),
+            "people": people,
+        })
+    }
+
+    /// Notes as [`Self::save_json`] left them. [`Self::world`] forgets them
+    /// again if the island was wiped since.
+    pub fn from_save(v: &Value) -> Result<Notes, String> {
+        type Saved = (u64, [u32; 8]);
+        if v["format"] != FORMAT {
+            return Err(format!("not {FORMAT}"));
+        }
+        let word = |k: &str| v[k].as_u64().ok_or_else(|| format!("no {k}"));
+        let (seed, clock) = (word("seed")?, word("clock")?);
+        let people: Vec<Saved> =
+            serde_json::from_value(v["people"].clone()).map_err(|e| e.to_string())?;
+        let notes = Notes::new();
+        notes.seed.store(seed, SeqCst);
+        let clock = u32::try_from(clock).map_err(|e| e.to_string())?;
+        notes.clock.store(clock, SeqCst);
+        for (row, (key, words)) in notes.people.iter().zip(people) {
+            row.key.store(key, SeqCst);
+            for (w, was) in row.words().into_iter().zip(words) {
+                w.store(was, SeqCst);
+            }
+        }
+        Ok(notes)
     }
 }
 
@@ -1138,6 +1203,48 @@ mod tests {
         assert!(!n.welcome(KEY, week), "a clock a second behind is the same");
         n.world(1, 50);
         assert!(n.welcome(KEY, 50), "another world");
+    }
+
+    #[test]
+    fn a_guest_is_let_be_for_a_while_after_unless_they_strike() {
+        let free = |n: &Notes, tick| n.guests(tick).any(|id| id == YOU);
+        for strikes in [false, true] {
+            let n = called();
+            assert!(!free(&n, 100));
+            assert!(n.yes(0, YOU, KEY, [0.0; 2], 100));
+            assert!(free(&n, 100));
+            // Nobody else came: it is called off.
+            let over = 100 + RALLY_OFF_TICKS;
+            n.beat(0, None, None, over);
+            assert!(!n.run(0).on());
+            assert!(free(&n, over + HOME_FREE_TICKS - 1));
+            if strikes {
+                n.struck(KEY, over + S);
+                assert!(!free(&n, over + S));
+            }
+            assert!(!free(&n, over + HOME_FREE_TICKS));
+        }
+    }
+
+    #[test]
+    fn who_they_know_is_kept_past_a_restart_and_not_past_a_wipe() {
+        const NAMED: u64 = NAMELESS - 1;
+        let n = Notes::new();
+        n.world(1, 50 * MINUTE);
+        n.struck(NAMED, 50 * MINUTE);
+        n.greet(KEY, 50 * MINUTE);
+        n.struck(NAMELESS | KEY, 50 * MINUTE);
+        let text = n.save_json().to_string();
+        let back = || Notes::from_save(&serde_json::from_str(&text).unwrap()).unwrap();
+        let (n, now) = (back(), 51 * MINUTE);
+        n.world(1, now);
+        assert!(!n.welcome(NAMED, now));
+        assert!(n.greeted(KEY, now) && n.welcome(KEY, now));
+        assert_eq!(n.recall(NAMELESS | KEY), None, "a session's id");
+        let n = back();
+        n.world(2, now);
+        assert!(n.welcome(NAMED, now) && !n.greeted(KEY, now));
+        assert!(Notes::from_save(&json!({"format": "gates-memory-1"})).is_err());
     }
 
     #[test]
