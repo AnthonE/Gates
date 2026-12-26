@@ -15,6 +15,18 @@ const GUARD_OUT_HP_PCT: u32 = 60;
 /// The least food and water it goes out on: a quarter of an hour, which is
 /// the longest of these, takes an eighth of a whole body's water.
 const OUT_METER_PCT: u32 = 25;
+/// ...and on its crew's run, there and back in half that: what the playbook
+/// breaks off to eat at once it is under way.
+const RUN_METER_PCT: u32 = crate::mind::SCRIPTED_HOST_OUT_PCT;
+
+/// What its crew's run (`agent::company`) asks of this body now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Due {
+    /// To the meeting place, along with them, or home.
+    Walk,
+    /// At the place: what is there to take.
+    Loot,
+}
 
 /// What the island is doing round this body, for the playbook.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -30,6 +42,8 @@ pub struct Abroad {
     pub indoors: bool,
     /// THE SEVERED GATE opens within minutes.
     pub last_minutes: bool,
+    /// Its part in its crew's run, while there is one.
+    pub company: Option<Due>,
 }
 
 /// In, and the door shut, and there until it is over.
@@ -78,7 +92,12 @@ pub fn out(s: &Summary) -> Option<(Goal, &'static str)> {
     if opened && s.offers(Goal::Loot) {
         return Some((Goal::Loot, "scripted: the vault is open"));
     }
+    if s.abroad.company == Some(Due::Loot) && s.offers(Goal::Loot) {
+        return Some((Goal::Loot, "society: what this place has, with the crew"));
+    }
+    let run = s.abroad.company.is_some() && s.offers(Goal::GroupRun);
     let (goal, why) = match (s.abroad.side, s.abroad.claim) {
+        _ if run => (Goal::GroupRun, "society: out with the crew"),
         (Some(Side::Escort), _) if s.offers(Goal::Escort) => {
             (Goal::Escort, "scripted: walking the convoy in")
         }
@@ -89,14 +108,26 @@ pub fn out(s: &Summary) -> Option<(Goal, &'static str)> {
         _ => return None,
     };
     let least = pct(s.food, s.food_max).min(pct(s.water, s.water_max));
-    let going = s.current.is_some_and(|c| c.goal == goal);
-    (s.offers(goal) && (going || least >= OUT_METER_PCT)).then_some((goal, why))
+    let going = if run {
+        under_way(s)
+    } else {
+        s.current.is_some_and(|c| c.goal == goal)
+    };
+    let enough = if run { RUN_METER_PCT } else { OUT_METER_PCT };
+    (s.offers(goal) && (going || least >= enough)).then_some((goal, why))
 }
 
 /// It is out for one now.
 pub fn under_way(s: &Summary) -> bool {
-    s.current
-        .is_some_and(|c| matches!(c.goal, Goal::Escort | Goal::Ambush | Goal::Claim(_)))
+    let on = |g| {
+        matches!(
+            g,
+            Goal::Escort | Goal::Ambush | Goal::Claim(_) | Goal::GroupRun
+        ) || (g == Goal::Loot && s.abroad.company.is_some())
+    };
+    s.current.is_some_and(|c| on(c.goal))
+        // Between its legs, too.
+        || (s.abroad.company.is_some() && s.last.is_some_and(|r| on(r.goal)))
 }
 
 #[cfg(test)]
@@ -189,5 +220,34 @@ mod tests {
         assert_eq!(out(&s), None, "not on offer");
         s.offer(Goal::Claim(name));
         assert_eq!(out(&s).map(|p| p.0), Some(Goal::Claim(name)));
+    }
+
+    /// Its crew's run is gone on fed, looted on the way, and seen through on
+    /// what it set out with; and a stray at home comes before it.
+    #[test]
+    fn a_run_with_the_crew_is_seen_through() {
+        let mut s = summary(Role::Guard);
+        for g in [Goal::GroupRun, Goal::Loot, Goal::Forage] {
+            s.offer(g);
+        }
+        assert_eq!(out(&s), None, "no run on");
+        s.abroad.company = Some(Due::Walk);
+        assert_eq!(out(&s).map(|p| p.0), Some(Goal::GroupRun));
+        s.abroad.company = Some(Due::Loot);
+        assert_eq!(out(&s).map(|p| p.0), Some(Goal::Loot));
+        (s.food, s.bushes) = (18, Sighting::default());
+        assert_eq!(out(&s).map(|p| p.0), Some(Goal::Loot));
+        s.bushes.add(5.0, 0);
+        assert_eq!(Scripted::default().pick(&s).0, Goal::Forage, "hungry first");
+        s.last = Some(crate::mind::Report {
+            goal: Goal::GroupRun,
+            outcome: crate::mind::Outcome::Done,
+            gained: 0,
+            secs: 90,
+            by: crate::mind::By::Mind,
+        });
+        assert_eq!(Scripted::default().pick(&s).0, Goal::Loot, "there already");
+        s.abroad.stray_home = true;
+        assert_eq!(out(&s), None);
     }
 }

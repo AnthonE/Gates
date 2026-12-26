@@ -96,6 +96,11 @@ fn row_of(core: &ClientCore, item: u16) -> Option<u8> {
 /// Where the crew's machine stands: [`FROM_HOME_M`] from home's middle
 /// towards THE GATE (east of it, with no town to face).
 pub fn spot(core: &ClientCore, home: [f32; 2]) -> [f32; 2] {
+    toward_gate(core, home, FROM_HOME_M)
+}
+
+/// `m` metres from `home` towards THE GATE.
+pub fn toward_gate(core: &ClientCore, home: [f32; 2], m: f32) -> [f32; 2] {
     let [dx, dz] = match crate::agent::gate::gate(core) {
         Some([gx, gz]) => {
             let (dx, dz) = (gx - home[0], gz - home[1]);
@@ -108,7 +113,7 @@ pub fn spot(core: &ClientCore, home: [f32; 2]) -> [f32; 2] {
         }
         None => [1.0, 0.0],
     };
-    [home[0] + dx * FROM_HOME_M, home[1] + dz * FROM_HOME_M]
+    [home[0] + dx * m, home[1] + dz * m]
 }
 
 /// What to do next at an open machine about its offers.

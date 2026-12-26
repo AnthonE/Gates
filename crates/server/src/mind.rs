@@ -354,6 +354,9 @@ pub enum Goal {
     Escort,
     /// Wait off a convoy's road for it, and take what its beasts carry.
     Ambush,
+    /// Out with its crew (`agent::company`): to the meeting place, together to
+    /// somewhere that keeps crates, and home.
+    GroupRun,
     /// Go to the announced thing of this name (`Summary::marks`, or a
     /// landmark's vault as THE SEVERED GATE opens), wait off it until it
     /// opens and take what it holds (`agent::claim`).
@@ -443,7 +446,7 @@ impl std::fmt::Debug for Label {
 
 impl Goal {
     /// Every goal but the per-item craft, in the order they are offered.
-    pub const FIXED: [Goal; 46] = [
+    pub const FIXED: [Goal; 47] = [
         Goal::Explore,
         Goal::GatherWood,
         Goal::GatherStone,
@@ -490,6 +493,7 @@ impl Goal {
         Goal::Repair,
         Goal::Escort,
         Goal::Ambush,
+        Goal::GroupRun,
     ];
 
     /// The vocabulary's base keys, for documentation and tests.
@@ -554,6 +558,7 @@ impl Goal {
             Goal::Repair => "repair",
             Goal::Escort => "escort",
             Goal::Ambush => "ambush",
+            Goal::GroupRun => "group_run",
             Goal::Claim(_) => "claim",
         }
     }
@@ -836,6 +841,9 @@ impl Goal {
                 .into(),
             Goal::Ambush => "Wait beside the convoy's road, kill its pack beasts and take what \
                  they carry. Whoever walks with them will fight you."
+                .into(),
+            Goal::GroupRun => "Go on the crew's run: meet at the base, keep together to the place, \
+                 loot it and walk home. Whoever came along gets a share."
                 .into(),
             Goal::Claim(name) => format!(
                 "Go to the {}, wait off it until it opens and take what it holds. Everybody \
@@ -1689,6 +1697,9 @@ pub struct HeardLine {
     pub channel: protocol::Channel,
     /// This body's own line, come back from the shard.
     pub me: bool,
+    /// It lives in a society and the speaker is none of theirs
+    /// (`agent::society::Kin`), nor its friend.
+    pub outsider: bool,
     /// Its eyes had the speaker within [`crate::explorer::ASKED_M`] as they
     /// said it.
     pub near: bool,
@@ -1709,6 +1720,7 @@ impl HeardLine {
         agent: false,
         channel: protocol::Channel::Local,
         me: false,
+        outsider: false,
         near: false,
         text: protocol::ChatText::EMPTY,
         voice: false,
@@ -2603,6 +2615,7 @@ impl Summary {
             stray_near: false,
             indoors: false,
             last_minutes: false,
+            company: None,
         },
         stones_read: 0,
         stones_known: 0,
@@ -4483,6 +4496,8 @@ impl Scripted {
             }
             let text = line.text.as_bytes();
             match line.channel {
+                // On the team for a run, or by an old invite: nobody's boss.
+                protocol::Channel::Team if line.outsider && !leader => {}
                 protocol::Channel::Team => {
                     // With a commander, only its line (and the crew
                     // leader's) is an order; a line may name who it is
@@ -5630,6 +5645,32 @@ mod tests {
         }
         assert_eq!(v["in_view"]["trees"]["bearing"], "ahead-left");
         assert_eq!(v["pack"]["items"][0]["name"], "Wood");
+    }
+
+    /// Whoever is on a society's team and none of its own gives it no orders,
+    /// nor its doors a code, a run on or not; its own and its commander do.
+    #[test]
+    fn a_guest_on_the_team_gives_no_orders() {
+        let boss = protocol::Address([0x33; protocol::ADDRESS_BYTES]);
+        for (outsider, commander, taken) in [
+            (false, None, true),
+            (true, None, false),
+            (true, Some(boss), true),
+        ] {
+            let mut s = Summary::EMPTY;
+            s.team.mates = 1;
+            let line = |text| HeardLine {
+                address: boss,
+                outsider,
+                ..heard(protocol::Channel::Team, text, false)
+            };
+            s.heard.push(line("follow me"));
+            s.heard.push(line("the code is 1234"));
+            let mut mind = Scripted::default().with_commander(commander);
+            mind.hear(&s);
+            assert_eq!(mind.standing.is_some(), taken);
+            assert_eq!(mind.code.is_some(), taken);
+        }
     }
 
     /// Heard lines reach an external source labelled the way a player's

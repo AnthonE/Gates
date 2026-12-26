@@ -19,6 +19,7 @@
 
 use crate::agent::combat::Temperament;
 use crate::agent::convoy::Side;
+use crate::agent::voices::Lines;
 use serde_json::{json, Value};
 
 /// The longest persona kept, in bytes.
@@ -226,6 +227,8 @@ pub struct Character {
     pub host: bool,
     /// What it does about a convoy (`agent::convoy`), nothing if unsaid.
     pub convoy: Option<Side>,
+    /// What it says to visitors and to the island (`agent::voices`).
+    pub lines: Lines,
 }
 
 impl Character {
@@ -240,6 +243,7 @@ impl Character {
             goal: String::new(),
             host: false,
             convoy: None,
+            lines: Lines::default(),
         }
     }
 
@@ -271,6 +275,7 @@ struct Sketch {
     goal: Option<String>,
     host: Option<bool>,
     convoy: Option<Side>,
+    lines: Lines,
 }
 
 /// Printable, one line, cut at `max` bytes on a character boundary.
@@ -317,6 +322,9 @@ impl Sketch {
                     .and_then(Side::parse)
                     .ok_or_else(|| format!("{at}.convoy is \"escort\" or \"ambush\""))?,
             );
+        }
+        if let Some(l) = o.get("lines").filter(|l| !l.is_null()) {
+            s.lines = Lines::parse(l).map_err(|e| format!("{at}.lines: {e}"))?;
         }
         if let Some(h) = o.get("host").filter(|h| !h.is_null()) {
             s.host = Some(
@@ -374,13 +382,14 @@ impl Sketch {
             goal: self.goal.clone().or_else(|| under.goal.clone()),
             host: self.host.or(under.host),
             convoy: self.convoy.or(under.convoy),
+            lines: self.lines.over(&under.lines),
         }
     }
 }
 
 /// The keys a character table may hold.
-const CHARACTER_KEYS: [&str; 8] = [
-    "name", "kind", "persona", "traits", "quirks", "goal", "host", "convoy",
+const CHARACTER_KEYS: [&str; 9] = [
+    "name", "kind", "persona", "traits", "quirks", "goal", "host", "convoy", "lines",
 ];
 
 /// A character file: the culture, and the bodies it names.
@@ -487,6 +496,7 @@ impl Cast {
             goal: sketch.goal.unwrap_or_default(),
             host: sketch.host.unwrap_or_default(),
             convoy: sketch.convoy,
+            lines: sketch.lines,
         }
     }
 }

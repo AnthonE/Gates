@@ -22,6 +22,7 @@
 
 use crate::agent::build::BOXES;
 use crate::agent::combat::Temperament;
+use crate::agent::company::Notes;
 use crate::agent::lock::LockSecret;
 use crate::agent::tracks::{Species, Track};
 use client_core::core::ClientCore;
@@ -287,6 +288,8 @@ pub struct Board {
     steps: [AtomicU32; MAX_CREWS],
     /// What each of a crew's boxes holds.
     stock: [[Stock; BOXES]; MAX_CREWS],
+    /// Its runs, its voice and who it remembers.
+    notes: Notes,
 }
 
 /// A box as whoever had it open last says it stands: its slots, how many it
@@ -365,6 +368,7 @@ impl Board {
             asks: [const { [const { AtomicU64::new(0) }; ASK_ROWS] }; MAX_CREWS],
             steps: [const { AtomicU32::new(0) }; MAX_CREWS],
             stock: [const { [const { Stock::new() }; BOXES] }; MAX_CREWS],
+            notes: Notes::new(),
         }
     }
 
@@ -449,6 +453,19 @@ impl Board {
         }
         stock.width.store(slots.len() as u32, Ordering::Relaxed);
         stock.said.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+    }
+
+    /// A board with what the village already knew of people.
+    pub fn with_notes(notes: Notes) -> Self {
+        Self {
+            notes,
+            ..Self::new()
+        }
+    }
+
+    /// Its runs, its voice and who it remembers (`agent::company`).
+    pub fn notes(&self) -> &Notes {
+        &self.notes
     }
 
     /// The player id holding `post` (one past [`post_of`]), 0 for none.
@@ -758,7 +775,8 @@ pub fn nearest_post(centre: [f32; 2], at: [f32; 2]) -> usize {
 /// up and in sight, inside the ward, and either holding a weapon or fresh
 /// from a swing or a shot. `armed` says whether what it holds is one. A
 /// bare one who has struck nothing of ours is a visitor, whatever they swing
-/// at the trees. A stray in the ward is always one.
+/// at the trees, and so is one who only looks. A stray in the ward is always
+/// one.
 pub fn intruder(t: &Track, centre: [f32; 2], armed: bool, tick: u32) -> bool {
     let person = t.species == Species::Player;
     if !(person || t.species.prowls()) || !t.visible || !t.active() || t.bare {
@@ -771,7 +789,7 @@ pub fn intruder(t: &Track, centre: [f32; 2], armed: bool, tick: u32) -> bool {
         .into_iter()
         .flatten()
         .any(|when| tick.wrapping_sub(when) < WARD_FOUGHT_TICKS);
-    !person || armed || fought || t.aiming_at_me
+    !person || armed || fought
 }
 
 #[cfg(test)]
@@ -870,6 +888,9 @@ mod tests {
             !intruder(&t, home, false, 100),
             "a visitor with empty hands"
         );
+        t.aiming_at_me = true;
+        assert!(!intruder(&t, home, false, 100), "looking is no crime");
+        t.aiming_at_me = false;
         assert!(intruder(&t, home, true, 100), "a spear in hand");
         t.last_swing = Some(90);
         assert!(intruder(&t, home, false, 100), "a swing just now");

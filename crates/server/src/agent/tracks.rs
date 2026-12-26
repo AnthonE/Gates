@@ -343,6 +343,8 @@ pub struct Tracks {
     /// else it spares (its friend, its crew and guild): never a threat, a
     /// quarry or a rival, but still a body to keep a swing off.
     friends: [u32; FRIEND_SLOTS],
+    /// Of them, its village's guests: a blow of theirs is still a blow.
+    guests: [u32; crate::agent::society::MAX_CREWS],
     /// Who struck me, my team or my base. Kept through my own death: the
     /// blow that did it counts.
     grudges: Marks,
@@ -372,6 +374,7 @@ impl Tracks {
             playout: INTERP_DELAY_TICKS,
             rng: Pcg32::new(0, 0),
             friends: [0; FRIEND_SLOTS],
+            guests: Default::default(),
             grudges: Marks::default(),
             feuds: Marks::default(),
             stats: TrackStats::default(),
@@ -386,6 +389,7 @@ impl Tracks {
         self.me = player;
         self.rng = Pcg32::new(seed, u64::from(player));
         self.friends = [0; FRIEND_SLOTS];
+        self.guests = Default::default();
         self.grudges = Marks::default();
         self.feuds = Marks::default();
         self.forget();
@@ -761,6 +765,7 @@ impl Tracks {
     /// Who its team is, from what its client was told (`EventMsg::Team`).
     pub fn befriend(&mut self, team: &protocol::TeamView) {
         self.friends = [0; FRIEND_SLOTS];
+        self.guests = Default::default();
         for (out, m) in self.friends.iter_mut().zip(team.members()) {
             if m.id != self.me {
                 *out = m.id;
@@ -778,6 +783,19 @@ impl Tracks {
         if let Some(slot) = self.friends.iter_mut().find(|s| **s == 0) {
             *slot = id;
         }
+    }
+
+    /// Spare `id`, a guest of its village: until they strike.
+    pub fn host(&mut self, id: u32) {
+        self.spare(id);
+        if let Some(slot) = self.guests.iter_mut().find(|s| **s == 0) {
+            *slot = id;
+        }
+    }
+
+    /// Is `id` its village's guest?
+    pub fn guest(&self, id: u32) -> bool {
+        id != 0 && self.guests.contains(&id)
     }
 
     /// Is `id` on its team?
@@ -811,6 +829,12 @@ impl Tracks {
     /// what a threat, a quarry or a rival is chosen from.
     pub fn seen(&self) -> impl Iterator<Item = &Track> + '_ {
         self.all().filter(|t| !self.friend(t.id))
+    }
+
+    /// Whoever a blow may have come from: them, and its guests.
+    pub fn suspects(&self) -> impl Iterator<Item = &Track> + '_ {
+        self.all()
+            .filter(|t| !self.friend(t.id) || self.guest(t.id))
     }
 
     /// Every body seen, teammates too: what a swing must not cross.

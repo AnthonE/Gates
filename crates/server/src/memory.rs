@@ -1070,68 +1070,78 @@ impl Memory {
         Ok(m)
     }
 
-    /// Read `path`: a missing file is a fresh memory; a corrupt one is said
-    /// once and a fresh memory too, since a body that forgets is better than
-    /// one that never plays.
+    /// The memory in `path`, or a fresh one ([`load_file`]).
     pub fn load(path: &Path) -> Memory {
-        use std::io::Read;
-        let mut text = String::new();
-        let read = std::fs::File::open(path)
-            .and_then(|f| f.take(FILE_MAX_BYTES + 1).read_to_string(&mut text));
-        match read {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Memory::default(),
-            Err(e) => {
-                eprintln!(
-                    "memory: {} unreadable ({e}); starting fresh",
-                    path.display()
-                );
-                return Memory::default();
-            }
-            Ok(_) => {}
-        }
-        let parsed = (text.len() as u64 <= FILE_MAX_BYTES)
-            .then_some(())
-            .ok_or_else(|| "too big".to_string())
-            .and_then(|()| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
-            .and_then(|v| Memory::from_save(&v));
-        match parsed {
-            Ok(m) => {
-                eprintln!(
-                    "memory: {} places, {} people, {} events from {}",
-                    m.places.len(),
-                    m.people.len(),
-                    m.events.len(),
-                    path.display()
-                );
-                m
-            }
-            Err(e) => {
-                // Set aside, not overwritten: what went wrong stays to look at.
-                let mut aside = path.as_os_str().to_owned();
-                aside.push(".corrupt");
-                let _ = std::fs::rename(path, &aside);
-                eprintln!(
-                    "memory: {} is corrupt ({e}); set aside as .corrupt, starting fresh",
-                    path.display()
-                );
-                Memory::default()
-            }
-        }
+        let Some(m) = load_file(path, Memory::from_save) else {
+            return Memory::default();
+        };
+        eprintln!(
+            "memory: {} places, {} people, {} events from {}",
+            m.places.len(),
+            m.people.len(),
+            m.events.len(),
+            path.display()
+        );
+        m
     }
 
-    /// Write `path` whole and atomically: a temporary beside it, renamed
-    /// over it, so a crash leaves the old memory or the new, never half.
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        }
-        let mut tmp = path.as_os_str().to_owned();
-        tmp.push(".tmp");
-        let tmp = PathBuf::from(tmp);
-        std::fs::write(&tmp, self.save_json().to_string())
-            .and_then(|()| std::fs::rename(&tmp, path))
-            .map_err(|e| format!("{}: {e}", path.display()))
+        save_file(path, &self.save_json())
     }
+}
+
+/// Read a save at `path` with `parse`: a missing file is `None`; a corrupt
+/// one is said once and `None` too, since a body that forgets is better than
+/// one that never plays.
+pub fn load_file<T>(path: &Path, parse: impl FnOnce(&Value) -> Result<T, String>) -> Option<T> {
+    use std::io::Read;
+    let mut text = String::new();
+    let read = std::fs::File::open(path)
+        .and_then(|f| f.take(FILE_MAX_BYTES + 1).read_to_string(&mut text));
+    match read {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            eprintln!(
+                "memory: {} unreadable ({e}); starting fresh",
+                path.display()
+            );
+            return None;
+        }
+        Ok(_) => {}
+    }
+    let parsed = (text.len() as u64 <= FILE_MAX_BYTES)
+        .then_some(())
+        .ok_or_else(|| "too big".to_string())
+        .and_then(|()| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
+        .and_then(|v| parse(&v));
+    match parsed {
+        Ok(m) => Some(m),
+        Err(e) => {
+            // Set aside, not overwritten: what went wrong stays to look at.
+            let mut aside = path.as_os_str().to_owned();
+            aside.push(".corrupt");
+            let _ = std::fs::rename(path, &aside);
+            eprintln!(
+                "memory: {} is corrupt ({e}); set aside as .corrupt, starting fresh",
+                path.display()
+            );
+            None
+        }
+    }
+}
+
+/// Write `path` whole and atomically: a temporary beside it, renamed over
+/// it, so a crash leaves the old save or the new, never half.
+pub fn save_file(path: &Path, save: &Value) -> Result<(), String> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, save.to_string())
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The distance and bearing sector (0 ahead, clockwise in eighths) of `to`

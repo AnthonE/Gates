@@ -447,6 +447,7 @@ persona = """You are Ryuzen, a shounen hero ..."""  # up to 600 bytes
 quirks = ["names his tools", "says 'not yet!' when he goes down"]  # up to 8, 80 bytes each
 host = false   # true: waits at THE GATE for newcomers whenever nobody is on its team
 convoy = "escort"  # or "ambush": its side in the convoys (below); leave it out for neither
+lines = { greet = "Hello, drifter." }  # what a scripted villager says, by cue (`agent/voices.rs`)
 
 [traits]   # 0-100; 50 is the playbook as written
 ambition = 100
@@ -529,6 +530,7 @@ offered, and a reply naming anything else is refused.
 | `buy:<item>`, `sell:<item>`, `feed_work` | THE GATE's stalls and the works (below) |
 | `read_stone`, `solve_lock`, `swipe_card` | the ancients (below) |
 | `escort`, `ambush` | a convoy (below): walk it in, or wait for it |
+| `group_run` | in a society: out with the crew, to a landmark's crates and home |
 | `claim:<name>` | an announced thing in `places.announced` (below): go, wait off it until it opens, take what it holds |
 | `go:<place>` | walk to a named place in `places` and stop within 8 m. External and MCP minds only; a trip that fails is not offered again for two minutes |
 | `walk:<bearing>:<metres>` | walk anywhere: a bearing from where it faces (`ahead`, `ahead-right`, `right`, `behind-right`, `behind`, `behind-left`, `left`, `ahead-left`) and 10-600 m. Offered as one template the mind fills in |
@@ -749,6 +751,31 @@ never fights; a guard walks a ring round home and takes on whoever comes in
 armed; a runner sells the surplus at THE GATE and feeds the crew's shop.
 Each founder keeps a vending machine outside selling the crew's surplus at
 half THE GATE's price. Crews of one guild never fight each other.
+
+**Runs, and the empty chair** (`agent::company`). Every 45 minutes a founder
+calls a run to a landmark nobody of the village has lately been through. The
+guards and the runner meet outside the base (`group_run`), leave once three are
+there or two after two minutes, keep together, loot the place (its vault, once
+the vaults open) and walk home. A person standing with them as they gather is
+asked along; a yes, or asking to join, gets the founder's invite to the team's
+eighth place, half of what one of them brought in at the door, and a goodbye
+off the team. For five minutes after, no guard minds what they hold. One run a
+person an hour, no door code, and no orders from a guest: a society hears team
+orders only from its own, its allies, its `--friend` and its commander. Whoever
+strikes the crew or its walls is never taken again that wipe. People are known
+by wallet, else by name; one with neither is a stranger again when they
+reconnect. With `--memory FILE` a society keeps who it knows across restarts,
+in `<stem>-village.<ext>` beside its bodies' files; without it, for as long as
+the process runs.
+
+**What a village says** (`agent::voices`). `[culture.lines]` in its file: a
+line or up to four for each of `greet`, `price`, `warn`, `again`, `thanks`,
+`taunt`, `gate`, `convoy`, `ask`, `welcome`, `bye` and `chair`, 120 bytes with
+the blanks filled. Scripted bodies say them, one a minute a crew at most, one
+to the island in ten minutes a village, and none while a person near is
+talking. A guard warns an armed person once and gives them four seconds, unless
+they swing or shoot. Empty hands are never fought for looking.
+`python3 ops/test_personas.py` checks the lines.
 
 **A crew leader.** The drop-in `ops/gates-village-claude.conf` adds
 `--minds 1`: the founder thinks with `claude_agent.py` (a Haiku tactician

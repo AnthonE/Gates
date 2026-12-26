@@ -166,7 +166,7 @@ pub struct Greeter {
     answered: Option<u32>,
     deserted: Option<u32>,
     /// A hello's line, ready to be said.
-    line: Option<&'static str>,
+    line: Option<(u32, &'static str)>,
 }
 
 impl Greeter {
@@ -254,9 +254,16 @@ impl Greeter {
         Some(a.line)
     }
 
-    /// A finished hello's line, for local chat. Once.
-    pub fn take_line(&mut self) -> Option<&'static str> {
+    /// A finished hello's line, for local chat, and who it is to. Once.
+    pub fn take_line(&mut self) -> Option<(u32, &'static str)> {
         self.line.take()
+    }
+
+    /// `id` has had their hello, from a crewmate of its.
+    pub fn met(&mut self, id: u32, tick: u32) {
+        if self.hello.is_none_or(|h| h.id != id) {
+            self.met.mark(id, tick);
+        }
     }
 
     /// One frame of a hello: `None` while there is nobody to greet, else
@@ -323,7 +330,7 @@ impl Greeter {
         if bob.is_some_and(|b| b >= 4) {
             self.hello = None;
             let n = HELLOS.len() - usize::from(!joins);
-            self.line = Some(HELLOS[h.id as usize % n]);
+            self.line = Some((h.id, HELLOS[h.id as usize % n]));
             return None;
         }
         Some(Intent {

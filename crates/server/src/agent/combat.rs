@@ -2744,7 +2744,7 @@ fn aim_height(t: &Track, book: &Book, d: f32) -> f32 {
 pub fn striker(tracks: &Tracks, book: &Book, me: [f32; 3], toward: u16, tick: u32) -> Option<u32> {
     let recent = |at: Option<u32>| at.is_some_and(|a| tick.wrapping_sub(a) < ALARM_TICKS);
     let mut nearest: Option<(f32, u32)> = None;
-    for t in tracks.seen() {
+    for t in tracks.suspects() {
         let d = flat(me, t.pos);
         let bearing = yaw_toward(t.pos[0] - me[0], t.pos[2] - me[2]);
         let (reach, _) = their_reach(t, book);
@@ -2756,7 +2756,8 @@ pub fn striker(tracks: &Tracks, book: &Book, me: [f32; 3], toward: u16, tick: u3
         if t.species != Species::Player {
             return None;
         }
-        if t.bare && d >= 1.0 && !struck_at(t, book, me, me_low(tracks), tick) {
+        let doubt = t.bare || tracks.guest(t.id);
+        if doubt && d >= 1.0 && !struck_at(t, book, me, me_low(tracks), tick) {
             continue;
         }
         if nearest.is_none_or(|(b, _)| d < b) {
