@@ -4812,7 +4812,13 @@ impl Scripted {
         }
         // Hungry or thirsty with nothing to hand (the low meter above asks
         // that first): food before anything else it was going to do.
-        if least < HUNGRY_PCT && s.threats_len == 0 {
+        // One that is out for a convoy or a crate sees it through first.
+        let hungry = if outing::under_way(s) {
+            low
+        } else {
+            HUNGRY_PCT
+        };
+        if least < hungry && s.threats_len == 0 {
             if let Some(pick) = find_food(s) {
                 return pick;
             }
