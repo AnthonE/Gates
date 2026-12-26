@@ -918,6 +918,13 @@ impl Gear {
     }
 }
 
+/// Gloves on, the least there is to wear: nobody an agent would spare for
+/// having nothing (`Combat::spares`), and hardly harder to put down.
+pub fn dress(content: &content::Content, p: &mut sim_core::world::Player) {
+    let slot = usize::from(sim_core::combat::WEAR_HANDS) - 1;
+    p.worn[slot] = stack(content, "item.armor_burlap_hands");
+}
+
 /// One bout's setting.
 #[derive(Clone, Copy, Debug)]
 pub struct Setup {
@@ -941,6 +948,9 @@ pub struct Setup {
     pub ambush: bool,
     /// The agent is held where it stands ([`Arena::pin`]).
     pub pinned: bool,
+    /// The seat with a rock has nothing on, and is let be until it lands a
+    /// blow. Otherwise it is dressed ([`dress`]).
+    pub bare: bool,
     /// A bred brain for the agent's fights (`--tactics`), or none: the sum.
     pub tactics: Option<sim_core::genome::Genome>,
     /// A hand-set brain that always makes this choice
@@ -976,6 +986,7 @@ impl Setup {
             trace: false,
             ambush: false,
             pinned: false,
+            bare: false,
             tactics: None,
             always: None,
         }
@@ -1083,6 +1094,9 @@ pub fn bout(s: Setup) -> (Arena, Record) {
     let facing_me = yaw_toward(at.qx as f32 * POS_XZ_Q - x, at.qz as f32 * POS_XZ_Q - z);
     a.stage(foe, |p| {
         s.theirs.arm(&content, p);
+        if s.theirs == Gear::ROCK && !s.bare {
+            dress(&content, p);
+        }
         p.body = body;
         p.hp = p.hp_max;
         p.frame.yaw = facing_me;
@@ -1297,7 +1311,7 @@ pub fn row(label: &str, t: &Tally) -> String {
 /// The label a bout goes under in the table.
 pub fn label(s: &Setup) -> String {
     format!(
-        "{} v {} {} {:.0}m {} {}ms{}{}",
+        "{} v {} {} {:.0}m {} {}ms{}{}{}",
         s.mine.name(),
         s.theirs.name(),
         s.seat.name(),
@@ -1305,7 +1319,8 @@ pub fn label(s: &Setup) -> String {
         s.preset.name(),
         s.latency.ms(),
         if s.ambush { " ambush" } else { "" },
-        if s.pinned { " pinned" } else { "" }
+        if s.pinned { " pinned" } else { "" },
+        if s.bare { " bare" } else { "" }
     )
 }
 
