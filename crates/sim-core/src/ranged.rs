@@ -456,6 +456,15 @@ pub const fn eye_mm(crouched: bool) -> i32 {
 /// Proposed default, DECISIONS.md §open (ranged v0).
 pub const ARROW_R_M: f32 = 0.05;
 
+/// A thrown grenade's, metres: a can, not an arrowhead, and fat enough that
+/// where it comes to rest stays clear of what stopped it. It lies on the 3 cm
+/// grid of a body's place, and one stopped at an arrow's margin could be
+/// rounded to inside it: on a wall turned off the build grid one in four was,
+/// and a blast or a hand asking from there read the wall as in the way of
+/// everything (`reach::sight`).
+pub const LOB_R_M: f32 = 0.08;
+const _: () = assert!(LOB_R_M - ARROW_R_M > POS_XZ_Q * 0.75);
+
 /// Millimetres in a metre — the one conversion this module makes, named so
 /// the collision calls read as unit changes rather than magic scaling.
 pub const MM_PER_M: f32 = 1000.0;
@@ -1664,6 +1673,8 @@ fn step_in(
 
         let (ox, oy, oz) = (a.qx as f32, a.qy as f32, a.qz as f32);
         let (sx, sy, sz) = (dx as f32, dy as f32, dz as f32);
+        let lobbed = a.hurled.count > 0 && cc.held_lob(a.hurled.item).is_some();
+        let head = if lobbed { LOB_R_M } else { ARROW_R_M };
 
         // Pass one: how far along the segment the world stops it, if it
         // does. Pure point sampling — ground, then occupants, then pieces.
@@ -1684,7 +1695,7 @@ fn step_in(
             (sx, sy, sz),
             n,
             n,
-            ARROW_R_M,
+            head,
         );
 
         // Pass two: the nearest body whose closest approach to the segment
@@ -1975,7 +1986,7 @@ fn step_in(
                 last,
                 STICK_STEPS,
                 STICK_STEPS,
-                ARROW_R_M,
+                head,
             );
             let back = (t2 - 1.0 / STICK_STEPS as f32).max(0.0);
             a.qx = crate::fmath::floor_i32(from.0 + last.0 * back);

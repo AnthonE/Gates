@@ -398,7 +398,7 @@ lines = [
 title = "THE CROWN"
 lines = [
     { when = "took:work.crown", text = "There is a crown on top of the black steps, and it is broken. It wakes on the last day. Something went up off it, the last time round. The stone in the street says who, if you can read it." },
-    { when = "empty:work.crown", text = "There is a crown on top of the black steps, and it is broken. It wakes on the last day. The last time round they fed it and it went, and nobody was standing there." },
+    { when = "empty:work.crown", text = "There is a crown on top of the black steps, and it is broken. It wakes on the last day. The last time round they fed it and it went, and it took nobody." },
     { when = "dark:work.crown", text = "There is a crown on top of the black steps, and it is broken. It wakes on the last day. The last time round nobody filled it. It was dark up there, and then it was all dark." },
     { when = "sealed:work.crown", text = "There is a crown on top of the black steps, and it is broken. It wakes on the last day. I never met anybody who saw it whole." },
     { when = "open:work.crown", text = "It eats powder, fuel, salvage, and the bright stuff out of the steel doors. Fill it before the hour and it goes. Be standing on it when it does, or don't." },

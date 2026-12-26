@@ -15,7 +15,7 @@ use sim_core::combat::{CombatContent, HurlDef, ThrowDef, HOSTILE_TICKS};
 use sim_core::gather::{GatherContent, ItemStack};
 use sim_core::input::{InputFrame, BTN_AIM, BTN_PRIMARY};
 use sim_core::limits::{MAX_GROUND_ITEMS, TICK_HZ};
-use sim_core::movement::{quant_xz, quant_y, Body, POS_XZ_Q};
+use sim_core::movement::{quant_xz, quant_y, Body, POS_XZ_Q, POS_Y_Q};
 use sim_core::world::{Command, World, DEATH_BY_CHARGE, EV_BUILD_REFUSED, EV_IMPACT, EV_SHOT};
 use sim_core::worldsave::WORLD_SAVE_MAX_BYTES;
 use sim_core::{lab, landmark};
@@ -258,6 +258,124 @@ fn a_wall_stops_the_blast() {
     };
     assert!(hurt(false) > 0, "in the open it reaches the body");
     assert_eq!(hurt(true), 0, "behind the wall it does not");
+}
+
+/// Thrown at a player's wall it comes to rest clear of it, whichever way the
+/// base is turned, and hurts who stands in the room with it. A dud there is
+/// in a hand's reach. (Where it lies is rounded to 3 cm a side; only a wall on
+/// the grid rounds to its own distance.)
+#[test]
+fn one_at_the_foot_of_a_turned_wall_sees_the_room_and_is_reached() {
+    use sim_core::{frame::Frame, lattice::LPt, reach};
+    let mut near = 0;
+    for turn in [0u16, 910, 5_461, 8_192] {
+        let mut w = world(0);
+        w.combat.player_hp = 1000;
+        w.combat.throw[CAN as usize].structure = 1;
+        let (cx, cz) = cell(&w);
+        let at = mid(cx, cz);
+        seat(&mut w, 1, at, (0.0, 0.0));
+        w.players[0].inv[1] = ItemStack {
+            item: 0,
+            count: 400,
+            ..ItemStack::EMPTY
+        };
+        let (ox, oz) = Frame::new((0, 0), 0, turn).to_world(LPt::new(3, 0, 0, 3));
+        w.tick(&[Command::PlaceFree {
+            id: 1,
+            row: 0,
+            x_cm: ((at.0 - ox) * 100.0) as i32,
+            z_cm: ((at.1 - oz) * 100.0) as i32,
+            yaw: turn,
+            tri: false,
+            plate: 0,
+        }]);
+        let floor = w.pieces.entries()[0];
+        let (sides, _) = floor.sock.sides();
+        w.tick(&[Command::PlaceAt {
+            id: 1,
+            row: 1,
+            bld: floor.bld,
+            level: 0,
+            sock: sides[0],
+        }]);
+        assert_eq!(w.pieces.len(), 2, "turn {turn}: the room's wall");
+        // The hand is busy for a while after it has built.
+        for _ in 0..60 {
+            w.tick(&[]);
+        }
+        let frame = *w.pieces.frame(floor.bld).expect("its frame");
+        let (x, z) = frame.to_world(floor.sock.at);
+        let (wx, wz) = frame.to_world(sides[0].at);
+        // On the foundation, in the middle of the room.
+        let mut body = Body::at(w.seed, &w.haven, x, z);
+        let cols = w.pieces.cols();
+        let high = body.qy as f32 * POS_Y_Q + 2.5;
+        body.qy = quant_y(sim_core::collide::piece_ground(
+            w.seed, &w.haven, cols, x, z, high,
+        ));
+        // The look that faces the wall, and a sweep to either side of it.
+        let square = (0..256u16)
+            .max_by(|a, b| {
+                let facing = |y: u16| {
+                    let (s, c) = sim_core::yaw_dir(y << 8);
+                    s * (wx - x) + c * (wz - z)
+                };
+                facing(*a).total_cmp(&facing(*b))
+            })
+            .unwrap();
+        for off in 0..16u16 {
+            let yaw = (square + 256 + off - 8) % 256;
+            w.players[0].inv[0] = stack(1);
+            for p in &mut w.players[..2] {
+                p.body = body;
+                (p.hp, p.hp_max) = (1000, 1000);
+            }
+            // Beside the thrower, clear of the throw.
+            w.players[1].body.qx = quant_xz(x + (wz - z) * 0.6);
+            w.players[1].body.qz = quant_xz(z - (wx - x) * 0.6);
+            for _ in 0..=WINDUP + 1 {
+                let mut cmd = hold(&w, BTN_PRIMARY, 100 + off as u8);
+                if let Command::Input { frame, .. } = &mut cmd {
+                    frame.yaw = yaw << 8;
+                }
+                w.tick(&[cmd]);
+            }
+            let cmd = hold(&w, 0, 100);
+            w.tick(&[cmd]);
+            for _ in 0..60 {
+                if w.ground_items.is_empty() {
+                    w.tick(&[]);
+                }
+            }
+            let g = *w
+                .ground_items
+                .entries()
+                .first()
+                .unwrap_or_else(|| panic!("turn {turn}, look {off}: nothing came down"));
+            let (gx, gz) = (g.qx as f32 * POS_XZ_Q, g.qz as f32 * POS_XZ_Q);
+            let (nx, nz) = ((x - wx) / 1.5, (z - wz) / 1.5);
+            let clear = (gx - wx) * nx + (gz - wz) * nz;
+            let seen = reach::Target::stack(w.seed, &w.haven, w.pieces.cols(), 0, &g);
+            let eye = reach::eye_of(&body, false);
+            let hand = reach::sight(
+                w.seed,
+                &w.haven,
+                w.pieces.cols(),
+                0,
+                eye,
+                (seen.x, seen.base_y + seen.mid, seen.z),
+            );
+            blown(&mut w, 200).expect("it went off");
+            if (0.0..0.4).contains(&clear) {
+                near += 1;
+                let here = format!("turn {turn}, look {off}, {clear} m off the wall");
+                assert!(hand, "{here}: out of a hand's reach");
+                assert!(w.players[1].hp < 1000, "{here}: it saw nobody");
+            }
+        }
+    }
+    assert!(near > 30, "{near} came down at the wall");
 }
 
 /// In a lab it lies on the lab's floor, not on the hill over it, and the

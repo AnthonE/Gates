@@ -1234,6 +1234,14 @@ fn blast_seen(
     if c.damage == 0 {
         return; // a wall-only charge
     }
+    // What somebody left ticking before the crown took them: they hurt nobody
+    // (`Player::taken`).
+    if players
+        .iter()
+        .any(|p| p.active && p.taken && p.id == c.owner)
+    {
+        return;
+    }
 
     // --- animals: the same falloff a body takes, owed now and landed by
     // the world (`BlastMobs`). Arrows and bullets always hurt them; a

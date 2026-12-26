@@ -364,11 +364,13 @@ seed = 20260731
 #
 #   /kick <id>          drop that player now; their body stays as a sleeper
 #   /ban <id>           kick, and refuse the wallet for the rest of uptime
-#   /say <text>         a line from the house, to everybody, marked [server]
+#   /say <text>         a line from the house, to everybody, signed SERVER
 #   /tp <id>            put yourself at that player's feet
 #   /give <item> <n>    put items in your own pockets (n defaults to 1)
 #   /save               write the world now rather than at the cadence
 #   /suspects           the cheat checks' flags of the last 5 min (/sus)
+#   /hall blank <name>  take a name off the hall, the stone at THE GATE and the
+#                       join line
 #
 # The id is the number the death screen and the chat prefix already show.
 # A ban is remembered as the WALLET (an id means nothing after a reconnect)

@@ -9570,7 +9570,9 @@ impl World {
             // The client holsters it on screen (`ItemRow::holster`).
             // Nor fired from the water: a swimmer keeps only melee.
             // Nor anything while a bandage is wrapped on (`hands_busy`).
+            // Nor by a body the crown has: it hurts nobody.
             let holstered = combat::holstered(&self.combat, &self.gather, &self.players[i])
+                || self.players[i].taken
                 || combat::waterlogged(&self.combat, &self.players[i])
                 || survival::hands_busy(&self.players[i]);
             // A thrown spear comes down as a loose stack, and a throw never
