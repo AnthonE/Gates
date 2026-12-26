@@ -14,11 +14,12 @@
 //! loop seam) before any number about it is read.
 
 use client::sound::birds::Birds;
+use client::sound::hiss::Hisses;
 use client::sound::mixer::{Mixer, Request};
 use client::sound::music::{self, Director, Mode, Tier, Track};
 use client::sound::steps::{remote, surface_cue, Steps, STRIDE_M};
 use client::sound::synth;
-use client::sound::{hit, hurt};
+use client::sound::{falloff, hiss, hit, hurt};
 use client::sound::{
     Bus, Cue, Mix, CUES, CUE_COUNT, CUE_QUEUE_CAP, MAX_AUDIBLE_M, MAX_SAME_CUE, RESERVE_PRIORITY,
     SAMPLE_RATE, STARTS_PER_FRAME, VOICE_CAP, VOICE_RESERVE,
@@ -122,7 +123,6 @@ fn stackable_cues_carry_a_cooldown() {
 /// radius, so a source crossing it fades rather than clicking.
 #[test]
 fn falloff_reaches_zero_at_the_radius() {
-    use client::sound::falloff;
     assert_eq!(falloff(0.0, 40.0), 1.0);
     assert_eq!(falloff(40.0, 40.0), 0.0);
     assert_eq!(falloff(41.0, 40.0), 0.0);
@@ -4070,4 +4070,150 @@ mod geiger {
             );
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// A grenade's hiss.
+// ---------------------------------------------------------------------------
+
+/// The hiss played out: the real beat, mixer and take length, a frame at a
+/// time. `lit(t)` is what burns at `t`; returns each start's time and place
+/// and when its voice ends.
+fn hissed(
+    fps: f32,
+    secs: f32,
+    lit: impl Fn(f32) -> Vec<(u32, [f32; 3])>,
+) -> Vec<(f32, [f32; 3], f32)> {
+    let (pcm, takes) = client::sound_bank::recording(Cue::Sizzle).expect("the recording");
+    let take_s = pcm.len() as f32 / f32::from(takes) / SAMPLE_RATE as f32;
+    let (mut hisses, mut m, mix) = (Hisses::default(), Mixer::new(), Mix::default());
+    let mut voices: Vec<(f32, [f32; 3], f32)> = Vec::new();
+    let dt = 1.0 / fps;
+    for frame in 0..(secs * fps) as u32 {
+        let t = frame as f32 * dt;
+        hisses.tick(dt, AT_ORIGIN, &mut lit(t), |at| {
+            m.push(Request::at(Cue::Sizzle, at))
+        });
+        let live = voices.iter().filter(|v| v.2 > t).count();
+        let mut of = [0u8; CUE_COUNT];
+        of[Cue::Sizzle.idx()] = live as u8;
+        m.set_live_of(of);
+        for s in m.tick(dt * 1000.0, AT_ORIGIN, live, &mix) {
+            voices.push((t, s.at.unwrap(), t + take_s / s.speed));
+        }
+    }
+    voices
+}
+
+fn sounding(voices: &[(f32, [f32; 3], f32)], t: f32) -> usize {
+    voices.iter().filter(|v| v.0 <= t && t < v.2).count()
+}
+
+/// **The hiss is the fuse**: from the throw on without a gap or a pile, handed
+/// from the flight to the stack it comes down as, and over within half a
+/// second of the blast or of a dud going out. A stack missing for a few
+/// frames while the shard resends its list starts nothing twice.
+#[test]
+fn a_grenade_hisses_for_as_long_as_it_burns() {
+    const LANDS: f32 = 1.0;
+    const OUT: f32 = 3.0;
+    let lit = |t: f32| match t {
+        t if t < LANDS => vec![(u32::MAX, [3.0 + 14.0 * t, 1.0, 0.0])],
+        t if (2.0..2.1).contains(&t) => vec![],
+        t if t < OUT => vec![(7, [17.0, 0.1, 0.0])],
+        _ => vec![],
+    };
+    for fps in [20.0, 60.0, 144.0] {
+        let voices = hissed(fps, 5.0, lit);
+        for ms in 100..5000 {
+            let t = ms as f32 / 1000.0;
+            let n = sounding(&voices, t);
+            assert!(n <= 2, "{n} voices at {t} s, {fps} fps");
+            assert!(n >= 1 || t > OUT, "silent at {t} s, {fps} fps");
+            assert!(n == 0 || t < OUT + 0.5, "hissing at {t} s, {fps} fps");
+        }
+        assert!(voices.iter().any(|v| v.0 < LANDS) && voices.iter().any(|v| v.1[1] < 0.5));
+    }
+}
+
+/// Many at once: the nearest three, each without a gap, never past what one
+/// cue may hold, and the fourth takes over when one of them blows.
+#[test]
+fn a_pile_of_grenades_hisses_at_the_nearest() {
+    let lit = |t: f32| {
+        let first = if t < 2.0 { 0 } else { 1 };
+        (first..9)
+            .map(|i| (i, [4.0 + 3.0 * i as f32, 0.0, 0.0]))
+            .collect()
+    };
+    let voices = hissed(60.0, 4.0, lit);
+    for ms in (0..3900).step_by(5) {
+        assert!(sounding(&voices, ms as f32 / 1000.0) <= MAX_SAME_CUE as usize);
+    }
+    let gaps = |x: f32, from: f32, to: f32| {
+        let of: Vec<_> = voices.iter().copied().filter(|v| v.1[0] == x).collect();
+        (0..)
+            .map(|i| from + i as f32 * 0.01)
+            .take_while(|t| *t < to)
+            .filter(|t| sounding(&of, *t) == 0)
+            .count()
+    };
+    assert_eq!(gaps(4.0, 0.1, 2.0) + gaps(7.0, 0.1, 3.9), 0);
+    assert_eq!(gaps(13.0, 2.6, 3.9), 0, "the next one never took over");
+    assert!(voices.iter().all(|v| v.1[0] < 14.0), "one too many hissed");
+}
+
+/// The takes join: laid over each other on the beat, the level holds, no
+/// sample jumps more than two takes at once could, and each ends at nothing.
+#[test]
+fn a_hiss_joins_itself_without_a_click() {
+    let (pcm, takes) = client::sound_bank::recording(Cue::Sizzle).expect("the recording");
+    let takes: Vec<Vec<f32>> = pcm
+        .chunks(pcm.len() / takes as usize)
+        .map(|t| t.iter().map(|&s| f32::from(s) / 32_768.0).collect())
+        .collect();
+    let step = |s: &[f32]| s.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+    let rms = |s: &[f32]| (s.iter().map(|v| v * v).sum::<f32>() / s.len() as f32).sqrt();
+    let sr = SAMPLE_RATE as f32;
+    let beat = (hiss::BEAT_S * sr) as usize;
+    let inside = takes.iter().map(|t| step(t)).fold(0.0, f32::max);
+    let mut out = vec![0.0f32; beat * 41];
+    for i in 0..40 {
+        // A frame early or late, as a start is.
+        let jitter = [0, 300, 700, 150][i % 4];
+        for (o, s) in out[i * beat + jitter..].iter_mut().zip(&takes[i * 3 % 4]) {
+            *o += s;
+        }
+    }
+    for t in &takes {
+        let ends = t[0].abs().max(t[t.len() - 1].abs());
+        assert!(ends < 0.005, "a take starts or ends at {ends}");
+    }
+    assert!(step(&out) < inside * 1.42, "{} v {inside}", step(&out));
+    let body = &out[beat..beat * 39];
+    let mean = rms(body);
+    for w in body.chunks_exact((0.05 * sr) as usize) {
+        let db = 20.0 * (rms(w) / mean).log10();
+        assert!(db.abs() < 3.0, "the level moves {db:.1} dB at a join");
+    }
+}
+
+/// A grenade's hiss is louder than the loudest of a footstep beside it, from
+/// as far as it must be run from.
+#[test]
+fn a_hiss_is_over_the_steps_around_it() {
+    let loudest = |cue: Cue| {
+        let (pcm, _) = client::sound_bank::recording(cue).expect("a recording");
+        let ms50 = SAMPLE_RATE as usize / 20;
+        let power = |w: &[i16]| w.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>();
+        let top = pcm.chunks_exact(ms50).map(power).fold(0.0, f64::max);
+        (top / ms50 as f64).sqrt() as f32
+    };
+    let (hiss, step) = (loudest(Cue::Sizzle), loudest(Cue::RemoteStepGrass));
+    for d in [2.0, 10.0, 20.0] {
+        let at = |cue: Cue| cue.def().gain * falloff(d, cue.def().radius_m);
+        let (h, s) = (hiss * at(Cue::Sizzle), step * at(Cue::RemoteStepGrass));
+        assert!(h > s, "{h} under a footstep's {s} at {d} m");
+    }
+    assert!(Cue::Sizzle.def().priority > Cue::RemoteStepGrass.def().priority);
 }

@@ -131,7 +131,7 @@ async fn hear(s: &mut Session, from: u32) -> String {
         loop {
             while let Some((who, _, text)) = s.core.pop_chat() {
                 if who == from {
-                    return String::from_utf8(text.as_bytes().to_vec()).unwrap();
+                    return String::from_utf8(text.unmarked().as_bytes().to_vec()).unwrap();
                 }
             }
             frame(&mut [&mut *s]).await;

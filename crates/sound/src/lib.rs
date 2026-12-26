@@ -56,6 +56,7 @@ pub mod geiger;
 // takes the *fall* as well as the event: three of the sim's seven damage
 // routes announce nothing, on purpose, and a mixer fed only `EV_HURT` goes
 // silent for all three with every gate green.
+pub mod hiss;
 pub mod hit;
 pub mod hurt;
 // The last stage before the device, after the score and the voices are summed
@@ -593,11 +594,15 @@ pub enum Cue {
     WardenGrunt,
     /// …and each of its steps, at its feet.
     WardenStep,
+    /// A lit grenade's fuse, a third of a second of it: said again at the
+    /// grenade for as long as it burns ([`hiss`]). Appended, the enum's
+    /// append-order rule.
+    Sizzle,
 }
 
 /// How many cues there are. Kept beside [`Cue::ALL`], which is what fails if
 /// they disagree.
-pub const CUE_COUNT: usize = 159;
+pub const CUE_COUNT: usize = 160;
 
 impl Cue {
     /// Every cue, in discriminant order. The bank is built by walking this,
@@ -765,6 +770,7 @@ impl Cue {
         Cue::LurcherClick,
         Cue::WardenGrunt,
         Cue::WardenStep,
+        Cue::Sizzle,
     ];
 
     /// May the mixer start this cue? False for the beds, which are voices
@@ -950,7 +956,8 @@ impl Cue {
             Cue::FireCrackle | Cue::Flyby => 0.10,
             // One long take, heard once per charge: a small nudge so two
             // charges side by side are not in unison.
-            Cue::Fuse => 0.04,
+            // Its short cousin runs into itself, where more would warble.
+            Cue::Fuse | Cue::Sizzle => 0.04,
             // A hiss is noise: a nudge keeps two in a row from matching.
             Cue::TorchOut => 0.06,
             // A click retriggered up to fourteen times a second is the
@@ -1460,6 +1467,9 @@ pub const CUES: [CueDef; CUE_COUNT] = [
     row(GAME, 30.0, 0.55, 120, 5, true),   // lurcher
     row(GAME, 36.0, 0.75, 400, 5, true),   // warden
     row(GAME, 26.0, 0.65, 150, 4, true),   // warden's step
+    // A grenade's fuse: over the wind and a player's steps at 20 m. No
+    // cooldown: `hiss` keeps the beat, a grenade at a time.
+    row(GAME, 45.0, 0.75,   0, 6, true),   // sizzle
 ];
 
 /// Your own reload, whichever gun (`Cue::Reload` and the four after it).

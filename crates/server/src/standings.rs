@@ -65,6 +65,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use client_core::named::mark_name;
+
 /// The boards, in wire order.
 pub const BOARDS: usize = 4;
 pub const BOARD_ISLAND: u8 = 0;
@@ -461,14 +463,14 @@ impl Crown {
         }
     }
 
-    /// Whom it took, by name, for chat: `HAZEL, ROOK and 3 more`.
-    fn said(&self, most: usize) -> String {
-        let names: Vec<&str> = self
+    /// Whom it took, each name as `shown` says it: `HAZEL, ROOK and 3 more`.
+    fn said(&self, most: usize, shown: impl Fn(&str) -> String) -> String {
+        let names: Vec<String> = self
             .took
             .iter()
-            .map(|(_, l)| l.as_str())
-            .filter(|l| !l.is_empty())
+            .filter(|(_, l)| !l.is_empty())
             .take(most)
+            .map(|(_, l)| shown(l))
             .collect();
         let more = (self.count as usize).saturating_sub(names.len());
         match (names.is_empty(), more) {
@@ -1116,7 +1118,10 @@ pub fn discord_text(wipe: u32, c: &Closed, next: Option<&str>) -> String {
     }
     match &c.crown {
         Some(c) if c.went && c.count > 0 => {
-            t.push_str(&format!("**It took**  {}\n", c.said(MAX_CROWN)));
+            t.push_str(&format!(
+                "**It took**  {}\n",
+                c.said(MAX_CROWN, str::to_string)
+            ));
         }
         Some(c) if c.went => t.push_str("It went empty.\n"),
         Some(_) => t.push_str("Nothing went.\n"),
@@ -1973,13 +1978,14 @@ impl Standings {
     // ---- what players are told --------------------------------------------
     //
     // Chat lines are short (`protocol::CHAT_MAX_BYTES`, less the server's
-    // prefix): one fact a line. The STANDINGS page carries the boards.
+    // prefix): one fact a line, and every name marked (`mark_name`). The
+    // STANDINGS page carries the boards.
 
     /// `WORKS ALICE 1,240` — a board's leader.
     pub fn leader_line(&self, board: u8) -> String {
         let name = SHORT_NAMES[board as usize];
         match self.board(board).top.first() {
-            Some((l, s)) => format!("{name} {l} {}", thousands(*s)),
+            Some((l, s)) => format!("{name} {} {}", mark_name(l), thousands(*s)),
             None => format!("{name}: nobody yet"),
         }
     }
@@ -1998,7 +2004,7 @@ impl Standings {
     pub fn join_lines(&self, key: Option<&str>) -> Vec<String> {
         let mut out = Vec::new();
         if let Some(w) = self.hall.last_winner(BOARD_ISLAND) {
-            out.push(format!("wipe {} went to {}", w.wipe, w.name()));
+            out.push(format!("wipe {} went to {}", w.wipe, mark_name(&w.name())));
             if let Some((rank, _)) = key.and_then(|k| self.hall.last.get(k)) {
                 out.push(format!("you finished #{rank} of {}", self.hall.last_of));
             }
@@ -2022,7 +2028,7 @@ impl Standings {
                 (true, _) if key.is_some_and(|k| c.took.iter().any(|(t, _)| t == k)) => {
                     "the crown went, and it took you".into()
                 }
-                (true, _) => format!("the crown took {}", c.said(JOIN_NAMES)),
+                (true, _) => format!("the crown took {}", c.said(JOIN_NAMES, mark_name)),
             }),
             Some(_) => {}
         }
@@ -2078,8 +2084,9 @@ impl Standings {
         for board in 0..BOARDS as u8 {
             if let Some((l, s)) = self.board(board).top.first() {
                 out.push(format!(
-                    "{} goes to {l} {}",
+                    "{} goes to {} {}",
                     SHORT_NAMES[board as usize].to_ascii_lowercase(),
+                    mark_name(l),
                     thousands(*s)
                 ));
             }
@@ -2212,7 +2219,10 @@ mod tests {
             hall.crown_words(),
             (LastCrown::Took, "ALICE BIGAL BOT AND 2 MORE".into())
         );
-        let hears = |s: &Standings, key, line: &str| s.join_lines(key).iter().any(|l| l == line);
+        let hears = |s: &Standings, key, line: &str| {
+            let mut lines = s.join_lines(key).into_iter();
+            lines.any(|l| client_core::named::unmark(&l) == line)
+        };
         assert!(hears(&s, Some(ALICE), "the crown went, and it took you"));
         assert!(hears(
             &s,
@@ -2393,7 +2403,10 @@ mod tests {
         assert_eq!(hall.last_board().top[0], ("ALICE".to_string(), 1600));
         assert_eq!(hall.last_paid.get(CAROL), Some(&350));
         let lines = Standings::open(rules(), prizes, Some(&base), 4).join_lines(Some(CAROL));
-        assert_eq!(lines[0], "wipe 3 went to ALICE");
+        assert_eq!(
+            client_core::named::unmark(&lines[0]),
+            "wipe 3 went to ALICE"
+        );
         assert_eq!(lines[1], "you finished #3 of 3");
         assert_eq!(lines[2], "98 JUNK extracted last wipe");
         assert_eq!(lines[3], "you won 350 ELO - check your wallet");

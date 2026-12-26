@@ -126,6 +126,18 @@ impl ChatText {
         out.len = s.len() as u8;
         Some(out)
     }
+
+    /// The line without the shard's name marks ([`NAME_MARK`]).
+    pub fn unmarked(&self) -> Self {
+        let mut out = Self::EMPTY;
+        for c in core::str::from_utf8(self.as_bytes()).unwrap_or("").chars() {
+            if c != NAME_MARK {
+                let n = out.len();
+                out.len += c.encode_utf8(&mut out.bytes[n..]).len() as u8;
+            }
+        }
+        out
+    }
 }
 
 /// A character no line may carry ([`ChatText::sanitize`]): a control, or
@@ -169,6 +181,14 @@ pub fn hides_or_reorders(c: char) -> bool {
             | '\u{E0100}'..='\u{E01EF}'
     )
 }
+
+/// What the shard puts each side of a player's name in a line of its own, so
+/// a client can hide the name without knowing the sentence (streamer mode).
+/// The combining grapheme joiner: it draws as nothing and [`refused_char`]
+/// passes it, so a client that never heard of it shows the line as it reads.
+/// A platform name is ASCII and holds none. `client_core::named` puts it on
+/// and reads it.
+pub const NAME_MARK: char = '\u{034F}';
 
 /// Who a line is for (wire v108; one bit, global or not, before). The
 /// server enforces what each means: the local radius, everyone, or the

@@ -156,6 +156,7 @@ static RECORDED: &[(Cue, &[Rec])] = &[
     (Cue::Reload, takes!("freesound", "reload", 0 1)),
     (Cue::Ricochet, takes!("freesound", "ricochet", 0 1 2 3)),
     (Cue::Fuse, takes!("freesound", "fuse", 0)),
+    (Cue::Sizzle, takes!("freesound", "fuse_short", 0 1 2 3)),
     (Cue::Flyby, takes!("pd", "flyby", 0 1 2 3)),
     (Cue::Blast, takes!("freesound", "blast", 0 1 2)),
     (Cue::Collapse, takes!("freesound", "collapse", 0 1)),
