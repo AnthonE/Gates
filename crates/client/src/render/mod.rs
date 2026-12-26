@@ -2101,10 +2101,14 @@ impl Plugin for GatesRenderPlugin {
                     (
                         hud::prompt,
                         hud::compass,
-                        hud::compass_pins,
-                        hud::beacon_pins,
-                        hud::death_mark,
-                        hud::spread_marks,
+                        // In order: the last parts what the others placed.
+                        (
+                            hud::compass_pins,
+                            hud::beacon_pins,
+                            hud::death_mark,
+                            hud::spread_marks,
+                        )
+                            .chain(),
                         hud::plant_info,
                     ),
                     // The netcode readout under the build stamp. Reads the
