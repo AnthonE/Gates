@@ -411,6 +411,14 @@ fn wasted(core: &ClientCore, home: &Home, grades: u32) -> bool {
         .any(|s| s.count > 0 && home.feed_wastes(s.item, grades))
 }
 
+/// Does what a feed would waste go in the box ahead of it? Only for a feed
+/// there will be: over a cupboard short of what neither the pack nor the
+/// boxes hold, the wood taken out for a hatchet went back in on every visit,
+/// for hours.
+fn stows(core: &ClientCore, home: &Home, stored: &Ledger, grades: u32, tick: u32) -> bool {
+    feed_due(core, home, stored, grades, tick) && wasted(core, home, grades)
+}
+
 /// Rows a visit's bill holds: the base's, and a feed's worth per upkeep
 /// material.
 pub const VISIT_ROWS: usize = build::BILL_ROWS + HEARTH_STOCK_ROWS + crate::agent::plan::RAW_ROWS;
@@ -768,10 +776,11 @@ impl StashJob {
         // the feed after, and the box again for what the bill wants back.
         let grades = builder.charged();
         if !self.fed {
-            let due = hearth.filter(|_| home.upkeep_due(tick, grades));
+            let stored = Ledger::both(&ledgers[0], &ledgers[1]);
+            let due = hearth.filter(|_| feed_due(core, home, &stored, grades, tick));
             let carries = home.can_feed(|i| carried(core, i) > 0, tick);
             let boxable = chest.is_some() && !self.closed;
-            self.stow |= due.is_some() && boxable && wasted(core, home, grades);
+            self.stow |= boxable && stows(core, home, &stored, grades, tick);
             let box_first = boxable && (!carries || self.stow);
             match due {
                 None => self.fed = true,
@@ -795,10 +804,12 @@ impl StashJob {
         }
         if self.stow && self.fed && self.closed {
             // The feed is in: what went in the box past the bill for its
-            // sake comes out again, as any visit takes it.
+            // sake comes out again, as any visit takes it. The panel is
+            // shut: what it last showed.
             self.stow = false;
+            let boxed = ledgers[self.which].slots();
             if matches!(
-                self.sort(core, builder, home, book, beside, grades, tick),
+                self.sort(core, builder, home, book, boxed, beside, grades, tick),
                 Some(Transfer::Take { .. })
             ) {
                 self.closed = false;
@@ -841,7 +852,8 @@ impl StashJob {
             self.cut_short = true;
             None
         } else {
-            self.sort(core, builder, home, book, beside, grades, tick)
+            let boxed = core.open_slots();
+            self.sort(core, builder, home, book, boxed, beside, grades, tick)
         };
         match next {
             Some(transfer) => Chore::Move {
@@ -904,7 +916,7 @@ impl StashJob {
 
 impl StashJob {
     /// The next move between the pack and the box as its panel last showed
-    /// it ([`plan`] over the visit's bill). Ahead of a feed that waits on
+    /// it (`boxed`) ([`plan`] over the visit's bill). Ahead of a feed that waits on
     /// the box ([`Self::stow`]), what the cupboard would take for nothing
     /// is neither billed nor kept: it all goes in.
     #[allow(clippy::too_many_arguments)]
@@ -914,6 +926,7 @@ impl StashJob {
         builder: &Builder,
         home: &Home,
         book: &Book,
+        boxed: &[ItemStack],
         beside: &Ledger,
         grades: u32,
         tick: u32,
@@ -937,7 +950,7 @@ impl StashJob {
                 }
             },
             &bill[..n],
-            core.open_slots(),
+            boxed,
             beside,
         )
     }
@@ -1122,6 +1135,16 @@ mod tests {
         assert!(!feed_due(&core, &home, &ledger, 3, 0));
         ledger.slots[0] = stack(STONE, 2000);
         assert!(feed_due(&core, &home, &ledger, 3, 0));
+        // Wood it is charged nothing in is stowed ahead of that feed, and
+        // stays in the pack when there is no stone to feed it.
+        let mut wary = home;
+        core.stock[1] = (WOOD, 0, 0);
+        core.stock_count = 2;
+        wary.on_stock(&core, 0, 3);
+        core.inv[HOTBAR_SLOTS] = stack(WOOD, 300);
+        assert!(stows(&core, &wary, &ledger, 3, 0));
+        assert!(!stows(&core, &wary, &Ledger::EMPTY, 3, 0));
+        core.inv[HOTBAR_SLOTS] = ItemStack::EMPTY;
         let mut boxed = ledger.slots;
         visit(&mut core, &bill[..n], &mut boxed);
         assert_eq!(carried(&core, STONE), 100 + FEED_CHUNK, "out for the feed");

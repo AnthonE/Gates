@@ -7779,6 +7779,64 @@ fn where_in(h: &Harness, zig: &sim_core::monument::Ziggurat) -> (Option<u8>, boo
     )
 }
 
+/// Goes home to build, and nothing else.
+struct Homebody;
+
+impl server::mind::DecisionSource for Homebody {
+    fn kind(&self) -> server::mind::SourceKind {
+        server::mind::SourceKind::Scripted
+    }
+
+    fn decide(&mut self, s: &server::mind::Summary) -> Result<server::mind::Choice, String> {
+        let build = s.offers(Goal::Build);
+        Ok(server::mind::Choice {
+            goal: if build { Goal::Build } else { Goal::Wait },
+            confidence: 1.0,
+            reason: server::mind::Reason::EMPTY,
+            input_tokens: 0,
+            output_tokens: 0,
+            say: server::mind::Say::Quiet,
+            code: None,
+        })
+    }
+}
+
+/// Shut in the green room with work to do at home: a founder stood in there
+/// for three quarters of an hour, no way home on the map, until it froze.
+/// The walk home starts with the lever.
+#[test]
+fn a_walk_home_from_a_card_room_starts_with_its_lever() {
+    let haven = sim_core::terrain::haven(SEED);
+    let zig = haven.ziggurat;
+    let (x, z) = sim_core::kit::to_world(&zig.placed(), 0.0, 0.0);
+    let mind = Mind::inline(Homebody, MindConfig::default()).unwrap();
+    let mut h = Harness::with_mind(true, (x, z), mind);
+    h.until(5, |_| false);
+    let at = sim_core::movement::Body::at(SEED, &haven, x, z);
+    let content = common::content();
+    let kit = ["item.building_plan", "item.hammer", "item.wood"].map(|n| {
+        let s = common::stack(&content, n);
+        sim_core::gather::ItemStack {
+            count: if n == "item.wood" { 1000 } else { 1 },
+            ..s
+        }
+    });
+    h.stage(move |p| {
+        p.body = at;
+        p.inv[HOTBAR_SLOTS..HOTBAR_SLOTS + 3].copy_from_slice(&kit);
+    });
+    assert_eq!(where_in(&h, &zig).0, Some(0), "in the green room");
+    for _ in 0..90 * TICK_HZ {
+        if where_in(&h, &zig).0.is_none() {
+            break;
+        }
+        h.step();
+    }
+    assert_eq!(where_in(&h, &zig).0, None, "shut in: {}", h.explain());
+    assert_eq!(h.bot.levers(), 1);
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
 /// A blue keycard in the pack, in front of the Black Ziggurat: the route's
 /// grid knows only the ground, so the agent walks the front flight up to
 /// the first ledge and round to the blue door's reader on the east face,

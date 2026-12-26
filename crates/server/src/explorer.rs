@@ -264,14 +264,23 @@ const WALLED_IN: u8 = 3;
 /// a passage that will not open) or failed as it began, this long before
 /// the next.
 pub const BUILD_RETRY_TICKS: u32 = 60 * TICK_HZ;
-/// A goal that has failed the moment it began twice running is off the
-/// list this long after each such failure: the same summary would choose
-/// it again at once and it would fail the same way, a try a second, and
-/// the body would stand there doing it for an hour (a heal with no med it
-/// could take, a craft whose bench it could not reach: Flint, 2026-10-19).
+/// A goal that has come to nothing the moment it began twice running,
+/// failed or done with nothing done, is off the list this long, and twice
+/// as long after each such time more, up to [`FLOP_HOLD_MAX_TICKS`]: the
+/// same summary would choose it again at once and it would go the same way,
+/// a try a second, each a search for a route (a craft whose bench it could
+/// not reach, 38,000 times in a day; a visit to a box that wanted nothing,
+/// 7,000 times).
 pub const FLOP_RETRY_TICKS: u32 = 15 * TICK_HZ;
-/// How many goals' runs of such failures are kept at once.
-const FLOPS: usize = 4;
+pub const FLOP_HOLD_MAX_TICKS: u32 = 16 * 60 * TICK_HZ;
+/// ...and up to this for what a body must not go without for long, a meal, a
+/// drink, a bandage found meanwhile, or what somebody else waits on
+/// ([`for_someone`]).
+pub const FLOP_HOLD_NEED_TICKS: u32 = 60 * TICK_HZ;
+/// How many goals' runs of such are kept at once.
+const FLOPS: usize = 8;
+/// No way from where it stood is not no way from this far off, metres.
+const ELSEWHERE_M: f32 = 64.0;
 /// A goal that has failed for the same reason this many times running is off
 /// the list for [`STRIKE_HOLD_TICKS`], and twice as long after each such
 /// failure more, up to [`STRIKE_HOLD_MAX_TICKS`]: a founder set out for the
@@ -283,6 +292,8 @@ pub const STRIKE_HOLD_MAX_TICKS: u32 = 64 * 60 * TICK_HZ;
 const STRIKE_ROWS: usize = 12;
 /// It looks to its feet this often while it keeps to one heading.
 const FOOTING_TICKS: u32 = 3;
+/// It stands this long on a ledge with no way off but a fall.
+const LEDGE_TICKS: u32 = 60 * TICK_HZ;
 /// Rings the land is searched for water at once a body is thirsty, metres:
 /// what the map shows anyone who opens it.
 pub const WATER_FAR_M: [f32; 8] = [48.0, 72.0, 104.0, 144.0, 200.0, 280.0, 380.0, 500.0];
@@ -298,12 +309,13 @@ pub const THIRSTY_PCT: u32 = 45;
 pub const ROAM_M: f32 = 600.0;
 
 /// A goal's run of failures for one reason.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 struct Strike {
     goal: Goal,
     why: Why,
     runs: u8,
     at: u32,
+    from: [f32; 2],
 }
 
 impl Strike {
@@ -314,22 +326,82 @@ impl Strike {
             Some(n) => (STRIKE_HOLD_TICKS << n.min(5)).min(STRIKE_HOLD_MAX_TICKS),
         }
     }
+
+    fn sits_out(&self, here: [f32; 2], tick: u32) -> bool {
+        tick.wrapping_sub(self.at) < self.hold()
+            && !(self.why == Why::NoPath && elsewhere(self.from, here))
+    }
+}
+
+/// A goal's run of coming to nothing as it begins.
+#[derive(Clone, Copy, Debug)]
+struct Flop {
+    goal: Goal,
+    runs: u8,
+    at: u32,
+    from: [f32; 2],
+}
+
+impl Flop {
+    /// How long after the last of them the goal stays off the list.
+    fn hold(&self) -> u32 {
+        let most = match self.goal {
+            Goal::Eat | Goal::Drink | Goal::Heal => FLOP_HOLD_NEED_TICKS,
+            goal if for_someone(goal) => FLOP_HOLD_NEED_TICKS,
+            _ => FLOP_HOLD_MAX_TICKS,
+        };
+        match self.runs.checked_sub(2) {
+            None => 0,
+            Some(n) => (FLOP_RETRY_TICKS << n.min(6)).min(most),
+        }
+    }
+
+    fn sits_out(&self, here: [f32; 2], tick: u32) -> bool {
+        tick.wrapping_sub(self.at) < self.hold() && !elsewhere(self.from, here)
+    }
+}
+
+fn elsewhere(from: [f32; 2], here: [f32; 2]) -> bool {
+    (from[0] - here[0]).hypot(from[1] - here[1]) > ELSEWHERE_M
+}
+
+/// Somebody waits on it: a teammate, a person who asked, a home under
+/// attack. It is tried again as long as they do.
+fn for_someone(goal: Goal) -> bool {
+    matches!(
+        goal,
+        Goal::JoinTeam
+            | Goal::Invite
+            | Goal::Meet
+            | Goal::Follow
+            | Goal::FollowMate(_)
+            | Goal::FollowNear(_)
+            | Goal::ReachMate(_)
+            | Goal::HandOver
+            | Goal::Give(_)
+            | Goal::GiveMate(..)
+            | Goal::GiveBag(_)
+            | Goal::HealMate(_)
+            | Goal::ReviveMate(_)
+            | Goal::Defend
+    )
 }
 
 /// Failures of this goal for this reason are not counted: what flight, a
-/// fight and a meal answer is still there, and a look round that found
+/// fight, a meal and a teammate answer is still there, and a look round that found
 /// nothing here is another place's look next time (a supply run's is not:
 /// two farmers looked for ore a day each out of two).
 fn never_struck(goal: Goal, why: Why) -> bool {
     matches!(
         goal,
-        Goal::Flee | Goal::Fight | Goal::Eat | Goal::Drink | Goal::Heal | Goal::JoinTeam
-    ) || (why == Why::NotFound
-        && Kind::of_goal(goal).is_some()
-        && !matches!(
-            goal,
-            Goal::SupplyWood | Goal::SupplyStone | Goal::SupplyOre | Goal::SupplyHemp
-        ))
+        Goal::Flee | Goal::Fight | Goal::Eat | Goal::Drink | Goal::Heal
+    ) || for_someone(goal)
+        || (why == Why::NotFound
+            && Kind::of_goal(goal).is_some()
+            && !matches!(
+                goal,
+                Goal::SupplyWood | Goal::SupplyStone | Goal::SupplyOre | Goal::SupplyHemp
+            ))
 }
 /// A loot run reports back after this long.
 pub const LOOT_GOAL_SECS: u32 = 240;
@@ -1420,6 +1492,8 @@ pub struct Survivor {
     station_failed: Option<u32>,
     /// The ground the way it walks, when it last looked, and which way.
     footing: Option<(u32, u16, (Option<u16>, bool))>,
+    /// Since when every way it might walk has been a fall.
+    ledge: Option<u32>,
     /// Where the body stood this frame, and where it did as its goal began.
     here: [f32; 2],
     set_out: [f32; 2],
@@ -1431,9 +1505,8 @@ pub struct Survivor {
     home_seen: Option<(u32, HomeTrace)>,
     /// When a build goal last could not reach its work.
     build_failed: Option<u32>,
-    /// Goals that failed the moment they began: when last, and how many
-    /// times running.
-    flops: [Option<(Goal, u32, u8)>; FLOPS],
+    /// Goals that came to nothing the moment they began ([`Flop`]).
+    flops: [Option<Flop>; FLOPS],
     /// Goals that keep failing for the same reason: how many times running,
     /// and when last ([`STRIKES`]).
     strikes: [Option<Strike>; STRIKE_ROWS],
@@ -1746,6 +1819,7 @@ impl Survivor {
             walled_in: 0,
             station_failed: None,
             footing: None,
+            ledge: None,
             here: [0.0; 2],
             set_out: [0.0; 2],
             failures: Failures::default(),
@@ -2049,13 +2123,13 @@ impl Survivor {
             &self.loadout,
         );
         let tick = view.newest_applied.unwrap_or_default();
-        for &(goal, at, runs) in self.flops.iter().flatten() {
-            if runs >= 2 && tick.wrapping_sub(at) < FLOP_RETRY_TICKS {
-                s.hold(goal);
+        for f in self.flops.iter().flatten() {
+            if f.sits_out(self.here, tick) {
+                s.hold(f.goal);
             }
         }
         for k in self.strikes.iter().flatten() {
-            if tick.wrapping_sub(k.at) < k.hold() {
+            if k.sits_out(self.here, tick) {
                 s.hold(k.goal);
             }
         }
@@ -2375,7 +2449,13 @@ impl Survivor {
                     seen
                 }
             };
-            if way != Some(yaw) {
+            // A ledge every way off which is a fall: after a while it takes
+            // one, rather than starve up there.
+            self.ledge = way.is_none().then(|| self.ledge.unwrap_or(tick));
+            let jump_off = self
+                .ledge
+                .is_some_and(|at| tick.wrapping_sub(at) >= LEDGE_TICKS);
+            if way != Some(yaw) && !jump_off {
                 intent.travel = way;
                 intent.buttons &= !sim_core::input::BTN_JUMP;
             }
@@ -3031,6 +3111,17 @@ impl Survivor {
                 },
             );
         }
+        // The playbook's own pick is not begun again while it sits out: a
+        // body that stands a second is cheaper than one that tries.
+        let sits_out = self
+            .flops
+            .iter()
+            .flatten()
+            .any(|f| f.goal == choice.goal && f.sits_out(self.here, tick));
+        if sits_out && self.mind.kind() == SourceKind::Scripted {
+            self.answered(&choice, Fate::DroppedNotAllowed);
+            return;
+        }
         self.answered(&choice, Fate::Played);
         let by = if crate::autopilot::is_autopilot(choice.reason.as_str()) {
             By::Autopilot
@@ -3248,22 +3339,10 @@ impl Survivor {
         {
             self.build_failed = Some(tick);
         }
-        // Any other goal failing as it began, again, sits out a few seconds;
-        // once is often the moment changing under it (a pack just filled).
-        // Not flight or a fight: what they answer is still there.
-        let same = (0..FLOPS).find(|&i| self.flops[i].is_some_and(|(g, ..)| g == active.goal));
-        if matches!(outcome, Outcome::Failed(_))
-            && report.secs == 0
-            && !matches!(active.goal, Goal::Flee | Goal::Fight)
-        {
-            let runs = same.and_then(|i| self.flops[i]).map_or(0, |(.., n)| n);
-            let oldest = (0..FLOPS).min_by_key(|&i| self.flops[i].map_or(0, |(_, at, _)| at));
-            if let Some(i) = same.or(oldest) {
-                self.flops[i] = Some((active.goal, tick, runs.saturating_add(1)));
-            }
-        } else if let Some(i) = same {
-            self.flops[i] = None;
-        }
+        // Any other goal that came to nothing as it began, again, sits out a
+        // while; once is often the moment changing under it (a pack just
+        // filled). Not flight or a fight: what they answer is still there.
+        self.flop(&active, outcome, tick);
         // And one that keeps coming to nothing for the same reason sits out
         // longer each time.
         self.strike(active.goal, outcome, tick);
@@ -3293,6 +3372,49 @@ impl Survivor {
         self.verdict = None;
     }
 
+    /// Count a goal's end towards its run of coming to nothing at once
+    /// ([`Flop`]).
+    fn flop(&mut self, active: &Active, outcome: Outcome, tick: u32) {
+        let goal = active.goal;
+        // A chore done with nothing done had nothing to do: what called for
+        // it still does. (An invite or a walk home is done at once and well.)
+        let chore = matches!(
+            goal,
+            Goal::Stash | Goal::Cook | Goal::Recycle | Goal::KeepShop | Goal::AddBox
+        );
+        let nothing = matches!(outcome, Outcome::Failed(_))
+            || (outcome == Outcome::Done && chore && active.gained == 0);
+        let same = (0..FLOPS).find(|&i| self.flops[i].is_some_and(|f| f.goal == goal));
+        if tick.wrapping_sub(active.started) >= TICK_HZ || !nothing {
+            if let (Some(i), false) = (same, matches!(outcome, Outcome::Interrupted(_))) {
+                self.flops[i] = None;
+            }
+            return;
+        }
+        if matches!(goal, Goal::Flee | Goal::Fight) {
+            return;
+        }
+        // One long over is not the same run.
+        let runs = same.and_then(|i| self.flops[i]).map_or(0, |f| {
+            let over = tick.wrapping_sub(f.at) >= f.hold().max(FLOP_RETRY_TICKS) * 2;
+            if over {
+                0
+            } else {
+                f.runs
+            }
+        });
+        let quiet =
+            (0..FLOPS).max_by_key(|&i| self.flops[i].map_or(u32::MAX, |f| tick.wrapping_sub(f.at)));
+        if let Some(i) = same.or(quiet) {
+            self.flops[i] = Some(Flop {
+                goal,
+                runs: runs.saturating_add(1),
+                at: tick,
+                from: self.here,
+            });
+        }
+    }
+
     /// Count a goal's end towards its run of failures ([`STRIKES`]).
     fn strike(&mut self, goal: Goal, outcome: Outcome, tick: u32) {
         let same = (0..STRIKE_ROWS).find(|&i| self.strikes[i].is_some_and(|k| k.goal == goal));
@@ -3311,6 +3433,7 @@ impl Survivor {
                         why,
                         runs: runs.saturating_add(1),
                         at: tick,
+                        from: self.here,
                     });
                 }
             }
@@ -3516,8 +3639,14 @@ impl Survivor {
         let swipe = active.goal == Goal::SwipeCard;
         // A climb to the crown is up there on purpose too.
         let crowned = self.climbs(core, active.goal, body);
-        if walks && active.goal != Goal::Loot && !(swipe && self.swipe_job.under_way()) && !crowned
-        {
+        // A walk home starts in there as often as any (one to a station too:
+        // `walk_to_station`).
+        let homeward = matches!(
+            active.goal,
+            Goal::Stash | Goal::GoHome | Goal::Build | Goal::Defend
+        );
+        let out = (walks && active.goal != Goal::Loot) || homeward;
+        if out && !(swipe && self.swipe_job.under_way()) && !crowned {
             let (x, y, z) = (
                 body.qx as f32 * POS_XZ_Q,
                 body.qy as f32 * POS_Y_Q,
@@ -7115,6 +7244,9 @@ impl Survivor {
         {
             return self.station_over(tick, Why::OutOfTime);
         }
+        if let Some(intent) = self.exit_room(core, body, true, tick) {
+            return intent;
+        }
         // None of its own: the team's, in through the team's doors.
         if self.builder.stations(core).spot(station).is_none() {
             if let Some(spot) = self.shared.stations().spot(station) {
@@ -9115,6 +9247,12 @@ impl Survivor {
         if self.stash_job.gave_up() {
             self.home.stash_failed(tick);
         }
+        // What called for it is seen to: the next look round, a second from
+        // now, says whether anything still does. Chosen again before that, it
+        // opened the box for nothing after every visit.
+        self.memory.take_out = false;
+        self.memory.feed = false;
+        self.memory.put_away = false;
         self.end_goal(tick, Outcome::Done);
     }
 
@@ -13671,12 +13809,47 @@ mod tests {
         assert!(offered(&bot, &view), "once may be the moment changing");
         flop(&mut bot, 100);
         assert!(!offered(&bot, &view), "twice running is a loop");
-        view.newest_applied = Some(100 + FLOP_RETRY_TICKS);
+        let mut at = 100 + FLOP_RETRY_TICKS;
+        view.newest_applied = Some(at);
         assert!(offered(&bot, &view));
-        flop(&mut bot, 100 + FLOP_RETRY_TICKS);
-        assert!(!offered(&bot, &view), "still the same loop");
+        // Still the same loop, whatever it says of it: longer each time.
+        let ends = [Why::NoPath, Why::Stuck, Why::NoPath];
+        for (k, end) in ends.into_iter().enumerate() {
+            goal(&mut bot, Goal::Explore, at);
+            bot.end_goal(at, Outcome::Failed(end));
+            let hold = FLOP_RETRY_TICKS << (k + 1);
+            view.newest_applied = Some(at + hold - 1);
+            assert!(!offered(&bot, &view), "{end:?}");
+            at += hold;
+            view.newest_applied = Some(at);
+            assert!(offered(&bot, &view), "{end:?}");
+        }
+        flop(&mut bot, at);
+        assert!(!offered(&bot, &view));
+        // Nor does the playbook begin it again, whatever picks it.
+        let pick = Choice {
+            goal: Goal::Explore,
+            confidence: 1.0,
+            reason: crate::mind::Reason::from_text("again"),
+            input_tokens: 0,
+            output_tokens: 0,
+            say: Say::Quiet,
+            code: None,
+        };
+        bot.adopt(pick, at + 1);
+        assert_eq!(bot.goal(), None);
+        // A chore with nothing to do goes the same way; an invite does not.
+        for (g, held) in [(Goal::Stash, true), (Goal::Invite, false)] {
+            for _ in 0..2 {
+                goal(&mut bot, g, at);
+                bot.end_goal(at, Outcome::Done);
+            }
+            let sits_out = bot.flops.iter().flatten().any(|f| f.goal == g);
+            assert_eq!(sits_out, held, "{g:?}");
+        }
         // A run that tried for a while ends the loop.
-        let at = 100 + FLOP_RETRY_TICKS;
+        at += FLOP_HOLD_MAX_TICKS;
+        view.newest_applied = Some(at);
         goal(&mut bot, Goal::Explore, at);
         bot.end_goal(at + 5 * TICK_HZ, Outcome::Failed(Why::Stuck));
         assert!(offered(&bot, &view));
@@ -13710,6 +13883,13 @@ mod tests {
             at += hold;
             hold *= 2;
         }
+        // No way from there may be a way from here.
+        for d in [ELSEWHERE_M - 1.0, ELSEWHERE_M + 1.0] {
+            fail(&mut bot, Goal::Explore, Why::NoPath, at);
+            bot.here[0] += d;
+            assert_eq!(offered(&bot, at), d > ELSEWHERE_M);
+            bot.here[0] = 0.0;
+        }
         // Another reason is another run, and so is one that came off.
         fail(&mut bot, Goal::Explore, Why::Stuck, at);
         assert!(offered(&bot, at));
@@ -13717,6 +13897,7 @@ mod tests {
         bot.end_goal(at + 60 * TICK_HZ, Outcome::Done);
         assert!(bot.strikes.iter().flatten().next().is_none());
         for _ in 0..2 * STRIKES {
+            fail(&mut bot, Goal::Follow, Why::Stuck, at);
             fail(&mut bot, Goal::Forage, Why::NotFound, at);
             fail(&mut bot, Goal::Drink, Why::NotFound, at);
         }

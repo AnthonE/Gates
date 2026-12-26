@@ -2653,6 +2653,13 @@ impl Summary {
         &self.raw[..self.raw_len as usize]
     }
 
+    /// What it can make now, by name, unless the last try came to nothing a
+    /// moment ago: what a scripted picker makes.
+    fn makes(&self, item: &str) -> Option<Name> {
+        let name = self.craftable().iter().find(|n| n.as_str() == item)?;
+        (!self.is_held(Goal::Craft(*name))).then_some(*name)
+    }
+
     pub fn stored(&self) -> &[(Name, u32)] {
         &self.stored[..self.stored_len as usize]
     }
@@ -4003,14 +4010,9 @@ fn society_work(s: &Summary) -> Option<(Goal, &'static str)> {
     let shop_item = crate::agent::shop::SHOP_ITEM;
     let make_shop = || {
         (!soc.shop && s.count_of(shop_item) == 0)
-            .then(|| s.craftable().iter().find(|n| n.as_str() == shop_item))
+            .then(|| s.makes(shop_item))
             .flatten()
-            .map(|name| {
-                (
-                    Goal::Craft(*name),
-                    "society: a vending machine for the crew",
-                )
-            })
+            .map(|name| (Goal::Craft(name), "society: a vending machine for the crew"))
     };
     // The founder's job is the playbook itself — the base, its stations,
     // the cooking and recycling — and, the base done, the crew's shop: put
@@ -4090,8 +4092,8 @@ fn society_work(s: &Summary) -> Option<(Goal, &'static str)> {
                 {
                     continue;
                 }
-                if let Some(name) = s.craftable().iter().find(|n| n.as_str() == item) {
-                    return Some((Goal::Craft(*name), "society: arming up to guard"));
+                if let Some(name) = s.makes(item) {
+                    return Some((Goal::Craft(name), "society: arming up to guard"));
                 }
             }
             if s.trees.count > 0 && s.offers(Goal::GatherWood) {
@@ -4306,9 +4308,9 @@ pub fn work_run(s: &Summary) -> Option<(Goal, &'static str)> {
                 // What the pack's own ore, fat or wood makes of it at a
                 // furnace or by hand; else what that is made of, in view.
                 "Charcoal" | "Metal Fragments" | "Low Grade Fuel" => {
-                    let made = s.craftable().iter().find(|c| *c == name);
+                    let made = s.makes(name.as_str());
                     match (made, name.as_str()) {
-                        (Some(c), _) => Goal::Craft(*c),
+                        (Some(c), _) => Goal::Craft(c),
                         (_, "Metal Fragments") if smelts && s.ore_nodes.count > 0 => {
                             Goal::GatherOre
                         }
@@ -4379,8 +4381,8 @@ fn crown_work(s: &Summary) -> Option<(Goal, &'static str)> {
         if s.crown.keep_powder && name.as_str() == crate::agent::crown::POWDER {
             continue;
         }
-        if let Some(name) = s.craftable().iter().find(|n| *n == name) {
-            return Some((Goal::Craft(*name), "scripted: making what it takes"));
+        if let Some(name) = s.makes(name.as_str()) {
+            return Some((Goal::Craft(name), "scripted: making what it takes"));
         }
     }
     let fed = pct(s.food, s.food_max).min(pct(s.water, s.water_max)) >= SCRIPTED_TRIP_METER_PCT;
@@ -4613,8 +4615,8 @@ impl Scripted {
         // had: four cloth make a bandage, and that comes before the
         // sleeping bag the cloth was kept for.
         if (hp < k.flee_hp_pct || s.condition.bleeding()) && !dressed && s.threats_len == 0 {
-            if let Some(name) = s.craftable().iter().find(|n| n.as_str() == STAUNCHES[0]) {
-                return (Goal::Craft(*name), "scripted: hurt, making a bandage");
+            if let Some(name) = s.makes(STAUNCHES[0]) {
+                return (Goal::Craft(name), "scripted: hurt, making a bandage");
             }
             if s.hemp.count > 0 && s.offers(Goal::GatherHemp) {
                 return (Goal::GatherHemp, "scripted: hurt, cloth for a bandage");
@@ -4897,8 +4899,8 @@ impl Scripted {
                 if owned.is_some_and(|o| o <= rank) {
                     break;
                 }
-                if let Some(name) = s.craftable().iter().find(|n| n.as_str() == *tool) {
-                    return (Goal::Craft(*name), "scripted: a better tool is craftable");
+                if let Some(name) = s.makes(tool) {
+                    return (Goal::Craft(name), "scripted: a better tool is craftable");
                 }
             }
         }
@@ -4912,8 +4914,8 @@ impl Scripted {
                 return (Goal::Bag, "scripted: put a sleeping bag down");
             }
             if s.count_of(BAG_ITEM) == 0 {
-                if let Some(name) = s.craftable().iter().find(|n| n.as_str() == BAG_ITEM) {
-                    return (Goal::Craft(*name), "scripted: a sleeping bag is craftable");
+                if let Some(name) = s.makes(BAG_ITEM) {
+                    return (Goal::Craft(name), "scripted: a sleeping bag is craftable");
                 }
                 // Not craftable for want of cloth, unless it is for want of
                 // room, which hemp does not make.
@@ -5094,8 +5096,8 @@ impl Scripted {
             && s.count_of(RECYCLER_ITEM) == 0
             && !s.recycler_near
         {
-            if let Some(name) = s.craftable().iter().find(|n| n.as_str() == RECYCLER_ITEM) {
-                return (Goal::Craft(*name), "scripted: a recycler for the gears");
+            if let Some(name) = s.makes(RECYCLER_ITEM) {
+                return (Goal::Craft(name), "scripted: a recycler for the gears");
             }
         }
         // Then arms, once stone tools make gathering cheap and home's chores
@@ -5123,15 +5125,15 @@ impl Scripted {
                 {
                     continue;
                 }
-                if let Some(name) = s.craftable().iter().find(|n| n.as_str() == item) {
-                    return (Goal::Craft(*name), "scripted: arming up");
+                if let Some(name) = s.makes(item) {
+                    return (Goal::Craft(name), "scripted: arming up");
                 }
             }
         }
         // Satchels for the raids, once the bench makes them.
         if s.count_of(SATCHEL_ITEM) < k.satchels {
-            if let Some(name) = s.craftable().iter().find(|n| n.as_str() == SATCHEL_ITEM) {
-                return (Goal::Craft(*name), "scripted: satchels for a raid");
+            if let Some(name) = s.makes(SATCHEL_ITEM) {
+                return (Goal::Craft(name), "scripted: satchels for a raid");
             }
         }
         // Ore in the pack and its own furnace standing: smelted, a batch at
@@ -5141,8 +5143,8 @@ impl Scripted {
                 if s.count_of(ore) == 0 {
                     continue;
                 }
-                if let Some(name) = s.craftable().iter().find(|n| n.as_str() == out) {
-                    return (Goal::Craft(*name), "scripted: smelt the ore at my furnace");
+                if let Some(name) = s.makes(out) {
+                    return (Goal::Craft(name), "scripted: smelt the ore at my furnace");
                 }
             }
         }
@@ -5157,8 +5159,8 @@ impl Scripted {
                 return (Goal::Build, "scripted: build the next part of the base");
             }
             for (name, _) in s.needs() {
-                if let Some(name) = s.craftable().iter().find(|n| *n == name) {
-                    return (Goal::Craft(*name), "scripted: make what the base needs");
+                if let Some(name) = s.makes(name.as_str()) {
+                    return (Goal::Craft(name), "scripted: make what the base needs");
                 }
             }
             // What a stall sells ready made, before its makings: fuel is
