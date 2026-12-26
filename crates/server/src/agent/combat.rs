@@ -50,12 +50,13 @@ use super::hands::part_height;
 use super::intent::{yaw_toward, Intent, Look};
 use super::route::{into_deeper_water, Route, Step};
 use super::tracks::{aims_at, clear_line, eye_m, Band, Heard, Sight};
-use super::tracks::{Sound, Species, Track, Tracks, AIM_MISS_M, CLOSING_MPS};
+use super::tracks::{Blow, Sound, Species, Track, Tracks, AIM_MISS_M, CLOSING_MPS};
 use super::wiki::{Book, Page};
 use super::{aim, cover, doors};
 use client_core::core::ClientCore;
 use protocol::{EntityState, BAG_KIND_PACK};
 use sim_core::backpack::LOOT_REACH_M;
+use sim_core::build::BUILD_CELL_M;
 use sim_core::collide::{Part, CAPSULE_RADIUS_M};
 use sim_core::gather::{STRIKE_DELAY_TICKS, SWING_INTERVAL_TICKS};
 use sim_core::input::{InputFrame, BTN_AIM, BTN_CROUCH, BTN_JUMP, BTN_PRIMARY, BTN_SPRINT};
@@ -168,6 +169,9 @@ pub const STARTLE_TICKS: u32 = TICK_HZ / 4;
 const GRENADE_NEAR_M: f32 = sim_core::limits::BLAST_MAX_CM as f32 * 0.01 + 2.0;
 /// ...for this long, which is past any thrown fuse.
 const GRENADE_RUN_TICKS: u32 = 4 * TICK_HZ;
+/// Off the client's list this long it is gone: any stack taken up on the
+/// island starts the list over, a batch a tick.
+const GRENADE_LOST_TICKS: u32 = TICK_HZ / 2;
 /// Turned toward a blow this long ago and nobody found who struck it: it
 /// came from further off than a swing, and is run from as a shot is. About
 /// what slow hands take to come round and the eyes to pick a body out.
@@ -656,9 +660,9 @@ pub struct Combat {
     /// Since when a shot at a weaving player has been ready but for the
     /// moment in its weave.
     held_shot: Option<u32>,
-    /// The lit grenade by me, since when, and whether I ran from it
-    /// ([`Self::dodge_grenade`]).
-    grenade: Option<(u32, u32, bool)>,
+    /// The lit grenade by me, since when, whether I ran from it, and when
+    /// the client last had it ([`Self::dodge_grenade`]).
+    grenade: Option<(u32, u32, bool, u32)>,
     /// A bred brain making the fight-or-run call ([`Combat::set_tactics`]).
     tactics: Option<Box<sim_core::genome::Net>>,
     /// Its last choice: the choice, since when, and against which body.
@@ -1177,14 +1181,18 @@ impl Combat {
             .filter(|n| n.0 <= GRENADE_NEAR_M)
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let Some((_, id, at)) = near.filter(|_| !in_zone(kit, me)) else {
-            self.grenade = None;
+            // Off the list a moment is a resync, not a grenade gone out.
+            self.grenade = self.grenade.filter(|&(was, .., seen)| {
+                tick.wrapping_sub(seen) < GRENADE_LOST_TICKS
+                    && !core.lit_grenades().any(|g| g.id == was)
+            });
             return;
         };
         let (since, ran) = match self.grenade {
-            Some((was, since, ran)) if was == id => (since, ran),
+            Some((was, since, ran, _)) if was == id => (since, ran),
             _ => (tick, false),
         };
-        self.grenade = Some((id, since, ran));
+        self.grenade = Some((id, since, ran, tick));
         // Taken up once: the run goes on by itself. Snapshots skip ticks.
         if ran
             || tick.wrapping_sub(since) < STARTLE_TICKS
@@ -1192,7 +1200,7 @@ impl Combat {
         {
             return;
         }
-        self.grenade = Some((id, since, true));
+        self.grenade = Some((id, since, true, tick));
         self.run(
             Mode::Escape,
             tick.wrapping_sub(FLEE_TICKS - GRENADE_RUN_TICKS),
@@ -1563,7 +1571,7 @@ impl Combat {
             });
             let charging = t.species.bites() && d < WOLF_ALARM_M && closing(t, me, d);
             // One I could not get at is let be: it is the base it is after.
-            let raiding = raiding(t, kit, me, tick) && !self.shuns(t.id, tick);
+            let raiding = raiding(t, tracks, kit, me, tick) && !self.shuns(t.id, tick);
             // Coming on at me for a moment, not a stride that happens to
             // point my way on its way past.
             let rushing = self
@@ -1754,7 +1762,7 @@ impl Combat {
         if struck
             || self.drawer.is_some_and(|(id, _)| id == t.id)
             || self.menace.is_some_and(|(id, _)| id == t.id)
-            || raiding(&t, kit, me, tick)
+            || raiding(&t, tracks, kit, me, tick)
         {
             foe.threat = tick;
         }
@@ -2770,31 +2778,63 @@ pub fn striker(tracks: &Tracks, book: &Book, me: [f32; 3], toward: u16, tick: u3
 /// Did this player's fresh swing reach a body standing at `feet`, or their
 /// fresh shot go its way?
 pub fn struck_at(t: &Track, book: &Book, feet: [f32; 3], crouched: bool, tick: u32) -> bool {
-    let recent = |at: Option<u32>| at.is_some_and(|a| tick.wrapping_sub(a) < ALARM_TICKS);
-    (recent(t.last_swing) && swing_reaches(t, feet, their_reach(t, book).0))
-        || (recent(t.last_shot) && aims_at(t, feet, crouched, f32::INFINITY))
+    swung_at(t, book, feet, tick) || shot_at(t, feet, crouched, tick)
 }
 
-/// Is this player at work on the piece at `at`: fresh from a swing within
-/// arm's length of it, or from a shot?
-pub fn breaks(t: &Track, at: [f32; 2], tick: u32) -> bool {
-    let recent = |when: Option<u32>| when.is_some_and(|a| tick.wrapping_sub(a) < ALARM_TICKS);
-    let d = (t.pos[0] - at[0]).hypot(t.pos[2] - at[1]);
+/// [`struck_at`], its swing alone.
+pub fn swung_at(t: &Track, book: &Book, feet: [f32; 3], tick: u32) -> bool {
+    lately(t.last_swing, tick) && swing_reaches(t, feet, their_reach(t, book).0)
+}
+
+/// [`struck_at`], its shot alone.
+pub fn shot_at(t: &Track, feet: [f32; 3], crouched: bool, tick: u32) -> bool {
+    lately(t.last_shot, tick) && aims_at(t, feet, crouched, f32::INFINITY)
+}
+
+/// Within the time a blow is answered in.
+pub fn lately(at: Option<u32>, tick: u32) -> bool {
+    at.is_some_and(|a| tick.wrapping_sub(a) < ALARM_TICKS)
+}
+
+/// Is this player at work on the piece at `at`: fresh from a swing that
+/// reaches it, or from a shot, and turned to it when they struck? Not with
+/// somebody who is not mine on that line, no further off than the piece:
+/// the blow was at them, whether or not it got there, and whoever fights a
+/// raider at my wall is no raider.
+pub fn breaks(t: &Track, book: &Book, at: [f32; 2], tick: u32) -> bool {
+    // Anywhere across the piece, a cell wide, or its diagonal.
+    let half = BUILD_CELL_M * 0.75;
+    let struck = |blow: &Blow, far: f32| {
+        let (dx, dz) = (at[0] - blow.pos[0], at[1] - blow.pos[2]);
+        let d = dx.hypot(dz);
+        let (fx, fz) = yaw_dir(blow.yaw);
+        dx * fx + dz * fz > 0.0
+            && (dx * fz - dz * fx).abs() <= half
+            && d <= far
+            && blow.body_m > d + BUILD_CELL_M
+    };
+    // What it does not know the reach of may have any.
+    let arm = match their_reach(t, book).0 {
+        reach if reach > 0.0 => (reach + SWING_SLACK_M + half).min(BREAK_M),
+        _ => BREAK_M,
+    };
     t.species == Species::Player
         && t.visible
         && t.active()
-        && ((recent(t.last_swing) && d <= BREAK_M) || (recent(t.last_shot) && d <= RAID_M))
+        && ((lately(t.last_swing, tick) && struck(&t.swing, arm))
+            || (lately(t.last_shot, tick) && struck(&t.shot, RAID_M)))
 }
 
-/// A player swinging or shooting beside my base while it is being struck:
-/// the raid is an attack on me, answered as one from within a chase of it.
-/// One further off is too far to close on before the fight is let go; the
-/// way home is the mind's.
-fn raiding(t: &Track, kit: &Kit, me: [f32; 3], tick: u32) -> bool {
-    let recent = |at: Option<u32>| at.is_some_and(|a| tick.wrapping_sub(a) < ALARM_TICKS);
+/// A player swinging or shooting beside my base while it is being struck,
+/// and seen at work on it ([`breaks`], held as a grudge): the raid is an
+/// attack on me, answered as one from within a chase of it. One further off
+/// is too far to close on before the fight is let go; the way home is the
+/// mind's.
+fn raiding(t: &Track, tracks: &Tracks, kit: &Kit, me: [f32; 3], tick: u32) -> bool {
     kit.raided.is_some_and(|[hx, hz]| {
         t.species == Species::Player
-            && (recent(t.last_swing) || recent(t.last_shot))
+            && tracks.grudged(t.id, tick)
+            && (lately(t.last_swing, tick) || lately(t.last_shot, tick))
             && (t.pos[0] - hx).hypot(t.pos[2] - hz) <= RAID_M
             && flat(me, t.pos) <= CHASE_M
     })
@@ -3213,6 +3253,10 @@ mod tests {
             dealt: 0,
             last_swing: None,
             last_shot: None,
+            swing: Blow::NONE,
+            shot: Blow::NONE,
+            raided: None,
+            died: None,
             aiming_at_me: false,
             visible: true,
         }
@@ -3275,9 +3319,10 @@ mod tests {
         );
     }
 
-    /// A player swinging beside my base while it is being struck is an
+    /// A raider swinging beside my base while it is being struck is an
     /// attack on me, from wherever I see it; not before the base is struck,
-    /// not one further off it, and not one I already found I cannot reach.
+    /// not one further off it, not one I already found I cannot reach, and
+    /// not somebody never seen at the walls.
     #[test]
     fn a_raid_on_my_base_is_an_attack_on_me() {
         let book = book();
@@ -3285,6 +3330,7 @@ mod tests {
         let mut tracks = Tracks::new();
         tracks.stand(raider, [0.0, 0.0, 8.0], true);
         tracks.on_swing(raider, 5);
+        tracks.grudge(raider, 5);
         let kit = |raided: Option<[f32; 2]>| Kit {
             book: &book,
             melee: Some((0, wire("Wooden Spear"))),
@@ -3306,6 +3352,10 @@ mod tests {
         assert_eq!(combat.attacker(&tracks, &kit(None), me, 10), None);
         let home = Some([0.0, 0.0]);
         assert_eq!(combat.attacker(&tracks, &kit(home), me, 10), Some(raider));
+        let mut passer = Tracks::new();
+        passer.stand(raider, [0.0, 0.0, 8.0], true);
+        passer.on_swing(raider, 5);
+        assert_eq!(combat.attacker(&passer, &kit(home), me, 10), None);
         assert_eq!(
             combat.attacker(&tracks, &kit(home), me, 5 + ALARM_TICKS),
             None,
@@ -3344,6 +3394,7 @@ mod tests {
         let mut tracks = Tracks::new();
         tracks.stand(raider, [0.0, 0.0, 8.0], true);
         tracks.on_swing(raider, 5);
+        tracks.grudge(raider, 5);
         let kit = Kit {
             book: &book,
             melee: Some((0, wire("Wooden Spear"))),
@@ -3389,6 +3440,7 @@ mod tests {
         let mut tracks = Tracks::new();
         tracks.stand(raider, [0.0, 0.0, 8.0], true);
         tracks.on_swing(raider, 5);
+        tracks.grudge(raider, 5);
         let kit = |home_ground: bool| Kit {
             book: &book,
             melee: Some((0, wire("Wooden Spear"))),
@@ -3557,17 +3609,79 @@ mod tests {
         assert_eq!(opportunist().opening(&tracks, &kit, me, later), Some(7));
     }
 
-    /// Swinging at my wall is a raid; swinging at a tree by it is not.
+    /// Swinging at my wall is a raid; swinging at a tree by it is not, nor is
+    /// a look at the wall after.
     #[test]
     fn a_swing_at_the_wall_is_told_from_one_at_the_trees() {
+        let book = book();
         let mut tracks = Tracks::new();
         tracks.stand(7, [2.0, 0.0, 0.0], true);
-        let t = tracks.track_mut(7).unwrap();
-        assert!(!breaks(t, [0.0, 0.0], 10), "only standing there");
-        t.last_swing = Some(9);
-        assert!(breaks(t, [0.0, 0.0], 10));
-        assert!(!breaks(t, [9.0, 0.0], 10));
-        assert!(!breaks(t, [0.0, 0.0], 9 + ALARM_TICKS));
+        let (west, east) = (yaw_toward(-1.0, 0.0), yaw_toward(1.0, 0.0));
+        let at =
+            |tracks: &Tracks, x: f32, tick| breaks(tracks.get(7).unwrap(), &book, [x, 0.0], tick);
+        tracks.face(7, west);
+        assert!(!at(&tracks, 0.0, 10), "only standing there");
+        tracks.on_swing(7, 9);
+        assert!(at(&tracks, 0.0, 10));
+        assert!(!at(&tracks, -9.0, 10));
+        assert!(!at(&tracks, 0.0, 9 + ALARM_TICKS));
+        tracks.face(7, east);
+        assert!(
+            at(&tracks, 0.0, 10),
+            "it was at the wall, wherever it looks"
+        );
+        tracks.on_swing(7, 10);
+        tracks.face(7, west);
+        assert!(!at(&tracks, 0.0, 11), "a tree the other way");
+    }
+
+    /// A raider at my wall, and somebody behind them who fights them there,
+    /// with a spear and then with a bow: only the raider is at the wall,
+    /// dead or alive.
+    #[test]
+    fn who_fights_a_raider_at_my_wall_is_no_raider() {
+        let book = book();
+        let (raider, helper) = (7, 8);
+        let north = yaw_toward(0.0, -1.0);
+        let mut tracks = Tracks::new();
+        tracks.stand(raider, [1.0, 0.0, 0.6], true);
+        tracks.stand(helper, [1.0, 0.0, 2.4], true);
+        for id in [raider, helper] {
+            tracks.face(id, north);
+            tracks.track_mut(id).unwrap().held = Some(wire("Wooden Spear"));
+        }
+        let tick = tracks.get(helper).unwrap().last_seen;
+        tracks.on_swing(raider, tick);
+        tracks.on_swing(helper, tick);
+        let at = |tracks: &Tracks, id| breaks(tracks.get(id).unwrap(), &book, [0.0, 0.0], tick);
+        assert!(at(&tracks, raider) && !at(&tracks, helper));
+        // Down before the news of the shot that did it.
+        tracks.track_mut(helper).unwrap().last_swing = None;
+        tracks.on_death(raider, tick);
+        tracks.on_shot(helper, (north, 128), 0, 900, tick);
+        assert!(!at(&tracks, helper));
+        tracks.stand(raider, [9.0, 0.0, 0.6], true);
+        tracks.on_shot(helper, (north, 128), 0, 900, tick);
+        assert!(at(&tracks, helper), "nobody but the wall in front");
+    }
+
+    /// Running in at a raider and swinging early: the swing gets to neither
+    /// them nor the wall, on their line or a step off it.
+    #[test]
+    fn a_swing_that_falls_short_of_my_wall_is_not_at_it() {
+        let book = book();
+        let (raider, helper) = (7, 8);
+        for (x, z, held) in [(0.0, 4.0, "Wooden Spear"), (1.0, 4.2, "Stone Hatchet")] {
+            let mut tracks = Tracks::new();
+            tracks.stand(raider, [0.0, 0.0, 1.0], true);
+            tracks.stand(helper, [x, 0.0, z], true);
+            tracks.face(helper, yaw_toward(0.0, -1.0));
+            tracks.track_mut(helper).unwrap().held = Some(wire(held));
+            let tick = tracks.get(helper).unwrap().last_seen;
+            tracks.on_swing(helper, tick);
+            let t = tracks.get(helper).unwrap();
+            assert!(!breaks(t, &book, [0.0, 0.0], tick), "{held}");
+        }
     }
 
     fn spear_kit(book: &Book, town: Town) -> Kit<'_> {
@@ -3604,6 +3718,8 @@ mod tests {
         };
         catalog.set(0, b"F1 Grenade", row).unwrap();
         catalog.count = 1;
+        // Ticks the client's list is without it, mid startle: a resync.
+        let blink = std::cell::Cell::new(0);
         let runs = |east_m: f32, cond: u16, skipped: u32| {
             let mut core = Box::new(ClientCore::new(1, 1, 0));
             core.catalog = catalog;
@@ -3625,6 +3741,12 @@ mod tests {
             let body = EntityState::default();
             let mut combat = Combat::new(Temperament::Defensive);
             for tick in 10..10 + STARTLE_TICKS {
+                if (14..=14 + blink.get()).contains(&tick) {
+                    let back: &[_] = if tick < 14 + blink.get() { &[] } else { &recs };
+                    let n = protocol::encode_event_gitem_sync(true, back, &mut buf).unwrap();
+                    core.on_stream(&buf[..n]).unwrap();
+                    assert_eq!(core.ground_items().len(), back.len());
+                }
                 let a = combat.assess(&mut core, &body, &tracks, &mut route, &kit, tick);
                 assert_eq!(a, Assess::Calm, "startled, at {tick}");
             }
@@ -3633,6 +3755,9 @@ mod tests {
             combat.retreat().map(|(_, away)| away)
         };
         let away = runs(2.0, 60, 0).expect("it runs");
+        blink.set(1);
+        assert_eq!(runs(2.0, 60, 0), Some(away), "off the list for a tick");
+        blink.set(0);
         assert_eq!(runs(2.0, 60, 2), Some(away), "two snapshots lost");
         assert!(
             off(away, yaw_toward(-1.0, 0.0)) <= GLANCE_CONE,

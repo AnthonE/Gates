@@ -880,6 +880,10 @@ mod tests {
             dealt: 0,
             last_swing: None,
             last_shot: None,
+            swing: crate::agent::tracks::Blow::NONE,
+            shot: crate::agent::tracks::Blow::NONE,
+            raided: None,
+            died: None,
             aiming_at_me: false,
             visible: true,
         };

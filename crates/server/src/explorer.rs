@@ -4107,7 +4107,7 @@ impl Survivor {
                     && t.visible
                     && !self.combat.shuns(t.id, tick)
                     && !sim_core::town::safe(town, t.pos[0], t.pos[2])
-                    && convoy::raids(t, &self.tracks, &self.book, tick)
+                    && convoy::raids(t, tick)
             })
             .map(|t| t.id)
             .next()
@@ -5080,6 +5080,18 @@ impl Survivor {
         self.senses.heal_mates = mask;
         self.senses.revive_mates = revive;
         self.senses.bag_mates = bags;
+    }
+
+    /// `striker` swung or shot just now: noted when that was at a convoy's
+    /// beast.
+    fn beast_struck_at(&mut self, striker: u32, tick: u32) {
+        let at_beast = self
+            .tracks
+            .get(striker)
+            .is_some_and(|t| convoy::strikes(t, &self.tracks, &self.book, tick));
+        if at_beast {
+            self.tracks.raided(striker, tick);
+        }
     }
 
     /// `swinger` swung just now: noted when they are bare and a teammate
@@ -6505,7 +6517,7 @@ impl Survivor {
         for (out, t) in raiders.iter_mut().zip(
             self.tracks
                 .suspects()
-                .filter(|t| combat::breaks(t, at, tick)),
+                .filter(|t| combat::breaks(t, &self.book, at, tick)),
         ) {
             *out = t.id;
         }
@@ -9632,9 +9644,11 @@ impl Survivor {
                 None => matches!(temperament, Temperament::Opportunist | Temperament::Kos),
                 Some(soc) => {
                     if let Some(home) = self.patrol_centre() {
-                        self.bases.feuds(&self.tracks, home, tick);
+                        let floor = |at| raid::on_floor(core, at);
+                        let whole = |at| doors::unbroken(core, at);
+                        self.bases.feuds(&self.tracks, home, floor, whole, tick);
                     }
-                    soc.role == society::Role::Guard && self.bases.any_feud()
+                    soc.role == society::Role::Guard && self.bases.any_feud(tick)
                 }
             };
             // A patrol that could not reach its posts is not offered again
@@ -10259,6 +10273,7 @@ impl Survivor {
                 self.shot_at = Some(tick);
             }
             self.tracks.on_shot(shooter, (yaw, pitch), speed, low, tick);
+            self.beast_struck_at(shooter, tick);
         }
         // A reload the server turned down (busy, full, nothing to load):
         // the next ask waits out its own retry either way.
@@ -10270,6 +10285,7 @@ impl Survivor {
                 self.combat.swung(tick);
             }
             self.tracks.on_swing(swinger, tick);
+            self.beast_struck_at(swinger, tick);
             self.mate_swung_at(core, swinger, tick);
         }
         while let Some(i) = core.pop_impact() {
@@ -12584,28 +12600,87 @@ mod tests {
         assert!(!swing(&mut bot, 438, false), "the second went unanswered");
     }
 
-    /// A ladder across its way does not take an agent up it: it walks
-    /// through on its feet, and caught on the rungs it lets go.
+    /// An escort answers whoever shot at the beasts, and lets be a helper who
+    /// shot an ambusher across them: with the ambusher dead of it, and with
+    /// the helper turned to look along the beasts after a shot elsewhere.
+    #[test]
+    fn an_escort_lets_be_whoever_shot_the_ambusher() {
+        let (mut bot, _, _) = fixture();
+        let core = bot.core.take().unwrap();
+        let town = core.haven().town;
+        let (x, z) = (town.x + 400.0, town.z);
+        let body = EntityState {
+            qx: (x / POS_XZ_Q) as i32,
+            qz: (z / POS_XZ_Q) as i32,
+            ..Default::default()
+        };
+        let (helper, ambusher) = (3, 4);
+        let beast = sim_core::mob::mob_id(sim_core::mob::CARRIER_SLOT0);
+        let (east, north) = (yaw_toward(1.0, 0.0), yaw_toward(0.0, -1.0));
+        let foe = |shot: u16, at: [f32; 3], bot: &mut Survivor| {
+            bot.tracks.stand(beast, [x, 0.0, z - 6.0], true);
+            bot.tracks.stand(ambusher, at, true);
+            bot.tracks.stand(helper, [x, 0.0, z], true);
+            bot.tracks.face(helper, north);
+            let tick = bot.tracks.get(helper).unwrap().last_seen;
+            bot.tracks.on_shot(helper, (shot, 128), 0, 900, tick);
+            bot.beast_struck_at(helper, tick);
+            bot.tracks.on_death(ambusher, tick);
+            bot.tracks.face(helper, north);
+            bot.convoy_foe(&core, &body, tick + 1)
+        };
+        let across = [x, 0.0, z - 12.0];
+        assert_eq!(foe(north, across, &mut bot), None, "dead beyond the beast");
+        let aside = [x + 9.0, 0.0, z];
+        assert_eq!(foe(east, aside, &mut bot), None, "dead off to the side");
+        assert_eq!(foe(north, aside, &mut bot), Some(helper), "at the beast");
+    }
+
+    /// A ladder across its way does not take an agent up it, in a doorway
+    /// either: it walks through on its feet, and caught on the rungs it lets
+    /// go.
     #[test]
     fn a_ladder_in_the_way_is_walked_past_and_not_climbed() {
         use sim_core::deploy::{DeployContent, DeployRec, ARCH_LADDER, PLACE_ANY};
         let mut core = Box::new(ClientCore::new(SEED, 7, 0));
         let mut buf = [0; protocol::MAX_EVENT_MSG_BYTES];
+        use sim_core::build::LOC_EDGE_ZLO;
         let mut dc = DeployContent::probe_fixture();
         dc.defs[2].arch = ARCH_LADDER;
         dc.defs[2].placement = PLACE_ANY;
         let (n, _) = protocol::encode_event_deploy_defs(&dc, 0, 0, &mut buf).unwrap();
         core.on_stream(&buf[..n]).unwrap();
-        let ladder = DeployRec {
+        let haven = terrain::haven(SEED);
+        let (x, _) = sim_core::deploy::cell_center(682, 682);
+        // Flush to a doorway at the cell's near edge.
+        let z = 682.0 * sim_core::build::BUILD_CELL_M;
+        core.piece_defs.piece_count = 1;
+        core.piece_defs.pieces[0].shape = sim_core::build::SHAPE_DOORWAY;
+        core.piece_defs_have = 1;
+        let doorway = sim_core::build::PieceRec {
             cx: 682,
             cz: 682,
+            loc: LOC_EDGE_ZLO,
+            id: 1,
+            bld: 1,
+            sock: sim_core::sock::from_grid(682, 682, 682, 682, LOC_EDGE_ZLO).unwrap(),
+            ..Default::default()
+        };
+        let frame = sim_core::build::grid_frame(SEED, &haven, 682, 682);
+        let n = protocol::event::encode_event_piece_placed(&doorway, &frame, &mut buf).unwrap();
+        core.on_stream(&buf[..n]).unwrap();
+        assert_eq!(core.pieces.entries().len(), 1);
+        let (cx, cz, ox, oz) = sim_core::footprint::quantize(x, z - 0.2).unwrap();
+        let pose = sim_core::footprint::Pose { ox, oz, yaw: 0 };
+        let ladder = DeployRec {
+            cx,
+            cz,
             row: 2,
+            pose,
             ..DeployRec::default()
         };
         let n = protocol::encode_event_deploy_placed(&ladder, &mut buf).unwrap();
         core.on_stream(&buf[..n]).unwrap();
-        let haven = terrain::haven(SEED);
-        let (x, z) = sim_core::deploy::cell_center(682, 682);
         let walk = |heedless: bool| {
             let mut occ = sim_core::occupy::Scratch::barren();
             let mut body = sim_core::movement::Body::at(SEED, &haven, x, z - 1.0);

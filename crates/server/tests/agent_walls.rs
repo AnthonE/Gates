@@ -7293,6 +7293,94 @@ fn stage_strangers_base(h: &mut Harness, at: (f32, f32), stone: bool) -> (u16, u
     (bx, bz)
 }
 
+/// A stranger leans a ladder on the back wall of a base whose yard is still
+/// bare ground, where its bench goes. The builder walks out behind it, takes
+/// the ladder down and pockets it, and the bench goes in.
+#[test]
+fn a_ladder_leaned_on_the_yard_comes_down_and_the_bench_goes_in() {
+    use server::agent::build::{Milestone, YARD};
+    use sim_core::build::LOC_PLANE;
+    use sim_core::deploy::{ARCH_LADDER, ARCH_WORKBENCH};
+
+    let mut h = Harness::new(false);
+    let content = common::content();
+    let stack = |id: &str, count: u16| sim_core::gather::ItemStack {
+        count,
+        ..common::stack(&content, id)
+    };
+    h.until(5, |_| false);
+    let mut kit = vec![stack("item.wood", 1000); 5];
+    kit.extend(vec![stack("item.stone", 1000); 7]);
+    kit.push(stack("item.cloth", 60));
+    kit.push(stack("item.metal_frags", 100));
+    h.stage(|p| {
+        for (i, s) in kit.iter().enumerate() {
+            p.inv[HOTBAR_SLOTS + i] = *s;
+        }
+    });
+    let walled = h.until(20_000, |b| {
+        b.builder().survey().hearth && b.builder().survey().milestone > Milestone::Doors
+    });
+    assert!(walled, "no base: {}", h.explain());
+    let plan = h.bot.builder().plan().expect("a plot");
+    let (cx, cz) = (
+        plan.cx.checked_add_signed(i16::from(YARD.0)).unwrap(),
+        plan.cz.checked_add_signed(i16::from(YARD.1)).unwrap(),
+    );
+    let (x, z) = sim_core::deploy::cell_center(cx, cz);
+    h.with_puppet();
+    h.until(2, |_| false);
+    let ladder = stack("item.ladder_wood", 1);
+    let to = |h: &mut Harness, x: f32, z: f32| {
+        for core in [&mut h.shard, &mut h.replay] {
+            let haven = core.world.haven;
+            let p = core
+                .world
+                .players
+                .iter_mut()
+                .find(|p| p.active && p.id == PUPPET)
+                .unwrap();
+            p.body = sim_core::movement::Body::at(SEED, &haven, x, z);
+            p.inv[0] = ladder;
+        }
+    };
+    to(&mut h, x, z - 1.0);
+    let defs = &h.shard.world.deploy.defs;
+    let row = defs.iter().position(|d| d.arch == ARCH_LADDER).unwrap() as u16;
+    let (dx, dz, ox, oz) = sim_core::footprint::quantize(x, z + 1.2).unwrap();
+    h.puppet_act(ActionMsg::Deploy {
+        row,
+        cx: dx,
+        cz: dz,
+        level: 0,
+        loc: LOC_PLANE,
+        pose: sim_core::footprint::Pose { ox, oz, yaw: 0 },
+    });
+    let stands = |h: &Harness, arch: u8| {
+        let w = &h.shard.world;
+        w.deploys
+            .entries()
+            .iter()
+            .any(|d| (d.cx, d.cz) == (cx, cz) && w.deploy.defs[usize::from(d.row)].arch == arch)
+    };
+    assert!(stands(&h, ARCH_LADDER), "the ladder went up");
+    // Its hand is empty again, and it is nowhere near.
+    to(&mut h, x + 300.0, z - 300.0);
+
+    let bench = h.until(30_000, |b| {
+        b.core()
+            .is_some_and(|c| b.builder().stations(c).bench.is_some())
+    });
+    assert!(
+        bench,
+        "no bench: {:?} {:?} {}",
+        h.bot.builder().survey(),
+        h.bot.builder().stats,
+        h.explain()
+    );
+    assert!(stands(&h, ARCH_WORKBENCH) && !stands(&h, ARCH_LADDER));
+}
+
 /// A stranger's base in front of it: two cells in stone, a wooden door on
 /// the face towards it, a box of fragments inside, nobody home. With three
 /// satchels in the pack it sees the door is the weak face (two satchels by

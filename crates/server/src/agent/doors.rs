@@ -744,6 +744,28 @@ pub fn indoors(core: &ClientCore, at: [f32; 2]) -> bool {
 /// line from `a` to `b`: one with a teammate a few metres off, but on the
 /// other side of it.
 pub fn walled_between(core: &ClientCore, a: [f32; 2], b: [f32; 2]) -> bool {
+    stands_between(core, a, b, |door| door == Some(false))
+}
+
+/// Walls round `at` with no hole in them its lines out find: a doorway has
+/// its door hung, open or shut.
+pub fn unbroken(core: &ClientCore, at: [f32; 2]) -> bool {
+    (0..16u16).all(|k| {
+        // Off the grid's own lines, which run into corners.
+        let (fx, fz) = yaw_dir((k << 12) + 0x300);
+        let out = [at[0] + fx * 12.0, at[1] + fz * 12.0];
+        stands_between(core, at, out, |door| door.is_some())
+    })
+}
+
+/// [`walled_between`], with what counts of a doorway given its door: none,
+/// or whether it is open.
+fn stands_between(
+    core: &ClientCore,
+    a: [f32; 2],
+    b: [f32; 2],
+    counts: impl Fn(Option<bool>) -> bool,
+) -> bool {
     let have = core.piece_defs_have;
     core.pieces.entries().iter().any(|r| {
         if r.level != 0 || u16::from(r.row) >= have {
@@ -784,7 +806,7 @@ pub fn walled_between(core: &ClientCore, a: [f32; 2], b: [f32; 2]) -> bool {
         if matches!(shape, SHAPE_DOORWAY | SHAPE_FRAME) {
             let (cx, cz, level, loc) = r.target();
             let addr = OpAddr { cx, cz, level, loc };
-            door_open(core, addr) == Some(false)
+            counts(door_open(core, addr))
         } else {
             true
         }
@@ -1001,6 +1023,8 @@ impl Leave {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sim_core::build::{PieceRec, SHAPE_WALL};
+    use sim_core::deploy::{DeployContent, DeployRec};
 
     /// A body on a door's sill steps off it, toward where it is going; one
     /// clear of it, or beside it, stays where it is.
@@ -1028,5 +1052,63 @@ mod tests {
         assert_eq!(step(5.0, 0.0, -0.5), Some(yaw_toward(0.0, -1.0)));
         assert_eq!(step(5.0, 0.0, 1.0), None);
         assert_eq!(step(5.0, 1.0, 0.1), None);
+    }
+
+    /// A room is whole with its door open or shut, and is not with the door
+    /// or a wall gone.
+    #[test]
+    fn a_hole_in_the_walls_is_told_from_an_open_door() {
+        const SEED: u64 = 7;
+        let haven = sim_core::terrain::haven(SEED);
+        let whole = |walls: usize, door: Option<bool>| {
+            let mut core = Box::new(ClientCore::new(SEED, 1, 0));
+            let mut buf = [0; protocol::MAX_EVENT_MSG_BYTES];
+            let dc = DeployContent::probe_fixture();
+            let (n, _) = protocol::encode_event_deploy_defs(&dc, 0, 0, &mut buf).unwrap();
+            core.on_stream(&buf[..n]).unwrap();
+            core.piece_defs.piece_count = 2;
+            core.piece_defs.pieces[0].shape = SHAPE_DOORWAY;
+            core.piece_defs.pieces[1].shape = SHAPE_WALL;
+            core.piece_defs_have = 2;
+            let edges = [
+                (682, 682, LOC_EDGE_ZLO),
+                (682, 682, LOC_EDGE_XLO),
+                (683, 682, LOC_EDGE_XLO),
+                (682, 683, LOC_EDGE_ZLO),
+            ];
+            for (i, (cx, cz, loc)) in edges.into_iter().take(1 + walls).enumerate() {
+                let piece = PieceRec {
+                    cx,
+                    cz,
+                    loc,
+                    row: u8::from(i > 0),
+                    id: 1 + i as u32,
+                    bld: 1,
+                    sock: sim_core::sock::from_grid(682, 682, cx, cz, loc).unwrap(),
+                    ..Default::default()
+                };
+                let frame = sim_core::build::grid_frame(SEED, &haven, 682, 682);
+                let n = protocol::event::encode_event_piece_placed(&piece, &frame, &mut buf);
+                core.on_stream(&buf[..n.unwrap()]).unwrap();
+            }
+            if let Some(open) = door {
+                let door = DeployRec {
+                    cx: 682,
+                    cz: 682,
+                    loc: LOC_EDGE_ZLO,
+                    row: 2,
+                    open,
+                    ..DeployRec::default()
+                };
+                let n = protocol::encode_event_deploy_placed(&door, &mut buf).unwrap();
+                core.on_stream(&buf[..n]).unwrap();
+            }
+            let (x, z) = sim_core::deploy::cell_center(682, 682);
+            assert_eq!(core.pieces.entries().len(), 1 + walls);
+            unbroken(&core, [x + 0.3, z - 0.4])
+        };
+        assert!(whole(3, Some(false)) && whole(3, Some(true)));
+        assert!(!whole(3, None), "its door is gone");
+        assert!(!whole(2, Some(false)), "a wall is gone");
     }
 }

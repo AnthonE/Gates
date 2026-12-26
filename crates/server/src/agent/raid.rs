@@ -67,6 +67,15 @@ pub const BASE_MERGE_M: f32 = 15.0;
 pub const NEAR_BASE_M: f32 = 25.0;
 /// A base this near home is no raider's ([`Bases::feuds`]).
 const FEUD_KEEP_M: f32 = 80.0;
+/// Not seen on a base's floor for this long, whoever is seen there again is
+/// back: longer than it takes to empty one. A visit with a swing or a shot
+/// [`AT_PEACE_TICKS`] before or during it is no visit home.
+const VISIT_TICKS: u32 = 600 * TICK_HZ;
+const AT_PEACE_TICKS: u32 = 10 * TICK_HZ;
+/// How many of those who struck home are kept a base.
+const DWELLER_ROWS: usize = 4;
+/// Not seen at home for this long, they may have moved.
+const DWELT_TICKS: u32 = 3600 * TICK_HZ;
 /// Watched this long with nobody awake seen about it: offline-looking.
 pub const OFFLINE_TICKS: u32 = 300 * TICK_HZ;
 /// At most this many satchels is a weak face; at most this many blows of
@@ -157,11 +166,34 @@ pub struct Base {
     /// A face it brought down, and down still as far as the eyes know: the
     /// way back in.
     pub open: Option<Face>,
-    /// Whoever struck home was seen about it since.
-    pub feud: bool,
+    /// Whoever struck home, seen at home here ([`Bases::feuds`]).
+    pub dwellers: [Option<Dweller>; DWELLER_ROWS],
+}
+
+/// Somebody who struck home, seen on a base's floor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dweller {
+    id: u32,
+    last: u32,
+    /// Here at peace on a visit before this one.
+    before: bool,
+    /// Struck at something this visit, or stood by a hole in the walls.
+    thief: bool,
+    /// Asleep there, or there at peace twice: it is theirs, and not one they
+    /// rob or run past.
+    lives: bool,
+    asleep: bool,
 }
 
 impl Base {
+    /// Somebody who struck home lives here, as far as the eyes know.
+    pub fn feud(&self, tick: u32) -> bool {
+        self.dwellers
+            .iter()
+            .flatten()
+            .any(|d| d.lives && tick.wrapping_sub(d.last) < DWELT_TICKS)
+    }
+
     /// Whether its owner is about, as the watch has it: somebody awake
     /// near it lately (and not asleep in it since), somebody asleep in it,
     /// a long watch with nobody awake, or too short a watch to say.
@@ -359,10 +391,12 @@ impl Bases {
         i
     }
 
-    /// A raid on base `i` began or came to nothing at `tick`.
+    /// A raid on base `i` began or came to nothing at `tick`. One raid
+    /// answers one sighting: another for cause wants them seen there again.
     pub fn tried(&mut self, i: usize, tick: u32) {
         if let Some(b) = self.bases.get_mut(i) {
             b.tried = Some(tick);
+            b.dwellers = [None; DWELLER_ROWS];
         }
     }
 
@@ -385,24 +419,93 @@ impl Bases {
         }
     }
 
-    /// The bases whoever struck home was seen about, `home` being where that
-    /// is: one beside it is the crew's own or its guild's, or only stands in
-    /// their way there.
-    pub fn feuds(&mut self, tracks: &Tracks, home: [f32; 2], tick: u32) {
-        for t in tracks.seen().filter(|t| t.visible && t.active()) {
-            if !tracks.feuding(t.id, tick) {
+    /// Where whoever struck home lives, `home` being where that is: a base
+    /// beside it is the crew's own or its guild's. Being near a base is no
+    /// sign of living there, so only one on its `floor` counts: asleep, or
+    /// on two visits with nothing struck and its walls `whole` round them.
+    /// A raider robs a base through the hole they made in it. Forgotten with
+    /// the blow it answers.
+    pub fn feuds(
+        &mut self,
+        tracks: &Tracks,
+        home: [f32; 2],
+        floor: impl Fn([f32; 2]) -> bool,
+        whole: impl Fn([f32; 2]) -> bool,
+        tick: u32,
+    ) {
+        let since = |at: u32, within| tick.wrapping_sub(at) < within;
+        for d in self.bases.iter_mut().flat_map(|b| b.dwellers.iter_mut()) {
+            *d = d.filter(|d| tracks.feuding(d.id, tick) && since(d.last, DWELT_TICKS));
+        }
+        for t in tracks.seen() {
+            let at = [t.pos[0], t.pos[2]];
+            if !t.visible
+                || t.species != Species::Player
+                || t.dead
+                || !(t.sleeping || t.active())
+                || !floor(at)
+            {
                 continue;
             }
-            for b in self.bases.iter_mut().filter(|b| b.used) {
-                let far = |p: [f32; 2]| (b.at[0] - p[0]).hypot(b.at[1] - p[1]);
-                b.feud |= far([t.pos[0], t.pos[2]]) <= NEAR_BASE_M && far(home) > FEUD_KEEP_M;
+            let off = |b: &Base, p: [f32; 2]| (b.at[0] - p[0]).hypot(b.at[1] - p[1]);
+            let Some(b) = self
+                .bases
+                .iter_mut()
+                .filter(|b| b.used && off(b, at) <= NEAR_BASE_M)
+                .min_by(|a, b| off(a, at).total_cmp(&off(b, at)))
+                .filter(|b| off(b, home) > FEUD_KEEP_M)
+            else {
+                continue;
+            };
+            if !tracks.feuding(t.id, tick) {
+                // Somebody else's bed: whoever stood about in there is a guest
+                // or a thief.
+                if t.sleeping {
+                    for d in b.dwellers.iter_mut() {
+                        *d = d.filter(|d| d.asleep);
+                    }
+                }
+                continue;
             }
+            // Each by what it was itself seen doing: they may be two.
+            let rows = &b.dwellers;
+            let row = rows
+                .iter()
+                .position(|d| d.is_some_and(|d| d.id == t.id))
+                .or_else(|| rows.iter().position(Option::is_none))
+                .or_else(|| {
+                    (0..DWELLER_ROWS)
+                        .max_by_key(|&i| rows[i].map_or(0, |d| tick.wrapping_sub(d.last)))
+                })
+                .unwrap_or(0);
+            let new = Dweller {
+                id: t.id,
+                last: tick,
+                before: false,
+                thief: false,
+                lives: false,
+                asleep: false,
+            };
+            let mut d = rows[row].filter(|d| d.id == t.id).unwrap_or(new);
+            if !since(d.last, VISIT_TICKS) {
+                (d.before, d.thief) = (!d.thief, false);
+            }
+            let fought = [t.last_swing, t.last_shot]
+                .into_iter()
+                .flatten()
+                .any(|when| since(when, AT_PEACE_TICKS));
+            d.last = tick;
+            d.asleep |= t.sleeping;
+            // Asked of the walls only while it could matter.
+            d.thief |= fought || (!d.lives && !t.sleeping && !whole(at));
+            d.lives |= t.sleeping || (d.before && !d.thief);
+            b.dwellers[row] = Some(d);
         }
     }
 
     /// It knows where somebody who struck its home lives.
-    pub fn any_feud(&self) -> bool {
-        self.iter().any(|b| b.feud)
+    pub fn any_feud(&self, tick: u32) -> bool {
+        self.iter().any(|b| b.feud(tick))
     }
 
     /// Look at the next few mirror records: a wall, doorway or door at
@@ -636,7 +739,7 @@ impl Bases {
         let mut best: Option<(u32, f32, usize, Face, Breach)> = None;
         for (i, b) in self.bases.iter().enumerate() {
             if !b.used
-                || (means.cause && !b.feud)
+                || (means.cause && !b.feud(tick))
                 || b.tried
                     .is_some_and(|t| tick.wrapping_sub(t) < RAID_RETRY_TICKS)
             {
@@ -694,12 +797,23 @@ impl Bases {
     ) -> bool {
         let b = &self.bases[i];
         b.used
-            && (!means.cause || b.feud)
+            && (!means.cause || b.feud(tick))
             && b.tried
                 .is_none_or(|t| tick.wrapping_sub(t) >= RAID_RETRY_TICKS)
             && (b.at[0] - from[0]).hypot(b.at[1] - from[1]) <= RAID_TRIP_M
             && cheapest(b, means).is_some_and(|(_, way)| worth(temperament, way, b.offline(tick)))
     }
+}
+
+/// Is there a built floor under this spot?
+pub fn on_floor(core: &ClientCore, [x, z]: [f32; 2]) -> bool {
+    let cols = core.pieces.cols();
+    let c = sim_core::build::BUILD_CELL_M;
+    let cell = |v: f32| u16::try_from(sim_core::build::build_cell_of(v)).ok();
+    cell(x).zip(cell(z)).is_some_and(|(cx, cz)| {
+        cols.get(cx, cz)
+            .plane_covers(0, x - f32::from(cx) * c, z - f32::from(cz) * c)
+    }) || cols.hulls().posed_floor(0, x, z).is_some()
 }
 
 /// Which way is out through an edge at `at`: the side whose cell has no
@@ -1514,6 +1628,7 @@ pub fn take_from(core: &ClientCore) -> Option<(u8, u8, u16)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::tracks::Track;
 
     fn satchel(n: u32) -> Means {
         Means {
@@ -1642,8 +1757,7 @@ mod tests {
                 .0,
             2
         );
-        // For cause it is the base of whoever struck home and no other, and
-        // one beside home is never that.
+        // For cause it is the base of whoever struck home and no other.
         let cause = Means {
             cause: true,
             ..means
@@ -1653,19 +1767,106 @@ mod tests {
                 .targets(&cause, Temperament::Opportunist, from, later)
                 .0
         };
-        assert_eq!((n(&bases), bases.any_feud()), (0, false));
-        let mut tracks = Tracks::new();
-        tracks.stand(7, [205.0, 0.0, 100.0], true);
-        bases.feuds(&tracks, [400.0, 100.0], later);
-        assert!(!bases.any_feud(), "only somebody at their own door");
-        tracks.feud(7, later);
-        bases.feuds(&tracks, [240.0, 100.0], later);
-        assert!(!bases.any_feud(), "a base beside home");
-        bases.feuds(&tracks, [400.0, 100.0], later);
-        assert_eq!((n(&bases), bases.bases[b].feud), (1, true));
+        assert_eq!((n(&bases), bases.any_feud(later)), (0, false));
+        bases.bases[b].dwellers[0] = Some(Dweller {
+            id: 7,
+            last: later,
+            before: true,
+            thief: false,
+            lives: true,
+            asleep: false,
+        });
+        assert_eq!((n(&bases), bases.any_feud(later)), (1, true));
         // Out of a trip's reach.
         let far = [100.0 + RAID_TRIP_M + 150.0, 100.0];
         assert_eq!(bases.targets(&means, Temperament::Kos, far, later).0, 0);
+    }
+
+    /// Whose base a village raids: the one its attacker sleeps in, or is at
+    /// peace in on two visits with its walls whole, each attacker by their
+    /// own. Not one they pass, break into, rob or stand about in with its
+    /// owner asleep, nor one beside home; once a sighting, and not for long.
+    #[test]
+    fn a_base_is_an_attackers_only_when_they_are_seen_to_live_there() {
+        let (raider, other, owner) = (7, 6, 8);
+        let home = [400.0, 100.0];
+        let inside = [201.0, 0.0, 100.0];
+        // Somewhere the hole they made is in view from.
+        let hole = [199.0, 0.0, 100.0];
+        // Who is seen, where and when in turn, and what they do there.
+        type Seen = (u32, [f32; 3], u32, fn(&mut Track, u32));
+        let floor = |[x, z]: [f32; 2]| (x - 200.0).hypot(z - 100.0) <= 3.0;
+        let whole = |[x, _]: [f32; 2]| x > 200.0;
+        let lives = |seen: &[Seen], home: [f32; 2]| {
+            let mut bases = Bases::new();
+            let b = bases.base_for(200.0, 100.0, 0);
+            let mut tracks = Tracks::new();
+            for id in [raider, other] {
+                tracks.feud(id, 0);
+            }
+            for &(id, at, tick, how) in seen {
+                tracks.stand(id, at, true);
+                how(tracks.track_mut(id).unwrap(), tick);
+                bases.feuds(&tracks, home, floor, whole, tick);
+            }
+            (bases, tracks, b)
+        };
+        let any = |seen: &[Seen], home| {
+            let last = seen.last().unwrap().2;
+            lives(seen, home).0.any_feud(last)
+        };
+        let still: fn(&mut Track, u32) = |_, _| {};
+        let swings: fn(&mut Track, u32) = |t, tick| t.last_swing = Some(tick);
+        let sleeps: fn(&mut Track, u32) = |t, _| t.sleeping = true;
+        let again = VISIT_TICKS;
+        let by = [210.0, 0.0, 100.0];
+        assert!(!any(
+            &[(raider, by, 0, still), (raider, by, again, still)],
+            home
+        ));
+        assert!(!any(&[(raider, inside, 0, still)], home), "in it once");
+        let struck = [(raider, inside, 0, still), (raider, inside, again, swings)];
+        assert!(!any(&struck, home));
+        let twice = [(raider, inside, 0, still), (raider, inside, again, still)];
+        assert!(any(&twice, home));
+        assert!(!any(&twice, [240.0, 100.0]), "beside home");
+        assert!(any(&[(raider, inside, 0, sleeps)], home));
+
+        // One long robbery is one visit, however long it is watched.
+        let long: Vec<Seen> = (0..=2 * VISIT_TICKS / TICK_HZ)
+            .map(|s| (raider, inside, s * TICK_HZ, still))
+            .collect();
+        assert!(!any(&long, home));
+        // Back for the rest, and once seen by the hole: nor is that a home.
+        for robbed in [
+            [(hole, 0), (inside, TICK_HZ), (inside, again + TICK_HZ)],
+            [(inside, 0), (hole, again), (inside, again + TICK_HZ)],
+        ] {
+            assert!(!any(
+                &robbed.map(|(at, tick)| (raider, at, tick, still)),
+                home
+            ));
+        }
+
+        // Two of them at home at once, one with a fight on.
+        let two: Vec<Seen> = [0, TICK_HZ, again + TICK_HZ, again + 2 * TICK_HZ]
+            .into_iter()
+            .flat_map(|at| [(raider, inside, at, still), (other, inside, at, swings)])
+            .collect();
+        assert!(any(&two, home), "each by their own sightings");
+        let seen: Vec<Seen> = two.iter().copied().filter(|s| s.0 == other).collect();
+        assert!(!any(&seen, home));
+
+        let (mut bases, mut tracks, b) = lives(&twice, home);
+        assert!(!bases.any_feud(again + DWELT_TICKS), "long ago");
+        tracks.stand(owner, inside, true);
+        tracks.track_mut(owner).unwrap().sleeping = true;
+        bases.feuds(&tracks, home, floor, whole, again + 1);
+        assert!(!bases.any_feud(again + 1), "the owner is in bed");
+
+        let (mut bases, _, _) = lives(&twice, home);
+        bases.tried(b, again);
+        assert!(!bases.any_feud(again), "answered");
     }
 
     #[test]

@@ -851,9 +851,7 @@ impl Survivor {
             }
             let with = foe
                 .is_some_and(|f| f.id != t.id && struck_at(t, &self.book, f.pos, f.crouched, tick))
-                || (ambush
-                    && foe.is_none_or(|f| f.id != t.id)
-                    && convoy::raids(t, &self.tracks, &self.book, tick));
+                || (ambush && foe.is_none_or(|f| f.id != t.id) && convoy::raids(t, tick));
             if with && n < friends.len() {
                 friends[n] = t.id;
                 n += 1;
