@@ -19,8 +19,8 @@ const RUN_M: f32 = 800.0;
 /// The meeting place stands this far from home's middle, towards THE GATE:
 /// out of the doors' way, where a visitor comes from.
 const MEET_M: f32 = 16.0;
-/// How far apart they stand there.
-const STAND_M: f32 = 2.5;
+/// How near it the first of them stands.
+const STAND_M: f32 = 2.0;
 /// Somebody this near is asked along; and anybody in earshot is heard.
 const ASK_M: f32 = 15.0;
 const HEAR_M: f32 = 20.0;
@@ -435,12 +435,8 @@ impl Survivor {
             ..Intent::IDLE
         };
         let (to, stop) = match run.leg() {
-            Leg::Rally => {
-                // A place each, in a ring.
-                let [ux, uz] = society::PATROL_POSTS[usize::from(soc.me) % 6];
-                let stand = [run.home[0] + ux * STAND_M, run.home[1] + uz * STAND_M];
-                (stand, 1.5)
-            }
+            // Each stops a little farther out, so they stand about it.
+            Leg::Rally => (run.home, STAND_M + 0.6 * f32::from(soc.me)),
             Leg::There if self.memory.abroad.company == Some(Due::Loot) => {
                 self.end_goal(tick, Outcome::Done);
                 return Intent::IDLE;
@@ -632,8 +628,11 @@ impl Survivor {
         let key = company::who(core, t.id);
         let met = off(run.home, here) <= company::RALLY_M && run.leg() == Leg::Rally;
         let n = run.count(tick);
-        if met && n >= company::GO_LEAST && notes.ask(crew, t.id, key, tick) {
-            let n = voices::count(n);
+        // One with a weapon out is the guards' to speak to first.
+        let armed = self.armed_track(t) && !t.bare;
+        if met && n > 0 && !armed && notes.ask(crew, t.id, key, tick) {
+            // They go with this many or not at all.
+            let n = voices::count(n.max(company::GO_LEAST));
             let place = place_name(core, run.to.place);
             if let Some(line) = place.and_then(|p| self.cue(Cue::Ask, tick, &[n, p])) {
                 notes.greet(key, tick);
@@ -643,12 +642,11 @@ impl Survivor {
             }
             return;
         }
-        // A visitor, at home; the guards have their own word for one armed.
+        // A visitor, at home.
         let Some(home) = self.patrol_centre() else {
             return;
         };
         let visiting = off([t.pos[0], t.pos[2]], home) <= society::WARD_M;
-        let armed = self.armed_track(t) && !t.bare;
         if !visiting || armed || d > greet::HELLO_M || notes.greeted(key, tick) {
             return;
         }

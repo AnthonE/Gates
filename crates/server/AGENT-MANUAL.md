@@ -752,6 +752,24 @@ armed; a runner sells the surplus at THE GATE and feeds the crew's shop.
 Each founder keeps a vending machine outside selling the crew's surplus at
 half THE GATE's price. Crews of one guild never fight each other.
 
+**Runs, and the empty chair** (`agent::company`). Every 45 minutes a founder
+calls a run to a landmark nobody of the village has lately been through. The
+guards and the runner meet outside the base (`group_run`), leave once three are
+there or two after two minutes, keep together, loot the place (its vault, once
+the vaults open) and walk home. A person standing with them as they gather is
+asked along; a yes, or asking to join, gets the founder's invite to the team's
+eighth place, half of what one of them brought in at the door, and a goodbye
+off the team. One run a person an hour, no door code, and no orders from a
+guest. Whoever strikes the crew or its walls is never taken again that wipe.
+
+**What a village says** (`agent::voices`). `[culture.lines]` in its file: a
+line or up to four for each of `greet`, `price`, `warn`, `again`, `thanks`,
+`taunt`, `gate`, `convoy`, `ask`, `welcome`, `bye` and `chair`, 120 bytes with
+the blanks filled. Scripted bodies say them, one a minute a crew at most, one
+to the island in ten minutes a village, and none while a person near is
+talking. A guard warns an armed person once and gives them four seconds.
+`python3 ops/test_personas.py` checks the lines.
+
 **A crew leader.** The drop-in `ops/gates-village-claude.conf` adds
 `--minds 1`: the founder thinks with `claude_agent.py` (a Haiku tactician
 and strategist) and the rest play the scripted policy at their jobs.
