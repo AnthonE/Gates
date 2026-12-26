@@ -415,6 +415,8 @@ pub enum End {
 pub struct Retreat {
     /// Tick of the last renewal.
     pub start: u32,
+    /// Tick it began, or was last given cause: a blow, a flee goal.
+    began: u32,
     /// The world bearing it backs away along.
     pub away: u16,
     /// Where the route is taking it, metres; set on the first frame.
@@ -1001,6 +1003,7 @@ impl Combat {
         self.foe = None;
         self.retreat = Some(Retreat {
             start: tick,
+            began: tick,
             away,
             to: None,
         });
@@ -2509,7 +2512,12 @@ impl Combat {
         let Some(mut r) = self.retreat else {
             return self.over(None, End::Parted);
         };
-        if tracks.pursuer_in_sight(PURSUER_NEAR_M) {
+        // One that has kept near this long and done nothing about it is not
+        // coming: a wolf trotting after a founder walked it backwards for
+        // thirteen minutes, and its crew after it.
+        let shot_at = self.threat.is_some_and(|(_, _, ranged)| ranged);
+        let harmless = tick.wrapping_sub(r.began) >= NO_HARM_TICKS && !shot_at;
+        if !harmless && tracks.pursuer_in_sight(PURSUER_NEAR_M) {
             r.start = tick;
         }
         if tick.wrapping_sub(r.start) >= FLEE_TICKS {
@@ -3631,6 +3639,31 @@ mod tests {
         );
         assert_eq!(runs(2.0, 0, 0), None, "a dud");
         assert_eq!(runs(9.0, 60, 0), None, "too far off to hurt");
+    }
+
+    /// A body that only keeps near is run from for so long: the retreat ends
+    /// with it still in sight, and a blow starts one afresh.
+    #[test]
+    fn a_retreat_from_one_that_does_no_harm_ends() {
+        let book = book();
+        let kit = spear_kit(&book, Town::NONE);
+        let mut tracks = Tracks::new();
+        tracks.reset(1, 1);
+        tracks.place([0.0; 3]);
+        tracks.stand(7, [20.0, 0.0, 0.0], true);
+        let mut core = Box::new(ClientCore::new(1, 1, 0));
+        let mut route = Route::new();
+        let body = EntityState::default();
+        let mut combat = Combat::new(Temperament::Defensive);
+        combat.flee(10, yaw_toward(-1.0, 0.0));
+        for tick in 10..10 + NO_HARM_TICKS {
+            combat.assess(&mut core, &body, &tracks, &mut route, &kit, tick);
+            assert_eq!(combat.mode(), Mode::Escape, "still at {tick}");
+        }
+        for tick in 10 + NO_HARM_TICKS..=10 + NO_HARM_TICKS + FLEE_TICKS {
+            combat.assess(&mut core, &body, &tracks, &mut route, &kit, tick);
+        }
+        assert_ne!(combat.mode(), Mode::Escape);
     }
 
     /// Shot at by a body it has not seen, it does what a person does:

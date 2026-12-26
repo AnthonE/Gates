@@ -5379,7 +5379,7 @@ impl server::mind::DecisionSource for VisitWhenOffered {
 }
 
 /// THE GATE's SALVAGE stall buys wood for junk: carrying 3000, the agent
-/// walks to its counter and sells all but two lots of a thousand.
+/// walks to its counter and sells all but one lot of a thousand.
 #[test]
 fn a_survivor_sells_its_surplus_wood_at_the_gate() {
     let mind = Mind::inline(VisitWhenOffered, MindConfig::default()).unwrap();
@@ -5414,8 +5414,8 @@ fn a_survivor_sells_its_surplus_wood_at_the_gate() {
             .any(|r| matches!(r.goal, Goal::Sell(_)) && r.outcome == Outcome::Done)
     });
     assert!(sold, "no sale: {}", h.explain());
-    assert_eq!(units_of(h.me(), wood.item), 2000, "two lots kept");
-    assert_eq!(units_of(h.me(), junk), 4, "a thousand wood is four junk");
+    assert_eq!(units_of(h.me(), wood.item), 1000, "one lot kept");
+    assert_eq!(units_of(h.me(), junk), 8, "a thousand wood is four junk");
     assert!(h.verbs.contains("vend"), "{:?}", h.verbs);
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
@@ -6012,11 +6012,10 @@ fn a_survivor_puts_down_its_bench_and_furnace_and_smelts_ore() {
         }
     });
 
-    // 1. The starter, then the bench, then the furnace crafted at it.
+    // 1. The starter, then the furnace, then the bench.
     let stations = h.until(60_000, |b| {
         b.builder().survey().milestone >= Milestone::Done
-            || b.core()
-                .is_some_and(|c| b.builder().stations(c).furnace.is_some())
+            || b.core().is_some_and(|c| b.builder().stations(c).tier > 0)
     });
     assert!(
         stations,
@@ -6599,7 +6598,7 @@ fn a_survivor_learns_makes_and_wears_its_gear() {
 /// checks at every unlock), made, and the vest worn.
 #[test]
 fn a_survivor_builds_its_second_bench_and_learns_the_revolver_and_vest() {
-    use server::agent::build::{Milestone, YARD};
+    use server::agent::build::YARD;
     use sim_core::build::LOC_PLANE;
     use sim_core::deploy::ARCH_WORKBENCH2;
 
@@ -6647,7 +6646,7 @@ fn a_survivor_builds_its_second_bench_and_learns_the_revolver_and_vest() {
     let id = |name: &str| content.item_index(name).unwrap();
     let vest = id("item.armor_roadsign_body");
     let done = h.until(400_000, |b| {
-        b.builder().survey().milestone == Milestone::Done
+        b.builder().survey().milestone.settled()
             && b.core()
                 .is_some_and(|c| c.worn.iter().any(|s| s.count > 0 && s.item == vest))
     });
@@ -8127,8 +8126,7 @@ fn founded(mode: &std::sync::Arc<std::sync::atomic::AtomicU8>, goal: Goal) -> Ha
     });
     let built = h.until(60_000, |b| {
         b.builder().survey().milestone >= Milestone::Done
-            || b.core()
-                .is_some_and(|c| b.builder().stations(c).furnace.is_some())
+            || b.core().is_some_and(|c| b.builder().stations(c).tier > 0)
     });
     assert!(built, "the base never stood: {}", h.explain());
     h

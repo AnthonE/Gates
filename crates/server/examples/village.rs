@@ -14,7 +14,13 @@
 //! opens the Gate and sends it a column that many minutes in, with a line
 //! every half minute of what became of it and who is with it; `--rival FILE`
 //! is the character of the second crew (`--bots 14`).
+//!
+//! Each report names what the founder's next step is short of and what its
+//! box holds; the end of the run says when each crew reached each milestone,
+//! what it stood at then, the longest anyone went with nothing in the belly
+//! or the flask, and what the bodies died of.
 #![allow(clippy::needless_range_loop)]
+use server::agent::build::Milestone;
 use server::agent::lock::{LockCode, LockSecret};
 use server::agent::society::{Board, Kin, Role, Society, MAX_ALLIES};
 use server::agent_demo::{MindArgs, Source};
@@ -31,6 +37,33 @@ fn arg(name: &str, d: f64) -> f64 {
         .and_then(|v| v.parse().ok())
         .unwrap_or(d)
 }
+/// `sim_core::world::DEATH_BY_*` in words.
+const CAUSES: [&str; 15] = [
+    "a player",
+    "hunger",
+    "thirst",
+    "a blast",
+    "a creature",
+    "an arrow",
+    "a round",
+    "the cold",
+    "a fall",
+    "the heat",
+    "the Verdigris",
+    "a cactus",
+    "spikes",
+    "bleeding",
+    "drowning",
+];
+
+/// Units of an item in a founder's boxes, as it last knew them.
+fn stored(b: &Survivor, name: &str) -> u32 {
+    let item = b
+        .core()
+        .and_then(|c| server::agent::build::item_named(c, name));
+    item.map_or(0, |item| b.ledger().units(item))
+}
+
 fn sarg(name: &str) -> Option<String> {
     let a: Vec<String> = std::env::args().collect();
     a.iter()
@@ -163,20 +196,29 @@ fn main() -> Result<(), String> {
     let mut ends: BTreeMap<(String, String), u32> = BTreeMap::new();
     let mut last_len: Vec<Option<(Goal, u32, u32)>> = vec![None; bots];
     let mut done: Vec<(u64, u64, u64)> = vec![(0, 0, 0); bots];
+    // When each crew's founder first stood at each milestone, and how long
+    // each body has been, and was at the worst, out of food or water.
+    let crews = bots.div_ceil(per);
+    let mut reached = vec![[None::<u64>; Milestone::ALL.len()]; crews];
+    let mut starved = vec![[(0u64, 0u64); 2]; bots];
+    let mut fell: BTreeMap<String, u32> = BTreeMap::new();
+    // Where falls ended, to twenty metres.
+    let mut cliffs: BTreeMap<[i32; 2], u32> = BTreeMap::new();
+    let mut deaths = vec![0u64; bots];
+    let mut by_step: BTreeMap<(usize, String), u64> = BTreeMap::new();
+    // The first powder each founder held, and the most.
+    let mut powder = vec![(None::<u64>, 0u32); crews];
     let ticks = (hours * 3600.0 * 30.0) as u64;
     let every = (arg("--every", 30.0) * 60.0 * 30.0) as u64;
     let wall = Instant::now();
     let trace = arg("--trace", -1.0);
+    let from = (arg("--probe", -1.0) * 1800.0) as i64;
+    let until = from + 30 * arg("--secs", 30.0) as i64;
+    let who = arg("--who", 0.0) as usize;
     for t in 0..ticks {
         island.step();
         {
-            let from = (arg("--probe", -1.0) * 1800.0) as i64;
-            let who = arg("--who", 0.0) as usize;
-            if from >= 0
-                && (t as i64) >= from
-                && (t as i64) < from + 30 * arg("--secs", 30.0) as i64
-                && t % 10 == 0
-            {
+            if from >= 0 && (t as i64) >= from && (t as i64) < until && t % 10 == 0 {
                 let s = &island.seats[who];
                 let p = &island.core.world.players[who];
                 let it = s.bot.intent();
@@ -186,7 +228,47 @@ fn main() -> Result<(), String> {
         for i in 0..bots {
             let b = &island.seats[i].bot;
             let g = b.goal().map(|g| g.key().to_string()).unwrap_or("-".into());
-            *time[i].entry(g).or_default() += 1;
+            *time[i].entry(g.clone()).or_default() += 1;
+            if i % per == 0 {
+                let at = b.builder().survey().milestone;
+                let k = Milestone::ALL.iter().position(|m| *m == at).unwrap_or(0);
+                for r in reached[i / per][..=k].iter_mut() {
+                    r.get_or_insert(t);
+                }
+                *by_step.entry((k, g)).or_default() += 1;
+                let held = b.held("Gunpowder") + stored(b, "Gunpowder");
+                let (first, most) = &mut powder[i / per];
+                if held > 0 {
+                    first.get_or_insert(t);
+                    *most = (*most).max(held);
+                }
+            }
+            let p = &island.core.world.players[i];
+            for (k, bar) in [p.food, p.water].into_iter().enumerate() {
+                let (now, worst) = &mut starved[i][k];
+                *now = if bar == 0 && !p.dead { *now + 1 } else { 0 };
+                *worst = (*worst).max(*now);
+            }
+            if b.stats.deaths != deaths[i] {
+                deaths[i] = b.stats.deaths;
+                let how = b.core().map_or(0, |c| c.own_death_cause);
+                let by = b.core().map_or(0, |c| c.own_death_killer);
+                let how = CAUSES.get(usize::from(how)).unwrap_or(&"?");
+                let doing = b.history.iter().last().map_or("-", |r| r.goal.key());
+                *fell.entry(format!("{how} ({doing})")).or_default() += 1;
+                if *how == "a fall" {
+                    let q = sim_core::movement::POS_XZ_Q;
+                    let at = [p.body.qx, p.body.qz].map(|v| (v as f32 * q / 20.0) as i32 * 20);
+                    *cliffs.entry(at).or_default() += 1;
+                }
+                if trace as i64 == i as i64 {
+                    println!(
+                        "t {:.1} min {} DIED of {how} by {by}",
+                        t as f64 / 1800.0,
+                        names[i].as_str()
+                    );
+                }
+            }
             let s = b.stats;
             let now = (s.goals_done, s.goals_failed, s.goals_interrupted);
             if now != done[i] {
@@ -253,6 +335,49 @@ fn main() -> Result<(), String> {
             if arg("--quiet", 0.0) > 0.0 {
                 continue;
             }
+            for i in (0..bots).step_by(per) {
+                let b = &island.seats[i].bot;
+                let Some(core) = b.core() else { continue };
+                let list = |rows: &[(u16, u32)]| {
+                    rows.iter()
+                        .map(|&(it, n)| {
+                            format!(
+                                "{} {n}",
+                                String::from_utf8_lossy(core.catalog.name(usize::from(it)))
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let mut rows = [(0u16, 0u32); 32];
+                let n = b.ledger().totals(&mut rows);
+                println!(
+                    "crew {} at {}: next {:?}, short of [{}], box [{}], {} pieces {} deploys on the island",
+                    i / per,
+                    b.builder().survey().milestone.word(),
+                    b.builder().in_hand(),
+                    list(b.builder().survey().needs()),
+                    list(&rows[..n]),
+                    w.pieces.entries().len(),
+                    w.deploys.entries().len(),
+                );
+                let mut pack = [(0u16, 0u32); 32];
+                let mut n = 0;
+                for s in core.inv.iter().filter(|s| s.count > 0) {
+                    pack[n.min(31)] = (s.item, u32::from(s.count));
+                    n += 1;
+                }
+                println!("its pack [{}]", list(&pack[..n.min(32)]));
+            }
+            let mut kinds: BTreeMap<String, u32> = BTreeMap::new();
+            if let Some(core) = island.seats[0].bot.core() {
+                for d in w.deploys.entries() {
+                    let item = core.deploy_defs.defs[usize::from(d.row)].item;
+                    let name = String::from_utf8_lossy(core.catalog.name(usize::from(item)));
+                    *kinds.entry(name.into_owned()).or_default() += 1;
+                }
+            }
+            println!("deploys: {kinds:?}");
             for i in 0..bots {
                 let seat = &island.seats[i];
                 let b = &seat.bot;
@@ -461,6 +586,64 @@ fn main() -> Result<(), String> {
                 .join(", ")
         );
     }
+    println!("--- milestones, hours");
+    for (c, r) in reached.iter().enumerate() {
+        let at: Vec<_> = Milestone::ALL
+            .iter()
+            .zip(r)
+            .skip(1)
+            .map(|(m, t)| match t {
+                Some(t) => format!("{} {:.1}", m.word(), *t as f64 / 108_000.0),
+                None => format!("{} -", m.word()),
+            })
+            .collect();
+        println!("crew {c}: {}", at.join(", "));
+    }
+    for (c, (first, most)) in powder.iter().enumerate() {
+        match first {
+            Some(t) => println!(
+                "crew {c}: first gunpowder at {:.1}, {most} at the most",
+                *t as f64 / 108_000.0
+            ),
+            None => println!("crew {c}: no gunpowder"),
+        }
+    }
+    println!("--- the founder's hours at each step");
+    for (k, m) in Milestone::ALL.iter().enumerate() {
+        let mut v: Vec<_> = by_step.iter().filter(|((s, _), _)| *s == k).collect();
+        v.sort_by_key(|x| std::cmp::Reverse(*x.1));
+        let tot: u64 = v.iter().map(|x| *x.1).sum();
+        if tot > 0 {
+            let top: Vec<_> = v
+                .iter()
+                .take(8)
+                .map(|((_, g), n)| format!("{g} {:.1}", **n as f64 / 108_000.0))
+                .collect();
+            println!(
+                "{} {:.1}: {}",
+                m.word(),
+                tot as f64 / 108_000.0,
+                top.join(", ")
+            );
+        }
+    }
+    println!("--- worst minutes on end with nothing");
+    for i in 0..bots {
+        let m = |t: u64| t / 1800;
+        println!(
+            "{} food {} water {} deaths {}",
+            names[i].as_str(),
+            m(starved[i][0].1),
+            m(starved[i][1].1),
+            deaths[i]
+        );
+    }
+    let mut v: Vec<_> = fell.into_iter().collect();
+    v.sort_by_key(|x| std::cmp::Reverse(x.1));
+    println!("died of (and at): {v:?}");
+    let mut v: Vec<_> = cliffs.into_iter().collect();
+    v.sort_by_key(|x| std::cmp::Reverse(x.1));
+    println!("fell at: {v:?}");
     println!("--- goal ends");
     let mut v: Vec<_> = ends.into_iter().collect();
     v.sort_by_key(|x| std::cmp::Reverse(x.1));

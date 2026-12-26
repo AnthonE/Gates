@@ -101,6 +101,27 @@ pub const SCRIPTED_LOW_METER_PCT: u32 = 40;
 /// and looks for food: some minutes from starving. A body wakes on the beach
 /// at 15 %, and the walk to its crew passes bushes.
 pub const STARVING_PCT: u32 = 5;
+/// Under this share of either any body stops what it is at and finds some:
+/// half an hour before it bites. Only a crew still forming did, and
+/// founders stood at THE GATE at nothing for a day.
+pub const HUNGRY_PCT: u32 = 25;
+/// Food and water for a walk to THE GATE on the base's business.
+pub const ERRAND_METER_PCT: u32 = 35;
+/// What THE GATE's stalls sell that a base's steps take: short of one, a
+/// body raises the junk for it on wood and stone.
+pub const STALL_SOLD: [&str; 7] = [
+    "Metal Fragments",
+    "Low Grade Fuel",
+    "Rope",
+    "Gears",
+    "Tarp",
+    "Cloth",
+    "Junk",
+];
+/// Wood or stone worth the walk to SALVAGE while more is in view, and with
+/// none about.
+pub const SELL_LOAD: u32 = 5000;
+pub const SELL_LEAST: u32 = 2000;
 /// A guard carrying this much of what the base is built of puts it in the
 /// crew's boxes before it walks its ring.
 pub const GUARD_STOW_AT: u32 = 500;
@@ -1352,6 +1373,9 @@ pub struct SocietySense {
     pub intruders: Sighting,
     /// The crew's vending machine stands (`agent::shop`).
     pub shop: bool,
+    /// The pack carries a load of what the crew's base is short of
+    /// (`agent::society::Asks`).
+    pub brings: bool,
 }
 
 impl SocietySense {
@@ -1370,6 +1394,7 @@ impl SocietySense {
         allies_in_sight: Sighting::NONE,
         intruders: Sighting::NONE,
         shop: false,
+        brings: false,
     };
 
     fn json(&self) -> Value {
@@ -1390,6 +1415,7 @@ impl SocietySense {
             "allies_in_sight": self.allies_in_sight.json(),
             "intruders_at_home": self.intruders.json(),
             "crew_shop_stands": self.shop,
+            "i_carry_what_the_base_is_short_of": self.brings,
         })
     }
 }
@@ -2198,7 +2224,7 @@ pub const SCRIPTED_WORK_BATCH: u32 = 1000;
 pub const CROWN_SET_OUT_HP_PCT: u32 = 50;
 /// A society's runner sells a raw stuff once it carries this much of it,
 /// and takes its junk home once it carries this much.
-pub const RUNNER_SELL_AT: u32 = 1000;
+pub const RUNNER_SELL_AT: u32 = SELL_LEAST;
 pub const RUNNER_BANK_AT: u32 = 100;
 /// The fat one making of low grade fuel takes, beside its one cloth
 /// (`content/recipes.toml`).
@@ -2956,7 +2982,10 @@ impl Summary {
 /// Living in a base whose boxes are all full: put another box down, or
 /// make one to put down (#551, #552).
 fn more_room(s: &Summary) -> Option<(Goal, &'static str)> {
-    if !(s.team.home_full && s.team.lives_there) {
+    // A crew's boxes are its founder's to put down, where they are out of
+    // the way: one of a crewmate's stood on the walk to the cupboard, and the
+    // founder never got out of its own base again.
+    if !(s.team.home_full && s.team.lives_there) || s.society.set {
         return None;
     }
     if s.offers(Goal::AddBox) {
@@ -3818,6 +3847,117 @@ fn founding(s: &Summary) -> Option<(Goal, &'static str)> {
     Some((Goal::Meet, why))
 }
 
+/// Lies about everywhere: gathered, not bought.
+fn gatherable(name: &str) -> bool {
+    matches!(name, "Wood" | "Stone" | "Metal Ore" | "Sulfur Ore")
+}
+
+/// Something the next step of the base is short of that this body can see to
+/// now: made of what it carries, bought with its junk, or gathered in view.
+/// A crewmate's needs are its crew's (`agent::society::Asks`).
+fn errand(s: &Summary) -> Option<(Goal, &'static str)> {
+    let asked = || s.needs().iter().chain(s.raw()).map(|r| r.0);
+    if let Some(name) = asked().find(|n| s.offers(Goal::Craft(*n))) {
+        return Some((Goal::Craft(name), "society: making what the base needs"));
+    }
+    let fed = pct(s.food, s.food_max).min(pct(s.water, s.water_max)) >= ERRAND_METER_PCT;
+    if let Some(name) = asked()
+        .filter(|n| fed && !gatherable(n.as_str()))
+        .find(|n| s.offers(Goal::Buy(*n)))
+    {
+        return Some((Goal::Buy(name), "society: buying what the base needs"));
+    }
+    s.raw().iter().chain(s.needs()).find_map(|(name, _)| {
+        let (goal, seen) = match name.as_str() {
+            "Wood" => (Goal::GatherWood, s.trees.count > 0),
+            "Stone" => (Goal::GatherStone, s.stone_nodes.count > 0),
+            "Cloth" => (Goal::GatherHemp, s.hemp.count > 0),
+            "Metal Ore" | "Sulfur Ore" => (Goal::GatherOre, s.ore_nodes.count > 0),
+            "Animal Fat" | "Leather" | "Bone Fragments" => (Goal::Hunt, s.animals.count > 0),
+            _ => return None,
+        };
+        (seen && s.offers(goal)).then_some((goal, "society: what the base needs is in view"))
+    })
+}
+
+/// Short of something THE GATE sells and of the junk for it: wood and stone
+/// go to SALVAGE by the load. A thousand wood is a minute's work and pays
+/// what a barrel does; an island's roads are bare of barrels by noon.
+fn raise_junk(s: &Summary) -> Option<(Goal, &'static str)> {
+    let short = s
+        .needs()
+        .iter()
+        .chain(s.raw())
+        .any(|(n, _)| STALL_SOLD.contains(&n.as_str()));
+    if !short || s.gate.is_none() {
+        return None;
+    }
+    let fed = pct(s.food, s.food_max).min(pct(s.water, s.water_max)) >= ERRAND_METER_PCT;
+    let stuffs = [
+        ("Stone", Goal::GatherStone, s.stone_nodes.count > 0),
+        ("Wood", Goal::GatherWood, s.trees.count > 0),
+    ];
+    for (name, _, seen) in stuffs {
+        let load = if seen && s.free_slots > SCRIPTED_STASH_FREE_SLOTS {
+            SELL_LOAD
+        } else {
+            SELL_LEAST
+        };
+        let sell = Goal::Sell(Name::new(name.as_bytes())?);
+        if fed && s.count_of(name) >= load && s.offers(sell) {
+            return Some((sell, "scripted: selling a load for the junk the base needs"));
+        }
+    }
+    stuffs
+        .into_iter()
+        .find(|&(name, goal, seen)| seen && s.count_of(name) < SELL_LOAD && s.offers(goal))
+        .map(|(_, goal, _)| (goal, "scripted: a load to sell for the junk the base needs"))
+}
+
+/// What a stall has to eat, which it can pay for and carries none of.
+fn stall_food(s: &Summary) -> Option<Goal> {
+    let named = crate::explorer::STALL_FOOD.map(|n| (n, Name::new(n.as_bytes())));
+    if named.iter().any(|(n, _)| s.count_of(n) > 0) {
+        return None;
+    }
+    named
+        .into_iter()
+        .filter_map(|(_, n)| n.map(Goal::Buy))
+        .find(|g| s.offers(*g))
+}
+
+/// Hungry, wherever it is: a crewmate's share of the boxes, the rations
+/// stall while it has the junk, else what a starving body does ([`forage`]).
+fn find_food(s: &Summary) -> Option<(Goal, &'static str)> {
+    if s.team.home_has_needs && s.offers(Goal::Deliver) {
+        return Some((Goal::Deliver, "scripted: hungry, home to the boxes"));
+    }
+    let near = s
+        .gate
+        .is_some_and(|g| matches!(g.distance, Distance::Here | Distance::Near | Distance::Mid));
+    // The bushes round a village of seven are bare by noon: a look that
+    // found none is followed by a walk to the stall, with a load to sell on
+    // the way if it has no junk.
+    let bare = s
+        .last
+        .is_some_and(|r| r.goal == Goal::Forage && r.outcome == Outcome::Failed(Why::NotFound));
+    if (near || bare) && s.animals.count == 0 {
+        if let Some(buy) = stall_food(s) {
+            return Some((buy, "scripted: hungry, something to eat at the gate"));
+        }
+        for name in ["Wood", "Stone"] {
+            let sell = Name::new(name.as_bytes()).map(Goal::Sell);
+            if let Some(goal) = sell.filter(|g| s.count_of(name) >= SELL_LEAST && s.offers(*g)) {
+                return Some((goal, "scripted: hungry, a load to sell for a meal"));
+            }
+        }
+    }
+    // A look farther afield only after one for a bush here.
+    forage(s)
+        .filter(|&(g, _)| g != Goal::Explore || s.offers(Goal::Forage))
+        .map(|(g, _)| (g, "scripted: hungry, food before the rest"))
+}
+
 /// Starving, nothing edible in the pack and no bush in view (the playbook
 /// asks those first): an animal it can see, else a search for bushes, and
 /// one that found none goes farther afield.
@@ -3859,7 +3999,7 @@ fn society_work(s: &Summary) -> Option<(Goal, &'static str)> {
     // the cooking and recycling — and, the base done, the crew's shop: put
     // down outside it, stocked with what the base can spare, its junk taken.
     if soc.role == Role::Founder {
-        if s.milestone != Milestone::Done {
+        if !s.milestone.settled() {
             return None;
         }
         if s.offers(Goal::KeepShop) {
@@ -3875,6 +4015,12 @@ fn society_work(s: &Summary) -> Option<(Goal, &'static str)> {
     }
     if s.team.home.count == 0 {
         return None;
+    }
+    if soc.brings && s.offers(Goal::Deliver) {
+        return Some((
+            Goal::Deliver,
+            "society: home with what the base is short of",
+        ));
     }
     if s.offers(Goal::Deliver) && (s.free_slots <= SCRIPTED_DELIVER_FREE || s.team.home_has_needs) {
         return Some((
@@ -3907,6 +4053,15 @@ fn society_work(s: &Summary) -> Option<(Goal, &'static str)> {
             if s.offers(Goal::Raid) {
                 return Some((Goal::Raid, "society: they struck our walls"));
             }
+            // A lap, then a turn at what the base is short of, while it is
+            // short of anything: guards walked the ring nine hours in ten
+            // round a base that stood still.
+            let walked = s.last.is_some_and(|r| r.goal == Goal::Patrol);
+            if walked {
+                if let Some(pick) = errand(s).or_else(|| raise_junk(s)) {
+                    return Some(pick);
+                }
+            }
             if s.offers(Goal::Patrol) {
                 return Some((Goal::Patrol, "society: walking the ring round home"));
             }
@@ -3928,6 +4083,9 @@ fn society_work(s: &Summary) -> Option<(Goal, &'static str)> {
             None
         }
         Role::Runner => {
+            if let Some(pick) = errand(s) {
+                return Some(pick);
+            }
             for tool in ["Metal Hatchet", "Metal Pickaxe"] {
                 if let Some(goal) = named(tool)
                     .map(Goal::Buy)
@@ -3985,6 +4143,25 @@ fn society_work(s: &Summary) -> Option<(Goal, &'static str)> {
             for (run, (name, aim)) in runs.iter_mut().zip(FARM_AIMS) {
                 run.1 = held(name).saturating_mul(100) / aim;
             }
+            // First whatever the base's next step is short of; past that,
+            // only what the boxes hold less of than they are for.
+            let asked = |run: Goal| {
+                s.raw()
+                    .iter()
+                    .chain(s.needs())
+                    .any(|(n, _)| match n.as_str() {
+                        "Wood" => run == Goal::SupplyWood,
+                        "Stone" => run == Goal::SupplyStone,
+                        "Metal Ore" | "Sulfur Ore" => run == Goal::SupplyOre,
+                        "Cloth" => run == Goal::SupplyHemp,
+                        _ => false,
+                    })
+            };
+            if let Some(pick) =
+                errand(s).filter(|(g, _)| matches!(g, Goal::Craft(_) | Goal::Buy(_)))
+            {
+                return Some(pick);
+            }
             // A run that just found none of its kind in sight goes last: the
             // land round here is bare of it for now. Ahead of the others, a
             // run of a kind in view or remembered near: one of a kind it
@@ -4003,15 +4180,32 @@ fn society_work(s: &Summary) -> Option<(Goal, &'static str)> {
                 _ => false,
             };
             // Of what an open work takes and a base burns through slowly, a
-            // walk's worth goes there. Its wood and stone are the boxes'.
+            // walk's worth goes there, unless the base's next step is short of
+            // it. Its wood and stone are the boxes'.
             let scarce = ["Metal Fragments", "Low Grade Fuel", "Gears", "Tech Trash"];
-            let laden = scarce.iter().any(|n| s.count_of(n) >= work_batch(n));
+            let short = |name: &str| {
+                s.raw()
+                    .iter()
+                    .chain(s.needs())
+                    .any(|(n, _)| n.as_str() == name)
+            };
+            let laden = scarce
+                .iter()
+                .any(|n| s.count_of(n) >= work_batch(n) && !short(n));
             if let Some(feed) = work_run(s).filter(|(g, _)| laden && *g == Goal::FeedWork) {
                 return Some(feed);
             }
-            runs.sort_by_key(|r| (bare == Some(r.0), !known(r.0), r.1));
-            if let Some((goal, _)) = runs.into_iter().find(|r| s.offers(r.0)) {
+            runs.sort_by_key(|r| (bare == Some(r.0), !asked(r.0), !known(r.0), r.1));
+            if let Some((goal, _)) = runs
+                .into_iter()
+                .find(|r| s.offers(r.0) && (asked(r.0) || r.1 < 100))
+            {
                 return Some((goal, "society: a supply run for the crew's boxes"));
+            }
+            // The walls' last grade is its founder's to pay for: the works
+            // want hands too.
+            if let Some(pick) = raise_junk(s).filter(|_| !s.milestone.settled()) {
+                return Some(pick);
             }
             let plenty = |name: &str| s.count_of(name) >= SCRIPTED_PLENTY;
             if s.offers(Goal::FeedWork) && (plenty("Wood") || plenty("Stone")) {
@@ -4154,7 +4348,7 @@ fn crown_run(s: &Summary) -> Option<(Goal, &'static str)> {
 /// what of it the pack can make, a stall sells for the junk it carries, or
 /// the crates and vaults hold.
 fn crown_work(s: &Summary) -> Option<(Goal, &'static str)> {
-    let settled = s.milestone == Milestone::Done || s.team.lives_there;
+    let settled = s.milestone.settled() || s.team.lives_there;
     if !settled || s.crown.name == Name::EMPTY || s.crown.fed {
         return None;
     }
@@ -4537,6 +4731,12 @@ impl Scripted {
             && s.threats_len == 0
             && s.offers(Goal::GoHome)
         {
+            if s.team.home_has_needs && s.offers(Goal::Deliver) {
+                return (
+                    Goal::Deliver,
+                    "scripted: freezing, home for the makings of a fire",
+                );
+            }
             return (Goal::GoHome, "scripted: freezing, in under my roof");
         }
         // A teammate's word: a run or the walk home once, then a follow
@@ -4609,6 +4809,20 @@ impl Scripted {
         // up, the rest go there to be invited.
         if let Some(pick) = founding(s) {
             return pick;
+        }
+        // Hungry or thirsty with nothing to hand (the low meter above asks
+        // that first): food before anything else it was going to do.
+        if least < HUNGRY_PCT && s.threats_len == 0 {
+            if let Some(pick) = find_food(s) {
+                return pick;
+            }
+        }
+        // At THE GATE with nothing to eat on it: a few cobs for the road.
+        let at_gate = s
+            .gate
+            .is_some_and(|g| matches!(g.distance, Distance::Here | Distance::Near));
+        if let Some(buy) = stall_food(s).filter(|_| at_gate && s.threats_len == 0) {
+            return (buy, "scripted: something to eat for the road");
         }
         // What it died holding is worth a walk while nobody is about: the
         // offer says it is near and no one dangerous is in view.
@@ -4752,7 +4966,7 @@ impl Scripted {
         // the team's (before then the junk and the walk are the base's): a
         // metal tool it can buy is bought, surplus is sold, and plenty goes
         // to the works, which unlock things for everyone.
-        if s.milestone == Milestone::Done || s.team.lives_there {
+        if s.milestone.settled() || s.team.lives_there {
             for tool in ["Metal Hatchet", "Metal Pickaxe"] {
                 if let Some(goal) = Name::new(tool.as_bytes())
                     .map(Goal::Buy)
@@ -4796,6 +5010,17 @@ impl Scripted {
         {
             return (Goal::Stash, "scripted: home to the box and the cupboard");
         }
+        // A pack still full after that is full of what the box has enough
+        // of: a load of it goes to SALVAGE.
+        if s.free_slots <= k.stash_free_slots {
+            for name in ["Wood", "Stone"] {
+                let sell = Name::new(name.as_bytes()).map(Goal::Sell);
+                if let Some(goal) = sell.filter(|g| s.count_of(name) >= SELL_LEAST && s.offers(*g))
+                {
+                    return (goal, "scripted: a full pack, selling the surplus");
+                }
+            }
+        }
         // Night, and a base worth breaking into is known: what it holds is
         // worth more than another hour of gathering.
         // How it raids is its character's (`Knobs::raid`): the honest
@@ -4826,7 +5051,13 @@ impl Scripted {
         let gate_close = s
             .gate
             .is_some_and(|g| matches!(g.distance, Distance::Here | Distance::Near | Distance::Mid));
-        if (gate_close || settled) && s.offers(Goal::Research) {
+        // Not while the base wants the junk: paper for a found torch cost a
+        // founder the workbench three times over.
+        let spent = s
+            .needs()
+            .iter()
+            .any(|(n, _)| STALL_SOLD.contains(&n.as_str()));
+        if (gate_close || settled) && !spent && s.offers(Goal::Research) {
             return (Goal::Research, "scripted: research what it found");
         }
         // Gears enough for a recycler and some over for it to take apart,
@@ -4903,6 +5134,11 @@ impl Scripted {
                     return (Goal::Craft(*name), "scripted: make what the base needs");
                 }
             }
+            // What a stall sells ready made, before its makings: fuel is
+            // twelve junk there, and two pigs' fat out here.
+            if let Some(pick) = errand(s).filter(|(g, _)| matches!(g, Goal::Buy(_))) {
+                return pick;
+            }
             let raw = if s.raw_len > 0 { s.raw() } else { s.needs() };
             let gate_close = s.gate.is_some_and(|g| {
                 matches!(g.distance, Distance::Here | Distance::Near | Distance::Mid)
@@ -4968,6 +5204,11 @@ impl Scripted {
                         }
                     }
                 }
+                if !s.offers(Goal::Build) && !gatherable {
+                    if let Some(pick) = raise_junk(s) {
+                        return pick;
+                    }
+                }
                 // A loot run is a long way to go: what the pack already
                 // pays for goes up first.
                 if LOOTED.contains(&name.as_str()) && s.offers(Goal::Loot) && !s.offers(Goal::Build)
@@ -4987,6 +5228,9 @@ impl Scripted {
                     .is_some_and(|r| r.goal == goal && r.outcome == Outcome::Failed(Why::NotFound));
                 if !looked {
                     return (goal, "scripted: looking for what the base needs");
+                }
+                if let Some(pick) = raise_junk(s) {
+                    return pick;
                 }
                 if s.offers(Goal::Explore) {
                     return (
@@ -5009,7 +5253,7 @@ impl Scripted {
         // player does then. A loot run for the junk and parts that research
         // and the gate's stalls take, turn about with the works' quotas,
         // which light the next unlock for everyone.
-        let settled = tooled && (s.milestone == Milestone::Done || s.team.lives_there);
+        let settled = tooled && (s.milestone.settled() || s.team.lives_there);
         let provisioned = pct(s.food, s.food_max) >= SCRIPTED_TRIP_METER_PCT
             && pct(s.water, s.water_max) >= SCRIPTED_TRIP_METER_PCT;
         let looted = s.last.is_some_and(|r| r.goal == Goal::Loot);
@@ -5951,6 +6195,44 @@ mod tests {
         assert_eq!(ask(&mut s, None).goal, Goal::Explore);
     }
 
+    /// The base short of what a stall sells, and no junk: a load of wood
+    /// goes to SALVAGE for it. With the junk, the stall; hungry, food before
+    /// either; fed and nothing sold there wanted, neither.
+    #[test]
+    fn wood_and_stone_are_sold_for_what_the_base_is_short_of() {
+        let named = |n: &[u8]| Name::new(n).unwrap();
+        let (sell, buy) = (Goal::Sell(named(b"Wood")), Goal::Buy(named(b"Gears")));
+        let mut s = Summary::EMPTY;
+        (s.food_max, s.water_max, s.food, s.water) = (100, 100, 100, 100);
+        (s.hp, s.hp_max, s.free_slots) = (100, 100, 20);
+        s.gate = Some(Place::at(200.0, 0));
+        s.needs[0] = (named(b"Gears"), 3);
+        s.needs_len = 1;
+        s.offer(Goal::GatherWood);
+        s.trees.add(20.0, 0);
+        assert_eq!(raise_junk(&s).map(|p| p.0), Some(Goal::GatherWood));
+        s.items[0] = (named(b"Wood"), SELL_LOAD);
+        s.items_len = 1;
+        s.offer(sell);
+        assert_eq!(raise_junk(&s).map(|p| p.0), Some(sell));
+        s.offer(buy);
+        assert_eq!(errand(&s).map(|p| p.0), Some(buy));
+        s.water = ERRAND_METER_PCT as u16 - 1;
+        assert_ne!(errand(&s).map(|p| p.0), Some(buy), "thirsty");
+        assert_ne!(raise_junk(&s).map(|p| p.0), Some(sell));
+        s.water = 100;
+        s.needs[0].0 = named(b"Stone");
+        assert_eq!(raise_junk(&s), None);
+
+        // Under a quarter of a meter, food comes before all of it.
+        let mut scripted = Scripted::default();
+        s.needs[0].0 = named(b"Gears");
+        s.offer(Goal::Forage);
+        s.bushes.add(10.0, 0);
+        s.food = HUNGRY_PCT as u16 - 1;
+        assert_eq!(scripted.pick(&s).0, Goal::Forage);
+    }
+
     /// A society (`agent::society`): its founder waits at THE GATE for
     /// the crew and invites each crewmate who walks up; a crewmate goes
     /// there until it is on its founder's team. Living in the base, a
@@ -6000,7 +6282,7 @@ mod tests {
         // Home: the boxes hold plenty of wood and little stone.
         s.team.mates = 3;
         s.team.home.add(12.0, 0);
-        s.home_holds[0] = (Name::new(b"Wood").unwrap(), 5000);
+        s.home_holds[0] = (Name::new(b"Wood").unwrap(), 4900);
         s.home_holds[1] = (Name::new(b"Stone").unwrap(), 100);
         s.home_holds_len = 2;
         for g in [
@@ -6270,6 +6552,7 @@ mod tests {
         assert_eq!(scripted.pick(&s).0, Goal::Explore);
         // Somebody took it on: its meters are the playbook's again.
         s.hosting = false;
+        s.food = HUNGRY_PCT as u16;
         assert_eq!(scripted.pick(&s).0, Goal::GatherWood);
     }
 

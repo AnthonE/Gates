@@ -15,7 +15,7 @@
 //! in, [`TeamHome::best_box`], and what the pack lacks comes out, food,
 //! meds and a tool, [`TeamHome::wants`]), then walks back out; stays
 //! ([`Trip::Stay`]: home, to sleep or to hold it); or walks to a station
-//! there to craft at it ([`Trip::Point`]).
+//! there to craft at it ([`Trip::Station`]).
 //!
 //! Where a stack belongs: the box that already holds that item; else one
 //! that holds its kind ([`Group`]: food, meds, tools, arms, wearables,
@@ -23,7 +23,9 @@
 //! boxes sort themselves the way the team started them.
 
 use crate::agent::build::{box_look, e_picks_along, Looked, Stations};
-use crate::agent::doors::{nearest_door, way_in, Doors, Through, HOP_M, MAX_DOORS, MAX_TRIES};
+use crate::agent::doors::{
+    nearest_door, off_the_sill, way_in, Doors, Through, HOP_M, MAX_DOORS, MAX_TRIES,
+};
 use crate::agent::hands::Hands;
 use crate::agent::home::HOLD_TICKS;
 use crate::agent::intent::{yaw_toward, Intent, Look};
@@ -58,8 +60,11 @@ pub const HOME_M: f32 = 15.0;
 /// Boxes of it kept in mind.
 pub const HOME_BOXES: usize = 6;
 /// What a trip home takes out: a stack of food, of meds, a tool for wood
-/// and one for stone.
-pub const WANT_ROWS: usize = 4;
+/// and one for stone, and a crewmate a fire's wood.
+pub const WANT_ROWS: usize = 5;
+/// Wood a crewmate keeps on it, units: a camp fire and an hour's burning.
+/// Guards put all of theirs in the boxes and froze at home beside them.
+pub const FIRE_WOOD: u32 = 200;
 /// A trip home that failed is not offered again for this long.
 pub const DELIVER_RETRY_TICKS: u32 = 60 * TICK_HZ;
 /// A supply run that found the boxes full is not offered again for this
@@ -69,6 +74,9 @@ pub const BOX_FULL_RETRY_TICKS: u32 = 10 * 60 * TICK_HZ;
 /// A trip that stays (home to sleep or to hold it, or to a station) stops
 /// this near what it walked to.
 pub const STAY_NEAR_M: f32 = 2.0;
+/// ...and one to a station this near it: a craft's reach, and to spare.
+pub const STATION_NEAR_M: f32 =
+    sim_core::craft::STATION_RADIUS_M - crate::agent::build::STATION_SLACK_M - 0.3;
 /// An answer to a press comes within this long.
 const VERDICT_TICKS: u32 = 3 * TICK_HZ;
 
@@ -136,6 +144,9 @@ pub struct TeamHome {
     /// Its cupboard said it is on the crew (the team's code entered at the
     /// cupboard's lock): it may build, and put its bag down, in the base.
     crewed: bool,
+    /// A society's crew keeps it, and rations what its boxes take of one
+    /// thing (`stash::stock_cap`). A player's are the player's to fill.
+    crews: bool,
     /// Boxes, cupboards and stations learnt.
     pub learnt: u64,
 }
@@ -230,10 +241,14 @@ impl TeamHome {
 
     /// A teammate said which box is the team's (a clan's word, as
     /// `agent::society` shares it): home is there if it knows none yet,
-    /// it is on the team, and the mirror shows a box at that address. The
-    /// rest of the base it learns by eye, as it would have.
+    /// or it is one more at the home it knows; it is on the team, and the
+    /// mirror shows a box at that address. The rest of the base it learns
+    /// by eye, as it would have.
     pub fn tell(&mut self, core: &ClientCore, at: OpAddr) {
-        if self.anchor.is_some()
+        self.crews = true;
+        let [x, z] = center(at);
+        let elsewhere = |a: [f32; 2]| (a[0] - x).hypot(a[1] - z) > HOME_M;
+        if self.anchor.is_some_and(elsewhere)
             || core.team().count == 0
             || self.knows(at)
             || !arch_at(core, at).is_some_and(is_chest)
@@ -289,6 +304,26 @@ impl TeamHome {
         }
         s.furnace = self.furnace.map(center);
         s
+    }
+
+    /// A crewmate said what the box at `at` holds.
+    pub fn told(&mut self, at: OpAddr, slots: &[ItemStack]) {
+        if let Some(k) = self.boxes.iter_mut().flatten().find(|k| k.at == at) {
+            k.ledger.told(slots);
+        }
+    }
+
+    /// What the box at `at` held when last seen or said.
+    pub fn ledger_at(&self, at: OpAddr) -> Option<&Ledger> {
+        self.boxes()
+            .find(|k| k.at == at)
+            .map(|k| &k.ledger)
+            .filter(|l| l.known())
+    }
+
+    /// Units of an item in the boxes, as last seen.
+    fn units(&self, item: u16) -> u32 {
+        self.boxes().map(|k| k.ledger.units(item)).sum()
     }
 
     /// The panel open is one of the team's boxes: what it shows is what it
@@ -592,6 +627,17 @@ impl TeamHome {
                 }
             }
         }
+        // Asked for once it has none; what it has of it stays on it.
+        let wood = crate::agent::build::item_named(core, "Wood").filter(|_| self.crews);
+        if let Some(wood) = wood.filter(|_| n < WANT_ROWS) {
+            let carried = carried(core, wood);
+            let boxed = stored.iter().any(|r| r.0 == wood);
+            if carried > 0 || boxed {
+                let units = if carried > 0 { carried } else { FIRE_WOOD };
+                out[n] = (wood, units.min(FIRE_WOOD));
+                n += 1;
+            }
+        }
         n
     }
 
@@ -628,7 +674,13 @@ impl TeamHome {
             .sum::<u32>();
         let keep = stash::loadout(core, book, s.item).max(wanted);
         let spare = carried(core, s.item).saturating_sub(keep);
-        let n = u32::from(s.count).min(spare) as u16;
+        let room = if self.crews {
+            stash::stock_cap(core.catalog.row(usize::from(s.item)).stack_max)
+                .saturating_sub(self.units(s.item))
+        } else {
+            u32::MAX
+        };
+        let n = u32::from(s.count).min(spare).min(room) as u16;
         if n == 0 {
             return None;
         }
@@ -712,8 +764,11 @@ pub enum Trip {
     Stock,
     /// Home and stay: to sleep there, or to hold it.
     Stay,
-    /// To this spot in the base (a station), and stay.
+    /// To this spot in the base (its cupboard), and stay.
     Point([f32; 2]),
+    /// Within a craft's reach of the station here, inside or out: a furnace
+    /// on its slab behind the base is never walked up to through the doors.
+    Station([f32; 2]),
 }
 
 /// A trip home as a bug report's trace has it: what it was for, the leg
@@ -875,6 +930,7 @@ impl HomeJob {
                 Trip::Stock => "stock",
                 Trip::Stay => "stay",
                 Trip::Point(_) => "point",
+                Trip::Station(_) => "station",
             },
             leg: match self.leg {
                 Leg::In => "in",
@@ -1073,9 +1129,10 @@ impl HomeJob {
                         None => return self.fail(Why::NotFound, "no_home_box"),
                     },
                     Trip::Point(p) => (p, STAY_NEAR_M),
+                    Trip::Station(p) => (p, STATION_NEAR_M),
                 };
                 let left = (goal[0] - x).hypot(goal[1] - z);
-                if left <= HOP_M {
+                if left <= HOP_M && !matches!(self.trip, Trip::Station(_)) {
                     let mut skip = [None; 2 * MAX_DOORS];
                     skip[..MAX_DOORS].copy_from_slice(&self.passed);
                     skip[MAX_DOORS..].copy_from_slice(&self.tried);
@@ -1091,7 +1148,7 @@ impl HomeJob {
                 // there a raider hacking the far wall is never seen. Near but
                 // walled off is the blocked case, a door to find.
                 let walled = near
-                    && self.trip != Trip::Stock
+                    && !matches!(self.trip, Trip::Stock | Trip::Station(_))
                     && !sim_core::reach::sight(
                         seed,
                         haven,
@@ -1120,7 +1177,12 @@ impl HomeJob {
                         self.lid = Lid::Aiming(tick);
                         Deliver::IDLE
                     }
-                    Step::Arrived => Deliver::Done,
+                    Step::Arrived => match off_the_sill(core, goal, x, z) {
+                        Some(step) if matches!(self.trip, Trip::Station(_)) => {
+                            Deliver::Door(Through::Go(step))
+                        }
+                        _ => Deliver::Done,
+                    },
                     // No way there from here: a door is in the way, the
                     // nearest one near where it is going not tried yet.
                     Step::Blocked => {
@@ -1200,9 +1262,9 @@ impl HomeJob {
             return Deliver::IDLE;
         }
         let key = box_key(chest.cx, chest.cz, chest.level, chest.loc);
-        let (eye, look) = box_look(core, seed, haven, chest, body);
+        let looked = box_look(core, seed, haven, chest, body);
         let intent = Intent {
-            look: Look::Point(look),
+            look: Look::Point(looked.at),
             ..Intent::IDLE
         };
         let go = Deliver::Door(Through::Go(intent));
@@ -1224,9 +1286,8 @@ impl HomeJob {
                         chest,
                         0.0,
                         Some(Looked {
-                            eye,
                             pitch: hands.view().1,
-                            at: look,
+                            ..looked
                         }),
                     )
                 {

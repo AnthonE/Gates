@@ -24,7 +24,9 @@
 //! `Access`, `Demolish`, `Unlock` and `Research` actions
 //! (`crates/server/tests/agent_walls.rs` holds that to the client).
 
-use crate::agent::build::{craft_fits, queue_wait, queued, Act, Builder, Region, Stations, Way};
+use crate::agent::build::{
+    craft_fits, queue_wait, queued, Act, Builder, Region, Stations, Way, BOXES,
+};
 use crate::agent::claim::{self, ClaimJob};
 use crate::agent::combat::{self, Assess, Combat, End, Kit, Mode, Temperament, Verb, RESUME_TICKS};
 use crate::agent::convoy::{self, Column, ConvoyJob, Side};
@@ -48,7 +50,7 @@ use crate::agent::outing::Abroad;
 use crate::agent::oven::{self, DeviceJob, Keep, OvenStats, Tend, Work};
 use crate::agent::plan::{raw_needs, RAW_ROWS};
 use crate::agent::raid::{self, Bases, Means, Raid, RaidJob};
-use crate::agent::route::{into_deeper_water, Frontier, Route, Step};
+use crate::agent::route::{foothold, into_deeper_water, Frontier, Route, Step};
 use crate::agent::site::Seen;
 use crate::agent::society::{self, Hand, Kinship, Patrol, Society};
 use crate::agent::stash::{self, Chore, Ledger, StashJob, Transfer};
@@ -77,7 +79,7 @@ use sim_core::deploy::{
     box_key, cell_center, ACCESS_OP_CREW_JOIN, ACCESS_OP_ENTER, ARCH_BAG, BAG_CAP, REFUSE_D_BAG_CAP,
 };
 use sim_core::footprint::Pose;
-use sim_core::gather::{cell_key, REACH_M};
+use sim_core::gather::{cell_key, ItemStack, REACH_M};
 use sim_core::input::{InputFrame, BTN_CROUCH, BTN_PRIMARY};
 use sim_core::inventory::{CONT_BOX, CONT_SELF, CONT_WEAR, CONT_WORLD};
 use sim_core::limits::{
@@ -224,10 +226,10 @@ pub const DELIVER_GOAL_SECS: u32 = 180;
 pub const BUILD_GOAL_SECS: u32 = 600;
 /// A visit home (the walk in, the feed, the box) that has not finished in
 /// this long is stuck.
-pub const STASH_GOAL_SECS: u32 = 120;
+pub const STASH_GOAL_SECS: u32 = 300;
 /// A walk home through the doors that has not finished in this long is
 /// stuck.
-pub const GO_HOME_GOAL_SECS: u32 = 120;
+pub const GO_HOME_GOAL_SECS: u32 = 300;
 /// After a walk home came to nothing (its own lock would not take the
 /// code, say), this long before the next.
 pub const GO_HOME_RETRY_TICKS: u32 = 60 * TICK_HZ;
@@ -267,6 +269,65 @@ pub const BUILD_RETRY_TICKS: u32 = 60 * TICK_HZ;
 pub const FLOP_RETRY_TICKS: u32 = 15 * TICK_HZ;
 /// How many goals' runs of such failures are kept at once.
 const FLOPS: usize = 4;
+/// A goal that has failed for the same reason this many times running is off
+/// the list for [`STRIKE_HOLD_TICKS`], and twice as long after each such
+/// failure more, up to [`STRIKE_HOLD_MAX_TICKS`]: a founder set out for the
+/// research table 411 times in two days and never reached it.
+pub const STRIKES: u8 = 3;
+pub const STRIKE_HOLD_TICKS: u32 = 2 * 60 * TICK_HZ;
+pub const STRIKE_HOLD_MAX_TICKS: u32 = 64 * 60 * TICK_HZ;
+/// How many goals' runs of failures are kept at once.
+const STRIKE_ROWS: usize = 12;
+/// It looks to its feet this often while it keeps to one heading.
+const FOOTING_TICKS: u32 = 3;
+/// Rings the land is searched for water at once a body is thirsty, metres:
+/// what the map shows anyone who opens it.
+pub const WATER_FAR_M: [f32; 8] = [48.0, 72.0, 104.0, 144.0, 200.0, 280.0, 380.0, 500.0];
+/// A walk to water that far off is given up after this long.
+pub const DRINK_WALK_SECS: u32 = 240;
+/// What THE GATE's rations stall feeds a hungry body with.
+pub const STALL_FOOD: [&str; 2] = ["Corn", "Berries"];
+/// Water under this much of the meter is looked for that far.
+pub const THIRSTY_PCT: u32 = 45;
+/// A body with a home looks round within this of it, metres: past it the way
+/// it looks is home. A founder short of fragments walked the coast of the
+/// island for them, and died there with what it carried.
+pub const ROAM_M: f32 = 600.0;
+
+/// A goal's run of failures for one reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Strike {
+    goal: Goal,
+    why: Why,
+    runs: u8,
+    at: u32,
+}
+
+impl Strike {
+    /// How long after the last failure the goal stays off the list.
+    fn hold(&self) -> u32 {
+        match self.runs.checked_sub(STRIKES) {
+            None => 0,
+            Some(n) => (STRIKE_HOLD_TICKS << n.min(5)).min(STRIKE_HOLD_MAX_TICKS),
+        }
+    }
+}
+
+/// Failures of this goal for this reason are not counted: what flight, a
+/// fight and a meal answer is still there, and a look round that found
+/// nothing here is another place's look next time (a supply run's is not:
+/// two farmers looked for ore a day each out of two).
+fn never_struck(goal: Goal, why: Why) -> bool {
+    matches!(
+        goal,
+        Goal::Flee | Goal::Fight | Goal::Eat | Goal::Drink | Goal::Heal | Goal::JoinTeam
+    ) || (why == Why::NotFound
+        && Kind::of_goal(goal).is_some()
+        && !matches!(
+            goal,
+            Goal::SupplyWood | Goal::SupplyStone | Goal::SupplyOre | Goal::SupplyHemp
+        ))
+}
 /// A loot run reports back after this long.
 pub const LOOT_GOAL_SECS: u32 = 240;
 /// A cook at a fire that has not finished in this long is stuck. A camp
@@ -815,6 +876,8 @@ pub struct Memory {
     /// Its temperament raids; a raid came to nothing a moment ago.
     pub raids: bool,
     pub raid_held: bool,
+    /// The pack carries a load of what its crew's base is short of.
+    pub brings: bool,
     /// It knows a home to walk a patrol round (`agent::society`).
     pub patrol_home: bool,
     /// Goals whose last try came to nothing a moment ago: still offered,
@@ -1298,6 +1361,10 @@ pub struct Survivor {
     /// A visit home, and what the box held when last open.
     stash_job: StashJob,
     ledger: Ledger,
+    /// ...and box by box (`Builder::boxes`), and the one the next visit is
+    /// to.
+    ledgers: [Ledger; BOXES],
+    stash_box: usize,
     /// The barrels and crates it knows of, and the loot run in hand.
     loot: Loot,
     loot_job: LootJob,
@@ -1344,8 +1411,11 @@ pub struct Survivor {
     walled_in: u8,
     /// When a walk to its stations last came to nothing.
     station_failed: Option<u32>,
-    /// Where the body stood this frame.
+    /// The ground the way it walks, when it last looked, and which way.
+    footing: Option<(u32, u16, (Option<u16>, bool))>,
+    /// Where the body stood this frame, and where it did as its goal began.
     here: [f32; 2],
+    set_out: [f32; 2],
     /// The last few goals that failed, as the body saw them: a bug report's
     /// trace (`agent::trace`), never the mind's.
     failures: Failures,
@@ -1357,6 +1427,13 @@ pub struct Survivor {
     /// Goals that failed the moment they began: when last, and how many
     /// times running.
     flops: [Option<(Goal, u32, u8)>; FLOPS],
+    /// Goals that keep failing for the same reason: how many times running,
+    /// and when last ([`STRIKES`]).
+    strikes: [Option<Strike>; STRIKE_ROWS],
+    /// What its crew's founder last said the base is short of, a crewmate's;
+    /// and how many times the crew's box had been said when it last read it.
+    asks: Option<society::Asks>,
+    stock_said: [u32; BOXES],
     /// A defence of home, and what defences came to.
     defend_job: DefendJob,
     pub defend_stats: DefendStats,
@@ -1632,6 +1709,8 @@ impl Survivor {
                 .unwrap_or_else(|| LockSecret::Code(LockCode::random())),
             stash_job: StashJob::default(),
             ledger: Ledger::EMPTY,
+            ledgers: [Ledger::EMPTY; BOXES],
+            stash_box: 0,
             loot: Loot::new(),
             loot_job: LootJob::default(),
             oven_job: DeviceJob::new(Work::Cook),
@@ -1655,11 +1734,16 @@ impl Survivor {
             leave_stuck: None,
             walled_in: 0,
             station_failed: None,
+            footing: None,
             here: [0.0; 2],
+            set_out: [0.0; 2],
             failures: Failures::default(),
             home_seen: None,
             build_failed: None,
             flops: [None; FLOPS],
+            strikes: [None; STRIKE_ROWS],
+            asks: None,
+            stock_said: [0; BOXES],
             defend_job: DefendJob::default(),
             defend_stats: DefendStats::default(),
             defend_failed: None,
@@ -1954,6 +2038,11 @@ impl Survivor {
         for &(goal, at, runs) in self.flops.iter().flatten() {
             if runs >= 2 && tick.wrapping_sub(at) < FLOP_RETRY_TICKS {
                 s.hold(goal);
+            }
+        }
+        for k in self.strikes.iter().flatten() {
+            if tick.wrapping_sub(k.at) < k.hold() {
+                s.hold(k.goal);
             }
         }
         // A trip home stays on the list till it is over. The pack emptied or
@@ -2259,9 +2348,28 @@ impl Survivor {
         if let Some(body) = view.get(player) {
             core.predict.adopt_authoritative(body);
         }
-        let intent = self.decide(core, view, player, now);
-        self.last_intent = intent;
+        let mut intent = self.decide(core, view, player, now);
         let body = view.get(player);
+        // Whatever the legs were told, not over a cliff.
+        if let (Some(yaw), Some(b)) = (intent.travel, body.filter(|b| b.grounded)) {
+            let tick = view.newest_applied.unwrap_or_default();
+            let (way, steep) = match self.footing {
+                Some((at, y, seen)) if y == yaw && tick.wrapping_sub(at) < FOOTING_TICKS => seen,
+                _ => {
+                    let seen = foothold(core, b, yaw);
+                    self.footing = Some((tick, yaw, seen));
+                    seen
+                }
+            };
+            if way != Some(yaw) {
+                intent.travel = way;
+                intent.buttons &= !sim_core::input::BTN_JUMP;
+            }
+            if steep {
+                intent.buttons &= !sim_core::input::BTN_SPRINT;
+            }
+        }
+        self.last_intent = intent;
         if let Some(b) = body {
             self.fill_failure(core, b);
         }
@@ -2942,6 +3050,7 @@ impl Survivor {
         self.target = None;
         self.recovery = None;
         self.seek = None;
+        self.set_out = self.here;
         self.verdict = None;
         if matches!(
             goal,
@@ -2976,7 +3085,7 @@ impl Survivor {
         self.bag_leg = BagLeg::Here;
         self.bag_knocked = false;
         self.recover_job = RecoverJob::default();
-        self.stash_job = StashJob::default();
+        self.stash_job = StashJob::to(self.stash_box);
         self.loot_job = LootJob::default();
         self.home_job = HomeJob::new(match goal {
             Goal::GoHome | Goal::Defend => Trip::Stay,
@@ -3136,6 +3245,9 @@ impl Survivor {
         } else if let Some(i) = same {
             self.flops[i] = None;
         }
+        // And one that keeps coming to nothing for the same reason sits out
+        // longer each time.
+        self.strike(active.goal, outcome, tick);
         self.memory.trigger = match outcome {
             Outcome::Done | Outcome::Running => {
                 self.stats.goals_done += 1;
@@ -3160,6 +3272,36 @@ impl Survivor {
             self.outbox = None;
         }
         self.verdict = None;
+    }
+
+    /// Count a goal's end towards its run of failures ([`STRIKES`]).
+    fn strike(&mut self, goal: Goal, outcome: Outcome, tick: u32) {
+        let same = (0..STRIKE_ROWS).find(|&i| self.strikes[i].is_some_and(|k| k.goal == goal));
+        match outcome {
+            Outcome::Failed(why) if !never_struck(goal, why) => {
+                let runs = same
+                    .and_then(|i| self.strikes[i])
+                    .filter(|k| k.why == why)
+                    .map_or(0, |k| k.runs);
+                // The row longest quiet makes room.
+                let quiet = (0..STRIKE_ROWS)
+                    .max_by_key(|&i| self.strikes[i].map_or(u32::MAX, |k| tick.wrapping_sub(k.at)));
+                if let Some(i) = same.or(quiet) {
+                    self.strikes[i] = Some(Strike {
+                        goal,
+                        why,
+                        runs: runs.saturating_add(1),
+                        at: tick,
+                    });
+                }
+            }
+            Outcome::Done => {
+                if let Some(i) = same {
+                    self.strikes[i] = None;
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Keep what the body saw of a goal that failed (`agent::trace`): the
@@ -4391,6 +4533,7 @@ impl Survivor {
             allies_in_sight,
             intruders,
             shop: self.memory.shop_stands,
+            brings: false,
         };
         // The walk to THE GATE: a founder while some of its crew is not on
         // its team and it is still founding (later a crewmate walks to
@@ -4462,7 +4605,33 @@ impl Survivor {
                 soc.crew_no,
                 [body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q],
             );
-            board.set_chest(soc.crew_no, self.builder.box_addr(core));
+            let boxes = self.builder.boxes(core);
+            // What the next step is short of, for every hand in the crew;
+            // and what they have put in the box since it was last open.
+            let survey = self.builder.survey();
+            let mut asks = society::Asks {
+                step: survey.milestone,
+                ..society::Asks::default()
+            };
+            let (n, m) = (
+                survey.needs().len(),
+                usize::from(self.memory.raw_len).min(RAW_ROWS),
+            );
+            asks.needs[..n].copy_from_slice(survey.needs());
+            asks.raw[..m].copy_from_slice(&self.memory.raw[..m]);
+            board.set_asks(soc.crew_no, &asks);
+            for (which, chest) in boxes.into_iter().enumerate() {
+                board.set_chest(soc.crew_no, which, chest);
+                let said = board.stock_said(soc.crew_no, which);
+                // No box: what the last one held went with it.
+                if chest.is_some() && said != self.stock_said[which] {
+                    let mut slots = [ItemStack::EMPTY; sim_core::limits::BOX_SLOTS];
+                    let n = board.stock(soc.crew_no, which, &mut slots);
+                    self.ledgers[which].told(&slots[..n]);
+                    self.ledger = Ledger::both(&self.ledgers[0], &self.ledgers[1]);
+                }
+                self.stock_said[which] = said;
+            }
             if soc.senior() {
                 if let Some(at) = self.builder.stand() {
                     board.set_seat(at);
@@ -4475,10 +4644,54 @@ impl Survivor {
                 );
             }
         } else if self.senses.society.founded {
-            if let Some(at) = board.chest(soc.crew_no) {
+            self.asks = board.asks(soc.crew_no);
+            for which in 0..BOXES {
+                let Some(at) = board.chest(soc.crew_no, which) else {
+                    continue;
+                };
                 self.shared.tell(core, at);
+                let said = board.stock_said(soc.crew_no, which);
+                if said != self.stock_said[which] {
+                    let mut slots = [ItemStack::EMPTY; sim_core::limits::BOX_SLOTS];
+                    let n = board.stock(soc.crew_no, which, &mut slots);
+                    self.shared.told(at, &slots[..n]);
+                    self.stock_said[which] = said;
+                }
             }
         }
+    }
+
+    /// The crew's box as this body has just seen it in its panel, for the
+    /// rest of the crew (`society::Board::stock`).
+    fn say_stock(&mut self, core: &ClientCore) {
+        let Some((soc, board)) = self.society.and_then(|s| Some((s, s.board?))) else {
+            return;
+        };
+        let open =
+            |b: sim_core::bots::OpAddr| stash::box_open(core, box_key(b.cx, b.cz, b.level, b.loc));
+        for which in 0..BOXES {
+            if board.chest(soc.crew_no, which).is_some_and(open) {
+                self.stock_said[which] = board.set_stock(soc.crew_no, which, core.open_slots());
+            }
+        }
+    }
+
+    /// It works for its crew's base: a crewmate that has built none of its
+    /// own, told what the next step is short of.
+    fn crew_asks(&self) -> Option<&society::Asks> {
+        let hand = self.society.is_some_and(|s| !s.founder()) && !self.builder.survey().hearth;
+        self.asks.as_ref().filter(|_| hand)
+    }
+
+    /// The pack carries a load of something the crew's base is short of.
+    fn brings(&self, core: &ClientCore) -> bool {
+        self.crew_asks().is_some_and(|a| {
+            a.rows().any(|(item, units)| {
+                let name = core.catalog.name(usize::from(item));
+                let name = std::str::from_utf8(name).unwrap_or_default();
+                count_item(core, item) >= society::worth_bringing(name, units)
+            })
+        })
     }
 
     /// Units of what a crewmate hands its founder that the pack carries.
@@ -4516,7 +4729,10 @@ impl Survivor {
             || self
                 .hand_failed
                 .is_some_and(|at| tick.wrapping_sub(at) < society::HAND_RETRY_SECS * TICK_HZ)
-            || Self::hand_units(core) < society::HAND_AT
+            || match self.crew_asks() {
+                Some(_) => !self.memory.brings,
+                None => Self::hand_units(core) < society::HAND_AT,
+            }
         {
             return false;
         }
@@ -5389,6 +5605,11 @@ impl Survivor {
             }
         };
         match what {
+            Handing::Base if self.crew_asks().is_some() => {
+                for (item, _) in self.crew_asks().into_iter().flat_map(|a| a.rows()) {
+                    biggest(item);
+                }
+            }
             Handing::Base => {
                 for name in society::HAND_ITEMS {
                     if let Some(item) = crate::agent::build::item_named(core, name) {
@@ -5699,8 +5920,17 @@ impl Survivor {
     /// to, ahead of it by preference, by a route round what stands in the
     /// way. A cell reached or found unreachable is crossed off.
     fn wander(&mut self, core: &mut ClientCore, body: &EntityState, tick: u32) -> Intent {
-        let heading = *self.heading.get_or_insert(body.yaw);
         let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
+        let mut heading = *self.heading.get_or_insert(body.yaw);
+        // Before there is a base, a crew's is going up by THE GATE.
+        let home = self
+            .builder
+            .stand()
+            .or(self.shared.anchor())
+            .or_else(|| self.society.and_then(|_| gate::gate(core)));
+        if let Some([hx, hz]) = home.filter(|h| (h[0] - x).hypot(h[1] - z) > ROAM_M) {
+            heading = yaw_toward(hx - x, hz - z);
+        }
         let target = match self.frontier.target {
             Some(t) => t,
             None => {
@@ -6828,8 +7058,8 @@ impl Survivor {
         // None of its own: the team's, in through the team's doors.
         if self.builder.stations(core).spot(station).is_none() {
             if let Some(spot) = self.shared.stations().spot(station) {
-                if self.home_job.trip() != Trip::Point(spot) {
-                    self.home_job = HomeJob::new(Trip::Point(spot));
+                if self.home_job.trip() != Trip::Station(spot) {
+                    self.home_job = HomeJob::new(Trip::Station(spot));
                 }
                 let (intent, over) = self.home_step(core, body, tick);
                 return match over {
@@ -7408,7 +7638,9 @@ impl Survivor {
             }
             Dosed::Enough => self.end_goal(tick, Outcome::Done),
             Dosed::NoMeds => {
-                let outcome = if self.goal.is_some_and(|a| a.gained > 0) {
+                // The last one taken, by this goal or a moment before it, is
+                // still doing its work.
+                let outcome = if self.dose.is_some() || self.goal.is_some_and(|a| a.gained > 0) {
                     Outcome::Done
                 } else {
                     Outcome::Failed(Why::NoMeds)
@@ -7899,7 +8131,16 @@ impl Survivor {
             self.end_goal(tick, dry);
             return Intent::IDLE;
         };
-        if tick.wrapping_sub(active.started) >= SEARCH_GOAL_SECS * TICK_HZ {
+        let far = self
+            .seek
+            .or(self.water_point)
+            .is_some_and(|p| (p[0] - self.set_out[0]).hypot(p[1] - self.set_out[1]) > SIGHT_M);
+        let limit = if far {
+            DRINK_WALK_SECS
+        } else {
+            SEARCH_GOAL_SECS
+        };
+        if tick.wrapping_sub(active.started) >= limit * TICK_HZ {
             self.end_goal(tick, dry);
             return Intent::IDLE;
         }
@@ -8212,6 +8453,7 @@ impl Survivor {
             &mut self.builder,
             &self.home,
             &self.book,
+            &self.ledgers,
             tick,
         );
         let (sent, intent) = match chore {
@@ -8293,7 +8535,7 @@ impl Survivor {
                         .as_ref()
                         .is_some_and(|h| oven::verdigris(core, h, mx, mz))
                 };
-                (self.fire.filter(|c| !green(c)), oven::KEEP_M)
+                (self.fire.filter(|c| !green(c)), oven::WARM_M)
             }
             Work::Shop => return self.shop_machine(core),
             Work::Research { .. } => (oven::town_table(core), f32::MAX),
@@ -9205,6 +9447,16 @@ impl Survivor {
         if self.shared_home() || self.society.is_some_and(|soc| !soc.founder()) {
             self.memory.base.ready = false;
         }
+        // And what is needed is what the crew's base needs.
+        if let Some(asks) = self.crew_asks() {
+            self.memory.base = crate::agent::build::Survey {
+                milestone: asks.step,
+                needs: asks.needs,
+                needs_len: asks.needs.iter().filter(|r| r.1 > 0).count() as u8,
+                held_by: sim_core::works::NO_UNLOCK,
+                ..Default::default()
+            };
+        }
         self.home.set_base(self.builder.stand());
         let unreachable = self.home_unreachable(tick);
         self.memory.stash_held = self.home.stash_held(tick) || unreachable;
@@ -9276,12 +9528,15 @@ impl Survivor {
             }
             // Once a second too: what stands of the base, what the next
             // part of it needs, and the chores waiting at home.
-            let chest = self.builder.box_addr(core);
-            if chest.is_none() {
-                self.ledger.clear();
+            let boxes = self.builder.boxes(core);
+            for (ledger, chest) in self.ledgers.iter_mut().zip(boxes) {
+                if chest.is_none() {
+                    ledger.clear();
+                }
             }
+            self.ledger = Ledger::both(&self.ledgers[0], &self.ledgers[1]);
             self.builder.survey_now(core, &self.ledger);
-            self.chores(core, chest.is_some(), tick);
+            self.chores(core, boxes.map(|b| b.is_some()), tick);
             // Its stations, what the next milestone comes down to at them,
             // and where loot is: what it has seen, and the map.
             let stations = self.stations(core);
@@ -9294,6 +9549,10 @@ impl Survivor {
                 &mut raw,
             ) as u8;
             self.memory.raw = raw;
+            if let Some(asks) = self.crew_asks() {
+                let (raw, n) = (asks.raw, asks.raw.iter().filter(|r| r.1 > 0).count());
+                (self.memory.raw, self.memory.raw_len) = (raw, n as u8);
+            }
             self.memory.stations = stations;
             self.memory.loot_held = self.loot.held(tick);
             // Home's damage, and the alarm that calls it back; bases worth
@@ -9357,7 +9616,9 @@ impl Survivor {
             self.memory.home_holds = rows;
             self.memory.home_boxes = self.shared.box_count() as u8;
             self.memory.home_full = self.shared.full();
+            // A crew's boxes are its founder's to put down (`mind::more_room`).
             self.memory.add_box = self.memory.home_full
+                && self.society.is_none()
                 && self.memory.shared
                 && self.shared.box_room()
                 && self.shared.may_bag(core, self.team_code.is_some())
@@ -9459,6 +9720,12 @@ impl Survivor {
                     keep.at_least(item, units);
                 }
             }
+            if let Some(asks) = self.crew_asks() {
+                keep = Keep::NONE;
+                for (item, units) in asks.rows().filter(|r| book.page(r.0).recycles) {
+                    keep.at_least(item, units);
+                }
+            }
             self.keep = keep;
             self.memory.recycle =
                 oven::can_tend(core, book, Work::Recycle, recycler.is_some(), &keep);
@@ -9498,6 +9765,7 @@ impl Survivor {
                     || self.shop_kept.is_none_or(|at| {
                         tick.wrapping_sub(at) >= crate::agent::shop::VISIT_SECS * TICK_HZ
                     }));
+            self.memory.brings = self.brings(core);
             self.memory.hand = self.hand_due(core, body, tick);
             self.memory.shop = self.society.is_some_and(|s| s.founder()) && (placing || stocking);
             self.memory.shop_held = self
@@ -9521,20 +9789,32 @@ impl Survivor {
             let (seed, _) = core.island();
             let x = body.qx as f32 * POS_XZ_Q;
             let z = body.qz as f32 * POS_XZ_Q;
-            // The nearest water each way, and a lake before the sea.
+            // The nearest water each way, and a lake before the sea; for a
+            // thirsty body with none it could drink in sight, farther off,
+            // where the map shows it.
             let mut best: Option<(f32, u16, bool)> = None;
-            for dir in 0..8u16 {
-                let yaw = dir << 13;
-                let (fx, fz) = yaw_dir(yaw);
-                let found = WATER_PROBE_M.iter().find_map(|&m| {
-                    let (h, open) = terrain::height_open(seed, x + fx * m, z + fz * m);
-                    (h < terrain::SEA_LEVEL).then_some((m, open >= 0.5))
-                });
-                if let Some((m, salt)) = found {
-                    if best.is_none_or(|b| (salt, m) < (b.2, b.0)) {
-                        best = Some((m, yaw, salt));
+            let mut probe = |rings: &[f32]| {
+                for dir in 0..16u16 {
+                    let yaw = dir << 12;
+                    let (fx, fz) = yaw_dir(yaw);
+                    let found = rings.iter().find_map(|&m| {
+                        let (h, open) = terrain::height_open(seed, x + fx * m, z + fz * m);
+                        (h < terrain::SEA_LEVEL).then_some((m, open >= 0.5))
+                    });
+                    if let Some((m, salt)) = found {
+                        if best.is_none_or(|b| (salt, m) < (b.2, b.0)) {
+                            best = Some((m, yaw, salt));
+                        }
                     }
                 }
+                best
+            };
+            let water_pct = pct(core.water, core.max_water.max(1));
+            let sea_will_do = water_pct < SEA_DRINK_BELOW_PCT
+                && pct(core.hp, core.hp_max.max(1)) > SEA_MIN_HP_PCT;
+            let near = probe(&WATER_PROBE_M);
+            if water_pct < THIRSTY_PCT && near.is_none_or(|b| b.2 && !sea_will_do) {
+                probe(&WATER_FAR_M);
             }
             let mut water = Sighting::default();
             if let Some((m, yaw, _)) = best {
@@ -9555,7 +9835,7 @@ impl Survivor {
     /// What a visit home would do now: take out what the base needs, feed
     /// the cupboard, put things away. What the box holds is the ledger's
     /// word, an empty box until its panel has been seen.
-    fn chores(&mut self, core: &ClientCore, chest: bool, tick: u32) {
+    fn chores(&mut self, core: &ClientCore, stands: [bool; BOXES], tick: u32) {
         let survey = self.builder.survey();
         let grades = self.builder.charged();
         self.memory.feed = survey.hearth
@@ -9573,16 +9853,29 @@ impl Survivor {
         let makings = bill[billed..n]
             .iter()
             .any(|&(item, _)| self.ledger.units(item) > 0);
-        let next = (chest && book.ready())
-            .then(|| {
-                stash::plan(
-                    core,
-                    |item| stash::keeps(core, book, &has, item),
-                    &bill[..n],
-                    self.ledger.slots(),
-                )
-            })
-            .flatten();
+        // A visit is to one box: the one that gives something up, before one
+        // that takes something in.
+        let visit = |which: usize| {
+            (stands[which] && book.ready())
+                .then(|| {
+                    stash::plan(
+                        core,
+                        |item| stash::keeps(core, book, &has, item),
+                        &bill[..n],
+                        self.ledgers[which].slots(),
+                        &self.ledgers[1 - which],
+                    )
+                })
+                .flatten()
+        };
+        let moves = [visit(0), visit(1)];
+        let rank = |t: &Option<Transfer>| match t {
+            Some(Transfer::Take { .. }) => 0,
+            Some(Transfer::Put { .. }) => 1,
+            _ => 2,
+        };
+        self.stash_box = usize::from(rank(&moves[1]) < rank(&moves[0]));
+        let next = moves[self.stash_box];
         self.memory.take_out =
             (survey.take_out || makings) && matches!(next, Some(Transfer::Take { .. }));
         self.memory.put_away = matches!(next, Some(Transfer::Put { .. }));
@@ -10034,12 +10327,12 @@ impl Survivor {
         }
         // Its own box's panel: what it shows is what the box holds.
         if applied2 & APPLIED2_CONT != 0 {
-            if let Some(b) = self.builder.box_addr(core) {
-                if self
-                    .ledger
-                    .on_cont(core, box_key(b.cx, b.cz, b.level, b.loc))
-                {
+            for (which, b) in self.builder.boxes(core).into_iter().enumerate() {
+                let Some(b) = b else { continue };
+                if self.ledgers[which].on_cont(core, box_key(b.cx, b.cz, b.level, b.loc)) {
+                    self.ledger = Ledger::both(&self.ledgers[0], &self.ledgers[1]);
                     self.stash_job.on_panel();
+                    self.say_stock(core);
                 }
             }
         }
@@ -10056,6 +10349,9 @@ impl Survivor {
             self.raid_job.on_panel(core.cont_handle);
             self.home_job.on_panel(core.cont_handle);
             self.shared.on_panel(core);
+            if self.shared_home() {
+                self.say_stock(core);
+            }
         }
         // A charge on a wall somewhere: the raid's plant, if it is at the
         // face the raid is working.
@@ -10351,6 +10647,7 @@ impl BotDriver for Survivor {
         self.senses.lost = None;
         self.stash_job = StashJob::default();
         self.ledger.clear();
+        self.ledgers = [Ledger::EMPTY; BOXES];
         self.loot.clear();
         self.loot_job = LootJob::default();
         self.bases.clear();
@@ -11070,6 +11367,7 @@ pub fn observe(
     s.friend = senses.friend;
     s.hosting = senses.hosting;
     s.society = senses.society;
+    s.society.brings = memory.brings;
     s.turn = senses.turn;
     if let (Some(b), Some([fx, fz])) = (body, senses.friend_at) {
         let (d, bearing) = relative(b, fx, fz);
@@ -11448,8 +11746,14 @@ pub fn observe(
         // On the last day, what the crown takes that a stall sells.
         let mut asked = [(0u16, 0u32); MAX_WORK_INPUTS];
         let m = crown::awake(core).map_or(0, |(_, w, _)| gate::work_needs(w, &mut asked));
-        let wants = asked[..m].iter().chain(wants);
-        let n = gate::trades(core, wants.map(|&(item, _)| item), &mut rows);
+        let wants = asked[..m].iter().chain(wants).map(|&(item, _)| item);
+        // Something to eat first, for a body with nothing on it.
+        let bare = food_slot(core, &memory.food, false).is_none();
+        let meal = STALL_FOOD
+            .iter()
+            .filter(|_| bare)
+            .filter_map(|n| crate::agent::build::item_named(core, n));
+        let n = gate::trades(core, meal.chain(wants), &mut rows);
         for &(item, sell) in &rows[..n] {
             if let Some(name) = Name::new(core.catalog.name(usize::from(item))) {
                 s.offer_held(
@@ -13229,6 +13533,47 @@ mod tests {
         goal(&mut bot, Goal::Explore, at);
         bot.end_goal(at + 5 * TICK_HZ, Outcome::Failed(Why::Stuck));
         assert!(offered(&bot, &view));
+    }
+
+    /// A goal that keeps failing for the same reason sits out longer each
+    /// time, however long each try took: a founder set out for the research
+    /// table 411 times in two days. One that comes off ends the run, and a
+    /// look for something to eat is never held.
+    #[test]
+    fn a_goal_that_keeps_failing_sits_out_longer_each_time() {
+        let (mut bot, mut view, _) = fixture();
+        let fail = |bot: &mut Survivor, g: Goal, why: Why, at: u32| {
+            goal(bot, g, at - 60 * TICK_HZ);
+            bot.end_goal(at, Outcome::Failed(why));
+        };
+        let mut offered = |bot: &Survivor, at: u32| {
+            view.newest_applied = Some(at);
+            bot.summary(&view, 1).unwrap().offers(Goal::Explore)
+        };
+        let mut at = 100_000;
+        for _ in 1..STRIKES {
+            fail(&mut bot, Goal::Explore, Why::NoPath, at);
+            assert!(offered(&bot, at));
+        }
+        let mut hold = STRIKE_HOLD_TICKS;
+        for _ in 0..3 {
+            fail(&mut bot, Goal::Explore, Why::NoPath, at);
+            assert!(!offered(&bot, at + hold - 1), "{hold}");
+            assert!(offered(&bot, at + hold), "{hold}");
+            at += hold;
+            hold *= 2;
+        }
+        // Another reason is another run, and so is one that came off.
+        fail(&mut bot, Goal::Explore, Why::Stuck, at);
+        assert!(offered(&bot, at));
+        goal(&mut bot, Goal::Explore, at);
+        bot.end_goal(at + 60 * TICK_HZ, Outcome::Done);
+        assert!(bot.strikes.iter().flatten().next().is_none());
+        for _ in 0..2 * STRIKES {
+            fail(&mut bot, Goal::Forage, Why::NotFound, at);
+            fail(&mut bot, Goal::Drink, Why::NotFound, at);
+        }
+        assert!(bot.strikes.iter().flatten().next().is_none());
     }
 
     #[test]

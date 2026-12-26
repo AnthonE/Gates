@@ -25,7 +25,7 @@ use crate::agent::stash::carried;
 use crate::mind::Why;
 use client_core::core::ClientCore;
 use protocol::EntityState;
-use sim_core::limits::{MAX_WORK_INPUTS, TICK_HZ};
+use sim_core::limits::{INV_SLOTS, MAX_WORK_INPUTS, TICK_HZ};
 use sim_core::movement::{POS_XZ_Q, POS_Y_Q};
 use sim_core::terrain::Haven;
 use sim_core::vend::{VEND_REACH_M, VEND_TIMES_MAX};
@@ -34,7 +34,7 @@ use sim_core::works::{
 };
 
 /// A sale keeps this many lots of what it sells.
-pub const SELL_KEEP_LOTS: u32 = 2;
+pub const SELL_KEEP_LOTS: u32 = 1;
 /// A purchase buys at most this many lots at once, and one of anything
 /// that does not stack.
 pub const BUY_LOTS_MAX: u32 = 5;
@@ -53,9 +53,10 @@ fn junk(core: &ClientCore) -> Option<u16> {
 }
 
 /// The offer and how many times over, as the pack and the stalls stand
-/// now: buying `item` with junk (as many lots as it can pay for, up to
-/// [`BUY_LOTS_MAX`], one of what does not stack), or selling it for junk
-/// (all but [`SELL_KEEP_LOTS`] lots). `None` when no such trade can be made.
+/// now: buying `item` with junk (as many lots as it can pay for and has room
+/// for, up to [`BUY_LOTS_MAX`], one of what does not stack), or selling it
+/// for junk (all but [`SELL_KEEP_LOTS`] lots). `None` when no such trade can
+/// be made.
 pub fn trade_for(core: &ClientCore, item: u16, sell: bool) -> Option<(u8, u8)> {
     let junk = junk(core)?;
     (0..usize::from(core.vend.count)).find_map(|k| {
@@ -72,16 +73,46 @@ pub fn trade_for(core: &ClientCore, item: u16, sell: bool) -> Option<(u8, u8)> {
             if o.get != item || o.pay != junk {
                 return None;
             }
-            let single = core.catalog.row(usize::from(item)).stack_max <= 1;
+            let stack_max = u32::from(core.catalog.row(usize::from(item)).stack_max.max(1));
+            let single = stack_max <= 1;
             if single && carried(core, item) > 0 {
                 return None;
             }
             let cap = if single { 1 } else { BUY_LOTS_MAX };
-            (carried(core, junk) / u32::from(o.pay_n)).min(cap)
+            // As much as goes in: a stall refuses the whole of a trade the
+            // pack cannot take, and a starving founder's was refused all day.
+            let room: u32 = core.inv[..INV_SLOTS]
+                .iter()
+                .map(|s| match s.count {
+                    0 => stack_max,
+                    n if s.item == item => stack_max.saturating_sub(u32::from(n)),
+                    _ => 0,
+                })
+                .sum();
+            (carried(core, junk) / u32::from(o.pay_n))
+                .min(cap)
+                .min(room / u32::from(o.get_n))
         };
         let lots = lots.min(u32::from(VEND_TIMES_MAX));
         (lots > 0).then_some((k as u8, lots as u8))
     })
+}
+
+/// The junk the stalls want for `needs`, as far as they sell them: the item
+/// and the units. `None` when they sell none of it.
+pub fn junk_for(core: &ClientCore, needs: &[(u16, u32)]) -> Option<(u16, u32)> {
+    let junk = junk(core)?;
+    let price: u32 = needs
+        .iter()
+        .filter_map(|&(item, units)| {
+            let o = (0..usize::from(core.vend.count))
+                .filter_map(|k| core.vend.get(k))
+                .find(|o| o.get == item && o.pay == junk && o.get_n > 0)?;
+            (units > 0 && core.arc.holds(o.unlock))
+                .then(|| units.div_ceil(u32::from(o.get_n)) * u32::from(o.pay_n))
+        })
+        .sum();
+    (price > 0).then_some((junk, price))
 }
 
 /// The trades it could make now, into `out` as `(item, sell)`: what it
@@ -509,5 +540,48 @@ impl WorkJob {
                 Visit::Arc { op, target: k, arg }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sim_core::gather::ItemStack;
+    use sim_core::works::NO_UNLOCK;
+
+    #[test]
+    fn a_purchase_is_no_more_than_goes_in_the_pack() {
+        let mut core = Box::new(ClientCore::new(1, 1, 0));
+        for (i, name, stack_max) in [(1, JUNK, 1000), (2, "Corn", 20), (3, "Rock", 1)] {
+            let row = protocol::ItemRow {
+                stack_max,
+                ..protocol::ItemRow::EMPTY
+            };
+            core.catalog.set(i, name.as_bytes(), row).unwrap();
+        }
+        core.catalog.count = 4;
+        core.vend.offers[0] = sim_core::vend::VendOffer {
+            vendor: 0,
+            pay: 1,
+            pay_n: 3,
+            get: 2,
+            get_n: 4,
+            unlock: NO_UNLOCK,
+        };
+        core.vend.count = 1;
+        let stack = |item, count| ItemStack {
+            item,
+            count,
+            ..ItemStack::EMPTY
+        };
+        assert_eq!(junk_for(&core, &[(2, 9), (3, 1)]), Some((1, 9)));
+        assert_eq!(junk_for(&core, &[(3, 1)]), None);
+        core.inv[..INV_SLOTS].fill(stack(3, 1));
+        core.inv[0] = stack(1, 100);
+        assert_eq!(trade_for(&core, 2, false), None, "a full pack");
+        core.inv[1] = stack(2, 10);
+        assert_eq!(trade_for(&core, 2, false), Some((0, 2)));
+        core.inv[2] = ItemStack::EMPTY;
+        assert_eq!(trade_for(&core, 2, false), Some((0, 5)));
     }
 }
