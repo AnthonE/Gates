@@ -23,7 +23,9 @@
 //! boxes sort themselves the way the team started them.
 
 use crate::agent::build::{box_look, e_picks_along, Looked, Stations};
-use crate::agent::doors::{nearest_door, way_in, Doors, Through, HOP_M, MAX_DOORS, MAX_TRIES};
+use crate::agent::doors::{
+    nearest_door, off_the_sill, way_in, Doors, Through, HOP_M, MAX_DOORS, MAX_TRIES,
+};
 use crate::agent::hands::Hands;
 use crate::agent::home::HOLD_TICKS;
 use crate::agent::intent::{yaw_toward, Intent, Look};
@@ -1175,7 +1177,12 @@ impl HomeJob {
                         self.lid = Lid::Aiming(tick);
                         Deliver::IDLE
                     }
-                    Step::Arrived => Deliver::Done,
+                    Step::Arrived => match off_the_sill(core, goal, x, z) {
+                        Some(step) if matches!(self.trip, Trip::Station(_)) => {
+                            Deliver::Door(Through::Go(step))
+                        }
+                        _ => Deliver::Done,
+                    },
                     // No way there from here: a door is in the way, the
                     // nearest one near where it is going not tried yet.
                     Step::Blocked => {

@@ -582,6 +582,32 @@ pub fn nearest_door(
     best.map(|b| b.1)
 }
 
+/// How far off a doorway's line a body stands to be out of it: clear of the
+/// leaf and the jambs, and a box in the room behind it.
+const OUT_OF_DOOR_M: f32 = 0.7;
+/// Nearer its line than this, it stands on the sill.
+const SILL_M: f32 = 0.3;
+
+/// The step off a doorway for a body that would otherwise stop in one: to the
+/// side it is on, or, on the sill itself, the side `goal` is on. Crafting there, a crewmate slid into the
+/// wall beside the door on its way out, came out of it behind the cupboard,
+/// and starved in there with another who did the same.
+pub fn off_the_sill(core: &ClientCore, goal: [f32; 2], x: f32, z: f32) -> Option<Intent> {
+    let door = nearest_door(core, [x, z], 2.0 * OUT_OF_DOOR_M, 0, &[], x, z)?;
+    let (mid, n) = doorway(core.pieces.cols(), door);
+    let along = |p: [f32; 2]| (p[0] - mid[0]) * n[0] + (p[1] - mid[1]) * n[1];
+    let from = along([x, z]);
+    let to = if from.abs() < SILL_M {
+        along(goal)
+    } else {
+        from
+    };
+    let way = if to < 0.0 { -1.0 } else { 1.0 };
+    let across = ((x - mid[0]) * n[1] - (z - mid[1]) * n[0]).abs();
+    (from.abs() < OUT_OF_DOOR_M && across < OUT_OF_DOOR_M)
+        .then(|| Intent::walk(yaw_toward(n[0] * way, n[1] * way)))
+}
+
 /// From outside a base, the way in to `goal` behind its walls: the nearest
 /// door near it that opens on open ground. Asked before any walk at the goal
 /// itself, which ends at the wall nearest it (the route's metre grid cannot
@@ -962,5 +988,38 @@ impl Leave {
             return None;
         }
         self.going(core, seed, haven, body, hands, route, code, tick)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A body on a door's sill steps off it, toward where it is going; one
+    /// clear of it, or beside it, stays where it is.
+    #[test]
+    fn a_body_does_not_stop_in_a_doorway() {
+        let mut core = Box::new(ClientCore::new(1, 1, 0));
+        core.deploy_defs.defs[0].arch = ARCH_DOOR;
+        core.deploy_defs.defs[0].hp = 100;
+        (core.deploy_defs.def_count, core.deploy_defs_have) = (1, 1);
+        let rec = sim_core::deploy::DeployRec {
+            cx: 100,
+            cz: 100,
+            loc: sim_core::build::LOC_EDGE_ZLO,
+            ..Default::default()
+        };
+        let mut buf = [0u8; protocol::event::MAX_EVENT_MSG_BYTES];
+        let n = protocol::event::encode_event_deploy_placed(&rec, &mut buf).unwrap();
+        core.on_stream(&buf[..n]).unwrap();
+        let (x, z) = sim_core::build::anchor(100, 100, rec.loc);
+        let step = |goal: f32, dx: f32, dz: f32| {
+            off_the_sill(&core, [x, z + goal], x + dx, z + dz).and_then(|i| i.travel)
+        };
+        assert_eq!(step(5.0, 0.0, 0.1), Some(yaw_toward(0.0, 1.0)));
+        assert_eq!(step(-5.0, 0.0, 0.1), Some(yaw_toward(0.0, -1.0)));
+        assert_eq!(step(5.0, 0.0, -0.5), Some(yaw_toward(0.0, -1.0)));
+        assert_eq!(step(5.0, 0.0, 1.0), None);
+        assert_eq!(step(5.0, 1.0, 0.1), None);
     }
 }
