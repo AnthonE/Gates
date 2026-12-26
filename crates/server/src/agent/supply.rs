@@ -190,6 +190,16 @@ impl TeamHome {
         self.hearth = Some(at);
     }
 
+    /// A crew's box and what it holds, for a test that starts there.
+    #[cfg(test)]
+    pub fn set_box(&mut self, at: OpAddr, slots: &[ItemStack]) {
+        self.crews = true;
+        self.anchor = Some(center(at));
+        let mut ledger = Ledger::EMPTY;
+        ledger.told(slots);
+        self.boxes[0] = Some(Kept { at, ledger });
+    }
+
     /// The cupboard has it on its crew, as far as it was last told.
     pub fn crewed(&self) -> bool {
         self.crewed
@@ -654,6 +664,29 @@ impl TeamHome {
         })
     }
 
+    /// Units of an item its boxes still have to come, of what a crew keeps.
+    fn room(&self, core: &ClientCore, item: u16) -> u32 {
+        if !self.crews {
+            return u32::MAX;
+        }
+        stash::stock_cap(core.catalog.row(usize::from(item)).stack_max)
+            .saturating_sub(self.units(item))
+    }
+
+    /// A crew's boxes, as its members last told each other of them, take no
+    /// more of this: no load of it is worth fetching. A player's boxes nobody
+    /// tells it of, so a trip there finds out.
+    pub fn refuses(&self, core: &ClientCore, book: &Book, item: u16) -> bool {
+        let one = ItemStack {
+            item,
+            count: 1,
+            ..ItemStack::EMPTY
+        };
+        self.crews
+            && self.box_count() > 0
+            && (self.room(core, item) == 0 || self.best_box(core, book, one).is_none())
+    }
+
     /// The pack stack at `i`, how many of it are spare (past the belt's
     /// loadout and what a want keeps), and the box that would take them.
     fn spare(
@@ -674,13 +707,7 @@ impl TeamHome {
             .sum::<u32>();
         let keep = stash::loadout(core, book, s.item).max(wanted);
         let spare = carried(core, s.item).saturating_sub(keep);
-        let room = if self.crews {
-            stash::stock_cap(core.catalog.row(usize::from(s.item)).stack_max)
-                .saturating_sub(self.units(s.item))
-        } else {
-            u32::MAX
-        };
-        let n = u32::from(s.count).min(spare).min(room) as u16;
+        let n = u32::from(s.count).min(spare).min(self.room(core, s.item)) as u16;
         if n == 0 {
             return None;
         }

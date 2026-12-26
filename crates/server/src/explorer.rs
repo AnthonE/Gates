@@ -261,8 +261,8 @@ const STAND_ON_M: f32 = 0.5;
 /// wall down to get out.
 const WALLED_IN: u8 = 3;
 /// After a build goal could not reach its work (a spot nothing routes to,
-/// a passage that will not open) or failed as it began, this long before
-/// the next.
+/// a passage that will not open) or failed with nothing built, this long
+/// before the next.
 pub const BUILD_RETRY_TICKS: u32 = 60 * TICK_HZ;
 /// A goal that has come to nothing the moment it began twice running,
 /// failed or done with nothing done, is off the list this long, and twice
@@ -390,12 +390,15 @@ fn for_someone(goal: Goal) -> bool {
 /// Failures of this goal for this reason are not counted: what flight, a
 /// fight, a meal and a teammate answer is still there, and a look round that found
 /// nothing here is another place's look next time (a supply run's is not:
-/// two farmers looked for ore a day each out of two).
+/// two farmers looked for ore a day each out of two). A build that runs short
+/// is how most of them end: it goes on when the pack pays for more, and
+/// [`BUILD_RETRY_TICKS`] keeps one that built nothing from coming round at once.
 fn never_struck(goal: Goal, why: Why) -> bool {
     matches!(
         goal,
         Goal::Flee | Goal::Fight | Goal::Eat | Goal::Drink | Goal::Heal
     ) || for_someone(goal)
+        || (goal == Goal::Build && why == Why::MissingInputs)
         || (why == Why::NotFound
             && Kind::of_goal(goal).is_some()
             && !matches!(
@@ -648,6 +651,14 @@ pub enum Kind {
 
 /// How many [`Kind`]s there are — the length of every per-kind table.
 const KINDS: usize = 5;
+
+/// What a supply run of each kind brings home.
+const SUPPLIES: [(Kind, &[&str]); 4] = [
+    (Kind::Wood, &["Wood"]),
+    (Kind::Stone, &["Stone"]),
+    (Kind::Ore, &["Metal Ore", "Sulfur Ore"]),
+    (Kind::Hemp, &["Cloth"]),
+];
 
 impl Kind {
     fn of(occupant: Occupant) -> Option<Kind> {
@@ -993,9 +1004,10 @@ pub struct Memory {
     pub shared: bool,
     pub deliver: bool,
     pub deliver_held: bool,
-    /// A supply run found the team's boxes full a while ago: what another
-    /// would gather has nowhere to go.
-    pub box_full_held: bool,
+    /// The team's boxes are known to take no more of this kind, or a supply
+    /// run found no room for it a while ago: what another would gather has
+    /// nowhere to go.
+    pub box_full_held: [bool; KINDS],
     /// Every one of the team's boxes was full when last opened.
     pub home_full: bool,
     /// ...and it could put another one down there: a box in the pack, a
@@ -1543,9 +1555,9 @@ pub struct Survivor {
     /// Units given to its founder by hand (`agent::society`).
     pub handed: u64,
     deliver_failed: Option<u32>,
-    /// A supply run last found the team's boxes full, then: no run for a
-    /// while ([`supply::BOX_FULL_RETRY_TICKS`]).
-    box_full: Option<u32>,
+    /// A supply run last found no room for its kind in the team's boxes,
+    /// then: no run for that kind for a while ([`supply::BOX_FULL_RETRY_TICKS`]).
+    box_full: [Option<u32>; KINDS],
     home_alarm: Option<u32>,
     team_code: Option<LockCode>,
     /// A trade at THE GATE and a feed at a work, and when one last came to
@@ -1848,7 +1860,7 @@ impl Survivor {
             handed: 0,
             took: 0,
             deliver_failed: None,
-            box_full: None,
+            box_full: [None; KINDS],
             home_alarm: None,
             team_code: None,
             trade_job: TradeJob::default(),
@@ -3331,11 +3343,11 @@ impl Survivor {
         if matches!(active.goal, Goal::GoHome | Goal::Stash) && unreached {
             self.home_stuck = Some((tick, self.here));
         }
-        // A build that failed the moment it began would fail the same way
-        // the next second; one that ran out of materials partway goes for
-        // more and is back when it has them.
+        // A build that failed with nothing built would fail the same way the
+        // next second; one that ran out of materials partway goes for more
+        // and is back when it has them.
         if active.goal == Goal::Build
-            && (unreached || matches!(outcome, Outcome::Failed(_)) && report.secs == 0)
+            && (unreached || matches!(outcome, Outcome::Failed(_)) && active.gained == 0)
         {
             self.build_failed = Some(tick);
         }
@@ -3345,7 +3357,7 @@ impl Survivor {
         self.flop(&active, outcome, tick);
         // And one that keeps coming to nothing for the same reason sits out
         // longer each time.
-        self.strike(active.goal, outcome, tick);
+        self.strike(&active, outcome, tick);
         self.memory.trigger = match outcome {
             Outcome::Done | Outcome::Running => {
                 self.stats.goals_done += 1;
@@ -3415,11 +3427,14 @@ impl Survivor {
         }
     }
 
-    /// Count a goal's end towards its run of failures ([`STRIKES`]).
-    fn strike(&mut self, goal: Goal, outcome: Outcome, tick: u32) {
+    /// Count a goal's end towards its run of failures ([`STRIKES`]). A build
+    /// that put something up came off, however it ended.
+    fn strike(&mut self, active: &Active, outcome: Outcome, tick: u32) {
+        let goal = active.goal;
+        let built = goal == Goal::Build && active.gained > 0;
         let same = (0..STRIKE_ROWS).find(|&i| self.strikes[i].is_some_and(|k| k.goal == goal));
         match outcome {
-            Outcome::Failed(why) if !never_struck(goal, why) => {
+            Outcome::Failed(why) if !built && !never_struck(goal, why) => {
                 let runs = same
                     .and_then(|i| self.strikes[i])
                     .filter(|k| k.why == why)
@@ -3437,7 +3452,7 @@ impl Survivor {
                     });
                 }
             }
-            Outcome::Done => {
+            _ if built || outcome == Outcome::Done => {
                 if let Some(i) = same {
                     self.strikes[i] = None;
                 }
@@ -6838,7 +6853,15 @@ impl Survivor {
         }
         if outcome == Outcome::Failed(Why::BoxFull) && self.goal.is_some_and(|a| a.goal.supplies())
         {
-            self.box_full = Some(tick);
+            // Past the stock kept of what it brought (`stash::stock_cap`),
+            // the other runs still have somewhere to put theirs.
+            let kind = self.goal.and_then(|a| Kind::of_goal(a.goal));
+            let full = self.shared.full();
+            for (k, at) in self.box_full.iter_mut().enumerate() {
+                if full || kind.is_some_and(|kind| kind as usize == k) {
+                    *at = Some(tick);
+                }
+            }
         }
         self.home_job = HomeJob::default();
         self.end_goal(tick, outcome);
@@ -8590,6 +8613,7 @@ impl Survivor {
             at(self.recall[Kind::Wood as usize]),
             at(self.recall[Kind::Stone as usize]),
         );
+        let before = self.builder.stats.work();
         let act = self.builder.step(
             core,
             seed,
@@ -8603,6 +8627,10 @@ impl Survivor {
             stone,
             tick,
         );
+        let did = self.builder.stats.work() - before;
+        if let Some(a) = self.goal.as_mut() {
+            a.gained = a.gained.saturating_add(did as u32);
+        }
         self.act(act, tick)
     }
 
@@ -9352,7 +9380,7 @@ impl Survivor {
             Act::Read { slot } => self.queue(|buf| protocol::encode_action_research(slot, buf)),
             Act::Done => {
                 if let Some(a) = self.goal.as_mut() {
-                    a.gained += 1;
+                    a.gained = a.gained.max(1);
                 }
                 self.end_goal(tick, Outcome::Done);
                 return Intent::IDLE;
@@ -9852,7 +9880,15 @@ impl Survivor {
                 .is_some_and(|at| tick.wrapping_sub(at) < supply::DELIVER_RETRY_TICKS);
             self.memory.box_full_held = self
                 .box_full
-                .is_some_and(|at| tick.wrapping_sub(at) < supply::BOX_FULL_RETRY_TICKS);
+                .map(|b| b.is_some_and(|at| tick.wrapping_sub(at) < supply::BOX_FULL_RETRY_TICKS));
+            for (kind, stuff) in SUPPLIES {
+                let mut known = stuff
+                    .iter()
+                    .filter_map(|n| crate::agent::build::item_named(core, n))
+                    .peekable();
+                self.memory.box_full_held[kind as usize] |= known.peek().is_some()
+                    && known.all(|item| self.shared.refuses(core, &self.book, item));
+            }
             self.memory.home_alarm = self
                 .home_alarm
                 .is_some_and(|at| tick.wrapping_sub(at) < home::HOME_ALARM_TICKS);
@@ -10880,7 +10916,7 @@ impl BotDriver for Survivor {
         self.home_alarm = None;
         self.leave = Leave::default();
         self.deliver_failed = None;
-        self.box_full = None;
+        self.box_full = [None; KINDS];
         // A crewmate lives behind its founder's doors: the crew's code is
         // what its clan would have told it, never printed.
         self.team_code = self
@@ -11950,7 +11986,8 @@ pub fn observe(
             (Goal::GatherHemp, Goal::SupplyHemp),
         ] {
             if s.offers(gather) {
-                s.offer_held(run, memory.deliver_held || memory.box_full_held);
+                let full = Kind::of_goal(run).is_some_and(|k| memory.box_full_held[k as usize]);
+                s.offer_held(run, memory.deliver_held || full);
             }
         }
     }
@@ -13902,6 +13939,85 @@ mod tests {
             fail(&mut bot, Goal::Drink, Why::NotFound, at);
         }
         assert!(bot.strikes.iter().flatten().next().is_none());
+    }
+
+    /// Running short is how a build trip ends, not a failure that counts: a
+    /// founder with the next piece's materials in its pack waited an hour at
+    /// a time for them. A trip that built nothing waits its minute.
+    #[test]
+    fn a_build_that_runs_short_is_offered_again() {
+        let (mut bot, mut view, _) = fixture();
+        bot.memory.base.ready = true;
+        let trip = |bot: &mut Survivor, built: u32, why: Why, at: u32| {
+            goal(bot, Goal::Build, at - 20 * TICK_HZ);
+            bot.goal.as_mut().unwrap().gained = built;
+            bot.build_failed = None;
+            bot.end_goal(at, Outcome::Failed(why));
+        };
+        let mut offered = |bot: &Survivor, at: u32| {
+            view.newest_applied = Some(at);
+            bot.summary(&view, 1).unwrap().offers(Goal::Build)
+        };
+        let at = 100_000;
+        for built in [1, 0] {
+            for _ in 0..2 * STRIKES {
+                trip(&mut bot, built, Why::MissingInputs, at);
+                assert!(offered(&bot, at), "built {built}");
+                assert_eq!(bot.build_failed.is_some(), built == 0);
+            }
+        }
+        // One that cannot get at its work is held, until it builds again.
+        for _ in 0..STRIKES {
+            trip(&mut bot, 0, Why::Stuck, at);
+        }
+        assert!(!offered(&bot, at));
+        trip(&mut bot, 1, Why::Stuck, at);
+        assert!(offered(&bot, at));
+    }
+
+    /// Boxes that keep no more wood (`stash::stock_cap`) say nothing of the
+    /// ore and the cloth.
+    #[test]
+    fn a_supply_run_refused_holds_its_own_kind() {
+        let (mut bot, _, _) = fixture();
+        goal(&mut bot, Goal::SupplyWood, 100);
+        bot.deliver_over(200, Outcome::Failed(Why::BoxFull));
+        let held: Vec<usize> = (0..KINDS).filter(|&k| bot.box_full[k].is_some()).collect();
+        assert_eq!(held, [Kind::Wood as usize]);
+    }
+
+    /// A crew's boxes take no more wood at the stock a base keeps, nor
+    /// anything new with every slot taken, and a farmer knows it before it
+    /// sets out: 130 loads of stone in a day came home to 3,000 and no slot.
+    #[test]
+    fn a_crews_boxes_say_what_they_take_before_a_supply_run() {
+        let (mut bot, _, _) = fixture();
+        let stack = |item: u16, count: u16| ItemStack {
+            item,
+            count,
+            ..ItemStack::EMPTY
+        };
+        let at = sim_core::bots::OpAddr {
+            cx: 100,
+            cz: 100,
+            level: 0,
+            loc: 0,
+        };
+        let refuses = |bot: &mut Survivor, slots: &[ItemStack], item: u16| {
+            bot.shared.set_box(at, slots);
+            let core = bot.core.as_ref().unwrap();
+            bot.shared.refuses(core, &bot.book, item)
+        };
+        const WOOD: u16 = 5;
+        let cap = [stack(WOOD, 1000); stash::STOCK_STACKS as usize];
+        let mut slots = [ItemStack::EMPTY; 6];
+        slots[..4].copy_from_slice(&cap);
+        assert!(refuses(&mut bot, &slots, WOOD));
+        assert!(!refuses(&mut bot, &slots, 1), "a slot for another thing");
+        slots[3] = stack(WOOD, 900);
+        assert!(!refuses(&mut bot, &slots, WOOD));
+        slots[3..].fill(stack(3, 1));
+        assert!(refuses(&mut bot, &slots, WOOD), "no slot for the fourth");
     }
 
     #[test]
