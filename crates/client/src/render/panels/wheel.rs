@@ -62,7 +62,7 @@ const READOUT_ICON: f32 = 72.0;
 /// wheel latches nothing: its verbs fire on release (`panels::keys` reads
 /// the hover this system last wrote), and a latched "demolish" would be an
 /// armed verb living in a field nothing shows.
-pub fn track(mut ui: ResMut<Ui>, window: Query<&Window, With<PrimaryWindow>>) {
+pub fn track(mut ui: ResMut<Ui>, window: Query<&Window, With<PrimaryWindow>>, scale: Res<UiScale>) {
     if ui.panel != Panel::Wheel && ui.panel != Panel::Hammer {
         if ui.hover.is_some() {
             ui.hover = None;
@@ -70,11 +70,11 @@ pub fn track(mut ui: ResMut<Ui>, window: Query<&Window, With<PrimaryWindow>>) {
         return;
     }
     let Ok(window) = window.single() else { return };
-    let Some(p) = window.cursor_position() else {
+    let Some(p) = crate::render::ui::cursor(window, &scale) else {
         return;
     };
-    let cx = window.width() * 0.5;
-    let cy = window.height() * 0.5;
+    let cx = window.width() / scale.0 * 0.5;
+    let cy = window.height() / scale.0 * 0.5;
     // Bevy's UI y grows downward; `pick` is written in the orientation the
     // trigonometry is readable in, so the flip happens here, once.
     let (dx, dy) = (p.x - cx, -(p.y - cy));
@@ -221,8 +221,10 @@ pub fn build_screen(commands: &mut Commands, ui: &Ui, core: &ClientCore, icons: 
                         "the ring picks the shape   -   let go to keep it   \
                          -   left click places it",
                     ),
-                    font(12.0),
-                    TextColor(TEXT_DIM),
+                    // Over the bare world, where the pages have a scrim.
+                    font_bold(12.0),
+                    TextColor(super::TEXT),
+                    crate::render::ui::TEXT_SHADOW,
                 ));
             });
         });
@@ -496,8 +498,10 @@ pub fn build_hammer_screen(
                          -   Q / E pick the upgrade's skin   \
                          -   let go over the centre to cancel",
                     ),
-                    font(12.0),
-                    TextColor(TEXT_DIM),
+                    // Over the bare world, where the pages have a scrim.
+                    font_bold(12.0),
+                    TextColor(super::TEXT),
+                    crate::render::ui::TEXT_SHADOW,
                 ));
             });
         });

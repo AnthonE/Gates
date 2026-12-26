@@ -1455,6 +1455,7 @@ pub struct Back;
 
 /// Marks everything this screen owns.
 #[derive(Component)]
+#[require(GlobalZIndex(super::ui::SCREEN_Z))]
 pub struct SettingsRoot;
 
 /// The pane that scrolls.

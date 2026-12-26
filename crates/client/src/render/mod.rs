@@ -1135,6 +1135,11 @@ impl Plugin for GatesRenderPlugin {
             Update,
             web::heap_report.run_if(|| cfg!(target_arch = "wasm32")),
         )
+        // The same for a desktop window dragged small.
+        .add_systems(
+            Update,
+            ui::fit_window.run_if(move || !cfg!(target_arch = "wasm32") && !filming),
+        )
         // The page's pointer lock, which Bevy never hears let go
         // (`web::follow_pointer_lock`). After every system that grabs or
         // frees the pointer this frame.
@@ -1206,7 +1211,10 @@ impl Plugin for GatesRenderPlugin {
         .add_systems(Update, pause::open.run_if(in_state(Screen::InWorld)))
         .add_systems(
             Update,
-            verbs::hearth_close
+            (
+                verbs::hearth_close,
+                verbs::pad_escape.before(verbs::keys).before(chat::keys),
+            )
                 .before(pause::open)
                 .run_if(in_state(Screen::InWorld)),
         );
@@ -2065,9 +2073,14 @@ impl Plugin for GatesRenderPlugin {
                     (
                         hud::prompt,
                         hud::compass,
-                        hud::compass_pins,
-                        hud::beacon_pins,
-                        hud::death_mark,
+                        // In order: the last parts what the others placed.
+                        (
+                            hud::compass_pins,
+                            hud::beacon_pins,
+                            hud::death_mark,
+                            hud::spread_marks,
+                        )
+                            .chain(),
                         hud::plant_info,
                     ),
                     // The netcode readout under the build stamp. Reads the

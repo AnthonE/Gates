@@ -6253,7 +6253,7 @@ fn the_body_is_drawn_beside_the_container_and_not_instead_of_it() {
         .expect("`build_screen` must draw the body");
     let head = &row[..row.len().min(800)];
     assert!(
-        head.contains("own_grid(row, core, icons"),
+        head.contains("own_grid("),
         "the body is not drawn beside the pack: {head}"
     );
     let before = code

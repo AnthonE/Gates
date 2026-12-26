@@ -522,16 +522,41 @@ pub fn pop_in(
     *settled = t >= 1.0;
 }
 
-/// The HUD under a page steps aside: the compass and the arc banner while
-/// the strip is up (it sits where they do — Rust hides its compass the same
-/// way), and the hotbar on the inventory page, whose belt row stands in its
-/// place.
+/// The HUD under a page steps aside: the compass and the arc banner under
+/// anything but a wheel (the strip sits where they do, and a tall panel's
+/// heading — Rust hides its compass the same way), the hotbar on the inventory page, whose belt row stands in its
+/// place, and under any panel or wheel the crosshair, the prompt and the
+/// hand's line: the mouse is the panel's, and none of the three is true of it.
+/// The Esc menu and the settings take the top and the hand's marks too, and
+/// whoever the crown took has no belt and no need of a warning. (Nor hands:
+/// `mods::draw` puts those away, the one writer of the rig's visibility.)
+#[allow(clippy::type_complexity)]
 pub fn hud_under_pages(
     ui: Res<Ui>,
-    mut top: Query<&mut Visibility, (With<super::hud::HudTop>, Without<super::hud::HotbarRow>)>,
+    screen: Res<State<super::Screen>>,
+    mut top: Query<&mut Visibility, With<super::hud::HudTop>>,
     mut bar: Query<&mut Visibility, (With<super::hud::HotbarRow>, Without<super::hud::HudTop>)>,
+    mut hand: Query<
+        &mut Visibility,
+        (
+            With<super::hud::HudHand>,
+            Without<super::hud::HotbarRow>,
+            Without<super::hud::HudTop>,
+        ),
+    >,
+    crown: Option<Res<super::crown::Crown>>,
+    mut body: Query<
+        &mut Visibility,
+        (
+            With<super::hud::HudVitals>,
+            Without<super::hud::HudHand>,
+            Without<super::hud::HotbarRow>,
+            Without<super::hud::HudTop>,
+        ),
+    >,
 ) {
     let page = ui.panel.page();
+    let taken = crown.is_some_and(|c| c.ride().is_some());
     let show = |hidden: bool| {
         if hidden {
             Visibility::Hidden
@@ -539,16 +564,34 @@ pub fn hud_under_pages(
             Visibility::Inherited
         }
     };
-    let want_top = show(crate::ui::nav::has_strip(page));
+    let away = matches!(
+        screen.get(),
+        super::Screen::Paused | super::Screen::Settings
+    );
+    // A wheel leaves the sky; every other panel wants the room.
+    let wheel = matches!(ui.panel, Panel::None | Panel::Wheel | Panel::Hammer);
+    let want_top = show(away || !wheel);
     for mut v in &mut top {
         if *v != want_top {
             *v = want_top;
         }
     }
-    let want_bar = show(page == crate::ui::nav::Page::Inventory);
+    let want_bar = show(taken || page == crate::ui::nav::Page::Inventory);
     for mut v in &mut bar {
         if *v != want_bar {
             *v = want_bar;
+        }
+    }
+    let want_hand = show(taken || away || ui.panel != Panel::None);
+    for mut v in &mut hand {
+        if *v != want_hand {
+            *v = want_hand;
+        }
+    }
+    let want_body = show(taken);
+    for mut v in &mut body {
+        if *v != want_body {
+            *v = want_body;
         }
     }
 }
@@ -575,6 +618,7 @@ pub struct TipText;
 pub fn tooltip(
     ui: Res<Ui>,
     window: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    scale: Res<UiScale>,
     tips: Query<(&Interaction, &Tip, Option<&inv::SlotCell>)>,
     mut boxes: Query<(&mut Node, &ComputedNode), With<TipBox>>,
     mut texts: Query<&mut Text, With<TipText>>,
@@ -592,7 +636,9 @@ pub fn tooltip(
             .map(|(_, t, _)| t)
     };
     let win = window.single().ok();
-    let at = win.and_then(|w| w.cursor_position().map(|p| (p, w.width(), w.height())));
+    let at = win.and_then(|w| {
+        crate::render::ui::cursor(w, &scale).map(|p| (p, w.width() / scale.0, w.height() / scale.0))
+    });
     let (Some(tip), Some((p, w, h))) = (tip, at) else {
         if node.display != Display::None {
             node.display = Display::None;
@@ -675,7 +721,7 @@ pub fn page_tabs(root: &mut ChildSpawnerCommands, ui: &Ui) {
     let open = ui.panel.page();
     root.spawn(Node {
         flex_direction: FlexDirection::Row,
-        column_gap: Val::Px(10.0),
+        column_gap: Val::Px(STRIP_GAP),
         ..default()
     })
     .with_children(|row| {
@@ -723,6 +769,12 @@ pub fn page_tabs(root: &mut ChildSpawnerCommands, ui: &Ui) {
 /// three of them well inside the narrowest window.
 pub const STRIP_BUTTON_W: f32 = 176.0;
 pub const STRIP_BUTTON_H: f32 = 34.0;
+const STRIP_GAP: f32 = 10.0;
+/// The strip end to end, px: one button per page but the open one.
+pub const STRIP_W: f32 = {
+    let n = crate::ui::nav::SEATS.len() as f32;
+    n * STRIP_BUTTON_W + (n - 1.0) * STRIP_GAP
+};
 
 /// Where the strip across the top of both pages sits, px from the top of the
 /// window. **Pinned**, so the button to the other page is where the last
@@ -838,7 +890,14 @@ pub fn status_line(root: &mut ChildSpawnerCommands, ui: &Ui) {
 /// the same shape `menu::rebuild_on_new_rows` uses, and for the same reason:
 /// a screen rebuilt from one function cannot drift from itself.
 #[derive(Component)]
+#[require(GlobalZIndex(PANEL_Z))]
 pub struct PanelRoot;
+
+/// Over the HUD, said outright: two roots with no z are stacked in whatever
+/// order their archetypes were made, and the HUD's banner came out over a
+/// stall's heading.
+pub const PANEL_Z: i32 = 10;
+const _: () = assert!(PANEL_Z < super::ui::SCREEN_Z);
 
 /// The stack under the cursor while a drag is in flight. Its own root, not
 /// part of `PanelRoot`, so a rebuild underneath it does not make the thing
@@ -1028,7 +1087,7 @@ pub fn register(app: &mut App) {
                 inv::table_clock,
                 rebuild,
                 inv::ghost_follow,
-                (pop_in, hud_under_pages),
+                pop_in,
                 tooltip,
             )
                 .chain()
@@ -1042,6 +1101,12 @@ pub fn register(app: &mut App) {
                 .before(super::pause::open)
                 .after(super::verbs::resolve)
                 .run_if(in_state(super::Screen::InWorld)),
+        )
+        // On every screen the world is up behind, not the world's own alone:
+        // the Esc menu's lines sat on the compass and the banner.
+        .add_systems(
+            Update,
+            hud_under_pages.after(rebuild).run_if(super::world_running),
         )
         // The tree's status line hears the sim — a node learned, or why not.
         // After the drain, because it reads this frame's `Feed`; before the
@@ -1104,6 +1169,7 @@ pub fn close(
     roots: Query<Entity, Or<(With<PanelRoot>, With<GhostRoot>)>>,
 ) {
     ui.panel = Panel::None;
+    ui.status.clear();
     ui.drag = None;
     ui.pick = None;
     ui.dirty = false;
@@ -1658,7 +1724,9 @@ pub fn rebuild(
     }
 
     match ui.panel {
-        Panel::None => {}
+        // What it said goes with it: a box opened next said what the furnace
+        // had refused.
+        Panel::None => ui.status.clear(),
         Panel::Inventory => {
             let fallback = super::icons::Icons::default();
             let icons = icons.as_deref().unwrap_or(&fallback);

@@ -403,11 +403,12 @@ pub fn drain(
             continue;
         };
         let (name, face, friend) = who(&net.session.core, speaker);
+        let (name, words) = crate::ui::chat::said(speaker, name, s);
         chat.log.push(Line {
             speaker,
             name,
             channel,
-            text: s.to_string(),
+            text: words,
             face,
             friend,
             at: now,
@@ -426,12 +427,13 @@ pub fn drain(
             continue;
         };
         let (name, face, friend) = who(&net.session.core, c.from);
+        let (name, words) = crate::ui::chat::said(c.from, name, s);
         chat.log.caption(
             Line {
                 speaker: c.from,
                 name,
                 channel: c.channel,
-                text: s.to_string(),
+                text: words,
                 face,
                 friend,
                 at: now,

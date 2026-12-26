@@ -149,22 +149,29 @@ pub fn fit_within(css_w: f32, css_h: f32, dpr: f32, cap_px: u32) -> Fit {
 /// Below this many CSS pixels on its short side, a viewport scales the UI
 /// down with it ([`ui_scale`]).
 pub const UI_FULL_SIZE_PX: f32 = 680.0;
+/// …and below this many across: the inventory page beside an open box is
+/// 1,242 wide.
+pub const UI_FULL_WIDTH_PX: f32 = 1250.0;
 /// The smallest [`ui_scale`] — past it the HUD's text stops being readable.
 pub const UI_SCALE_MIN: f32 = 0.75;
 
-/// Bevy's `UiScale` for a viewport of `css_w × css_h` CSS pixels.
+/// Bevy's `UiScale` for a viewport of `css_w × css_h` CSS pixels, or a
+/// desktop window's logical ones (`ui::fit_window`).
 ///
 /// The UI is laid out in fixed pixels sized for a desktop window, and in an
 /// X post's frame (about 516 CSS pixels square, the player card) the hotbar
-/// runs into the meters. So a short side under [`UI_FULL_SIZE_PX`] shrinks
-/// the whole UI in proportion, never below [`UI_SCALE_MIN`]; anything at or
-/// over it, and a viewport a page reported before layout, is exactly 1.0.
+/// runs into the meters. So a short side under [`UI_FULL_SIZE_PX`], or a
+/// width under [`UI_FULL_WIDTH_PX`], shrinks the whole UI in proportion,
+/// never below [`UI_SCALE_MIN`]; anything at or over both, and a viewport a
+/// page reported before layout, is exactly 1.0.
 pub fn ui_scale(css_w: f32, css_h: f32) -> f32 {
     let short = css_w.min(css_h);
     if !short.is_finite() || short <= 0.0 {
         return 1.0;
     }
-    (short / UI_FULL_SIZE_PX).clamp(UI_SCALE_MIN, 1.0)
+    (short / UI_FULL_SIZE_PX)
+        .min(css_w / UI_FULL_WIDTH_PX)
+        .clamp(UI_SCALE_MIN, 1.0)
 }
 
 /// Say so when WebGPU refuses something, which it does quietly.

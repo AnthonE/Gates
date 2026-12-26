@@ -1692,7 +1692,16 @@ fn access_aimed(net: &Net, pick: &Pick, pad: &mut Pad, toast: &mut Toast, ask: A
     }
 }
 
-/// The keypad's own keys: digits, backspace, escape, and the six ops.
+/// Esc shuts the keypad, and the press ends there: `pause::open` read the same
+/// one, and the Esc menu came up over the door.
+pub fn pad_escape(mut keys: ResMut<ButtonInput<KeyCode>>, mut pad: ResMut<Pad>) {
+    if pad.0.is_open() && keys.just_pressed(KeyCode::Escape) {
+        pad.0.close();
+        keys.clear_just_pressed(KeyCode::Escape);
+    }
+}
+
+/// The keypad's own keys: digits, backspace, and the six ops.
 ///
 /// Every verdict here is the sim's — this decides only *what to ask*. The
 /// three ops that need a code refuse to send without four digits, because
@@ -1700,10 +1709,6 @@ fn access_aimed(net: &Net, pick: &Pick, pad: &mut Pad, toast: &mut Toast, ask: A
 fn keypad_keys(keys: &ButtonInput<KeyCode>, net: &Net, pad: &mut Pad, toast: &mut Toast) {
     use crate::ui::keypad::{op_for, KeypadKey, Needs};
 
-    if keys.just_pressed(KeyCode::Escape) {
-        pad.0.close();
-        return;
-    }
     if keys.just_pressed(KeyCode::Backspace) {
         pad.0.backspace();
     }
@@ -2142,4 +2147,30 @@ fn take_or_pull(
     );
     pick.stamp_teaches(&core.research);
     pick
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// One press of Esc is one thing: the pad shuts and the Esc menu never
+    /// hears of it. With no pad up the press is left for the menu.
+    #[test]
+    fn esc_shuts_the_keypad_and_is_spent() {
+        let mut w = World::new();
+        w.init_resource::<Pad>();
+        let press = |w: &mut World| {
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(KeyCode::Escape);
+            w.insert_resource(keys);
+            w.run_system_once(pad_escape).expect("runs");
+            w.resource::<ButtonInput<KeyCode>>()
+                .just_pressed(KeyCode::Escape)
+        };
+        w.resource_mut::<Pad>().0.open(1, 2, 0, 3);
+        assert!(!press(&mut w), "spent on the pad");
+        assert!(!w.resource::<Pad>().0.is_open());
+        assert!(press(&mut w), "and the next is the menu's");
+    }
 }

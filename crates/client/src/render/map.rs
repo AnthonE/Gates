@@ -136,6 +136,7 @@ pub(super) const GRID_LABEL_PX: f32 = 11.0;
 
 /// Everything this screen owns.
 #[derive(Component)]
+#[require(GlobalZIndex(super::ui::SCREEN_Z))]
 pub struct MapRoot;
 
 /// The player's marker.
@@ -834,12 +835,14 @@ pub fn setup(
                             TextLayout::new_with_no_wrap(),
                             Node {
                                 position_type: PositionType::Absolute,
-                                top: Val::Px(DROP_PX),
+                                // Over it: a landmark's own name is under it,
+                                // and the coffer stands on one.
+                                bottom: Val::Px(DROP_PX),
                                 left: Val::Px(-22.0),
                                 ..default()
                             },
                             Text::new(""),
-                            ui::font(11.0),
+                            ui::font_bold(11.0),
                             TextColor(HELI_INK),
                             ui::TEXT_SHADOW,
                         ));
@@ -954,7 +957,8 @@ pub fn setup(
                         row_gap: Val::Px(3.0),
                         ..default()
                     },
-                    BackgroundColor(super::panels::SCRIM),
+                    // Nearly opaque: the grid's last row runs under it.
+                    BackgroundColor(super::panels::SCRIM.with_alpha(0.95)),
                 ))
                 .with_children(|bar| {
                     bar.spawn((MapHelp, ui::label(help_text(false), 12.0, ui::DIM)));
@@ -970,14 +974,14 @@ pub fn setup(
                         ));
                     }
                     // The legend: the facts the picture cannot state.
-                    bar.spawn(ui::label(
-                        format!(
-                            "A1 is north-west    -    {} m a square    -    north is up    \
-                             -    let go of G to close",
-                            map::GRID_M as u32
-                        ),
-                        12.0,
-                        ui::FAINT,
+                    let legend = format!(
+                        "A1 is north-west    -    {} m a square    -    north is up    \
+                         -    let go of [G] to close",
+                        map::GRID_M as u32
+                    );
+                    bar.spawn((
+                        ui::label(legend.clone(), 12.0, ui::FAINT),
+                        super::binds::Keyed(legend),
                     ));
                 });
             });
@@ -1221,7 +1225,13 @@ pub fn spawn_mark_named(
                     ..default()
                 })
                 .with_children(|row| {
-                    row.spawn((ui::strong(name, SITE_LABEL_PX, fill), ui::TEXT_SHADOW));
+                    // On one line, however long: THE BROKEN CROWN broke in two
+                    // and stood off its mark.
+                    row.spawn((
+                        ui::strong(name, SITE_LABEL_PX, fill),
+                        TextLayout::new_with_no_wrap(),
+                        ui::TEXT_SHADOW,
+                    ));
                 });
         });
     }

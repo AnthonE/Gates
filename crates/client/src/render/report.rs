@@ -210,15 +210,20 @@ impl Reports {
     }
 }
 
-/// The composer's line. One node, spawned once, never composed out of two
+/// The composer's line: its box, spawned once, never composed out of two
 /// helpers — `CLAUDE.md`'s duplicate-component trap is a runtime panic no gate
 /// in this repo can see.
 #[derive(Component)]
 pub struct ReportLine;
 
-/// How far up the composer's line sits. The death screen lifts it over its
-/// bottom bar while it is up (`render::death`) and puts it back here.
-pub const LINE_BOTTOM: f32 = 52.0;
+/// The words in the [`ReportLine`]'s box.
+#[derive(Component)]
+pub struct ReportWords;
+
+/// How far up the composer's line sits: clear of the hotbar. The death screen
+/// lifts it over its bottom bar while it is up (`render::death`) and puts it
+/// back here.
+pub const LINE_BOTTOM: f32 = 80.0;
 
 pub fn setup(mut commands: Commands) {
     commands.spawn((
@@ -226,17 +231,25 @@ pub fn setup(mut commands: Commands) {
         Node {
             position_type: PositionType::Absolute,
             bottom: Val::Px(LINE_BOTTOM),
-            left: Val::Px(22.0),
+            left: Val::Px(16.0),
             max_width: Val::Percent(92.0),
+            padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+            display: Display::None,
             ..default()
         },
-        Text::new(""),
-        super::ui::font(15.0),
-        TextColor(Color::srgba(0.98, 0.94, 0.80, 0.95)),
+        // Read over whatever is behind it: chat, the build line, a panel.
+        BackgroundColor(super::panels::SCRIM),
         Pickable::IGNORE,
         // Over every screen, the death screen's opaque sheet included — its
         // REPORT CHEAT opens this composer.
         GlobalZIndex(super::death::DEATH_Z + 1),
+        children![(
+            ReportWords,
+            Text::new(""),
+            super::ui::font(15.0),
+            TextColor(Color::srgba(0.98, 0.94, 0.80, 0.95)),
+            Pickable::IGNORE,
+        )],
     ));
 }
 
@@ -720,12 +733,16 @@ pub fn screen_slug(screen: &Screen) -> &'static str {
 /// `chat::draw`'s reason: a string built 60 to 144 times a second to be
 /// compared against itself is exactly the shape `CLAUDE.md`'s
 /// no-per-frame-allocation rule is about.
-pub fn draw(mut reports: ResMut<Reports>, mut line: Query<&mut Text, With<ReportLine>>) {
+pub fn draw(
+    mut reports: ResMut<Reports>,
+    mut line: Query<&mut Node, With<ReportLine>>,
+    mut words: Query<&mut Text, With<ReportWords>>,
+) {
     if !reports.dirty {
         return;
     }
     reports.dirty = false;
-    let Ok(mut text) = line.single_mut() else {
+    let (Ok(mut node), Ok(mut text)) = (line.single_mut(), words.single_mut()) else {
         return;
     };
     text.0 = if reports.open {
@@ -738,6 +755,11 @@ pub fn draw(mut reports: ResMut<Reports>, mut line: Query<&mut Text, With<Report
         )
     } else {
         reports.notice.clone()
+    };
+    node.display = if text.0.is_empty() {
+        Display::None
+    } else {
+        Display::Flex
     };
 }
 

@@ -110,6 +110,16 @@ pub fn line(p: &mut ChildSpawnerCommands, text: impl Into<String>, size: f32, co
     p.spawn((Text::new(text.into()), font(size), TextColor(color)));
 }
 
+/// [`line`], naming keys: they follow the player's binds.
+pub fn keyed(p: &mut ChildSpawnerCommands, text: &str, size: f32, color: Color) {
+    p.spawn((
+        Text::new(text),
+        font(size),
+        TextColor(color),
+        crate::render::binds::Keyed(text.to_string()),
+    ));
+}
+
 /// A bold line of text.
 pub fn strong(p: &mut ChildSpawnerCommands, text: impl Into<String>, size: f32, color: Color) {
     p.spawn((Text::new(text.into()), font_bold(size), TextColor(color)));

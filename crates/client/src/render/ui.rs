@@ -101,6 +101,25 @@ pub fn font(size: f32) -> TextFont {
     }
 }
 
+/// The cursor in the pixels a `Node` is laid out in: the window's own, less
+/// the [`UiScale`] a small window draws at.
+pub fn cursor(window: &Window, scale: &UiScale) -> Option<Vec2> {
+    window.cursor_position().map(|p| p / scale.0)
+}
+
+/// Draw the whole UI smaller in a window too small for it, as the page does
+/// (`web::follow_viewport`).
+pub fn fit_window(
+    window: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    mut scale: ResMut<UiScale>,
+) {
+    let Ok(w) = window.single() else { return };
+    let want = super::web::ui_scale(w.width(), w.height());
+    if scale.0 != want {
+        scale.0 = want;
+    }
+}
+
 /// A `TextFont` in the bold face — the reference's default, and ours. Every
 /// label, heading, number, button and item name.
 ///
@@ -397,6 +416,49 @@ pub fn verb_row(
         b.spawn(label(detail.to_string(), 13.0, DIM));
     });
 }
+
+/// [`verb_row`] on one line, for the Esc menu: seven of the tall ones and the
+/// lines over them ran off both ends of a 720 px window.
+pub fn verb_line(
+    parent: &mut bevy::ecs::relationship::RelatedSpawnerCommands<'_, ChildOf>,
+    n: usize,
+    name: &str,
+    detail: &str,
+    marker: impl Bundle,
+) {
+    parent
+        .spawn((
+            Button,
+            Node {
+                width: Val::Px(620.0),
+                padding: UiRect::axes(Val::Px(16.0), Val::Px(9.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BackgroundColor(ROW_IDLE),
+            BorderColor::all(RULE),
+            Hover::default(),
+            marker,
+        ))
+        .with_children(|b| {
+            b.spawn((
+                strong(format!("{n}  {name}"), 18.0, TEXT),
+                Node {
+                    width: Val::Px(150.0),
+                    ..default()
+                },
+            ));
+            b.spawn((
+                label(detail.to_string(), 13.0, DIM),
+                super::binds::Keyed(detail.to_string()),
+            ));
+        });
+}
+
+/// Where a screen drawn over the running world stands: over the HUD and any
+/// panel. Said, because two roots with no z are stacked by accident.
+pub const SCREEN_Z: i32 = 20;
 
 /// A full-screen column: the root every menu screen hangs off.
 ///

@@ -209,6 +209,32 @@ impl Composer {
     }
 }
 
+impl Line {
+    /// The shard said it, and nobody else: a whisper from off the shard has no
+    /// speaker either.
+    fn is_servers(&self) -> bool {
+        self.speaker == SERVER && self.whisper == Whisper::No && self.name == SERVER_NAME
+    }
+}
+
+/// What the shard's own lines are signed.
+const SERVER_NAME: &str = "SERVER";
+
+/// The speaker of the shard's own lines: no body has id 0.
+pub const SERVER: u32 = 0;
+
+/// Who a line is from and what it says, for `text` said by `speaker` who is
+/// called `name`. The shard's own words come as `[server] ` and the words
+/// (`server::admin::server_line`), and were drawn as a player's:
+/// `[Global] #0: [server] the island is restarting`.
+pub fn said(speaker: u32, name: String, text: &str) -> (String, String) {
+    if speaker != SERVER {
+        return (name, text.to_string());
+    }
+    let words = text.strip_prefix("[server] ").unwrap_or(text);
+    (SERVER_NAME.into(), words.to_string())
+}
+
 /// The speaker's name as drawn: [`Line::name`], or a made-up one in
 /// streamer mode (`ui::streamer`). Decided at draw time, so the scrollback
 /// keeps the real name and turning streamer mode off brings it back.
@@ -217,7 +243,7 @@ pub fn shown_name(line: &Line) -> String {
 }
 
 pub fn shown_name_if(streamer: bool, line: &Line) -> String {
-    if !streamer {
+    if !streamer || line.is_servers() {
         return line.name.clone();
     }
     let key = match line.face {
@@ -335,7 +361,9 @@ impl Log {
             Whisper::To => return format!("[To {name}]: "),
             Whisper::No => {}
         }
-        let tag = if line.voice {
+        let tag = if line.is_servers() {
+            ""
+        } else if line.voice {
             "[Voice]"
         } else {
             Self::tag(line.channel)
@@ -419,6 +447,36 @@ mod tests {
         assert_eq!(whisper("/r"), Some(Whispered::Reply(String::new())));
         assert_eq!(whisper("/wave"), None);
         assert_eq!(whisper("hello /w ash"), None);
+    }
+
+    /// The shard's lines are its own, not a player's called `#0`, whichever
+    /// way streamer mode is; a player who types the prefix is still themself.
+    #[test]
+    fn the_shards_own_lines_are_signed_by_it() {
+        use super::{said, shown_name_if};
+        let line = |speaker, text| {
+            let (name, text) = said(speaker, format!("#{speaker}"), text);
+            Line {
+                speaker,
+                name,
+                text,
+                channel: Channel::Global,
+                ..Line::default()
+            }
+        };
+        let l = line(0, "[server] IT WENT. It took ash");
+        assert_eq!(Log::head(&l), "SERVER: ");
+        assert_eq!(l.text, "IT WENT. It took ash");
+        assert_eq!(shown_name_if(true, &l), "SERVER");
+        let l = line(259, "[server] free guns at the gate");
+        assert_eq!(Log::head(&l), "[Global] #259: ");
+        assert!(l.text.starts_with("[server] "));
+        let from_afar = Line {
+            name: "Ash".into(),
+            whisper: super::Whisper::From,
+            ..Line::default()
+        };
+        assert_ne!(shown_name_if(true, &from_afar), "Ash", "still made up");
     }
 
     #[test]

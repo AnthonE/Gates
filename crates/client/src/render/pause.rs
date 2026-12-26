@@ -36,6 +36,7 @@ use super::{ui, Net};
 
 /// Everything this screen owns.
 #[derive(Component)]
+#[require(GlobalZIndex(super::ui::SCREEN_Z))]
 pub struct PauseRoot;
 
 /// The friends block under the invite: who of your Elo Pros friends is on,
@@ -280,7 +281,7 @@ pub fn setup(
                     Verb::Disconnect if guest => LEAVE_GUEST,
                     _ => *detail,
                 };
-                ui::verb_row(root, i + 1, name, detail, *verb);
+                ui::verb_line(root, i + 1, name, detail, *verb);
             }
 
             root.spawn((

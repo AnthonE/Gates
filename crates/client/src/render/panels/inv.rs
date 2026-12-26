@@ -139,21 +139,42 @@ pub fn build_screen(
         })
         .with_children(|row| {
             wear_panel(row, core, icons, portrait);
+            // The pack and what is beside it share a head: the row is as tall
+            // as the taller of the two, and the pack stands at its foot.
             row.spawn(Node {
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(8.0),
+                flex_direction: FlexDirection::Row,
+                column_gap: Val::Px(8.0),
+                align_items: AlignItems::Stretch,
                 ..default()
             })
-            .with_children(|mid| {
-                info_card(mid, ui, core, icons, sel as usize);
-                mid.spawn(Node {
-                    flex_direction: FlexDirection::Row,
-                    column_gap: Val::Px(8.0),
-                    align_items: AlignItems::FlexStart,
+            .with_children(|row| {
+                row.spawn(Node {
+                    flex_direction: FlexDirection::Column,
+                    justify_content: JustifyContent::FlexEnd,
+                    ..default()
+                })
+                .with_children(|mid| {
+                    mid.spawn(Node::default()).with_children(|pack| {
+                        own_grid(pack, core, icons, sel as usize);
+                        // Over the pack without being in its column, so that
+                        // opening it moves neither grid.
+                        pack.spawn(Node {
+                            position_type: PositionType::Absolute,
+                            bottom: Val::Percent(100.0),
+                            margin: UiRect::bottom(Val::Px(8.0)),
+                            ..default()
+                        })
+                        .with_children(|over| info_card(over, ui, core, icons, sel as usize));
+                    });
+                });
+                // Off the vitals, which stay up under the page: a camp fire's
+                // switch and a large box's last row were behind them.
+                row.spawn(Node {
+                    flex_direction: FlexDirection::Column,
+                    margin: UiRect::bottom(Val::Px(VITALS_CLEAR_PX)),
                     ..default()
                 })
                 .with_children(|row| {
-                    own_grid(row, core, icons, sel as usize);
                     if let Some(at) = hearth {
                         // A hearth is not a container; its column is the
                         // upkeep (Rust's tool cupboard, `panels::hearth`).
@@ -216,6 +237,10 @@ pub fn build_screen(
 /// A press on the item card's ACTIONS column.
 #[derive(Component, Clone, Copy)]
 pub struct InfoAct(pub info::Act);
+
+/// How far off the row's foot the column beside the pack ends, px: the
+/// vitals' three bars and two status chips over them.
+const VITALS_CLEAR_PX: f32 = 112.0;
 
 /// The card's width: the pack grid's, so it sits square over it.
 const CARD_W_PX: f32 = 6.0 * SLOT_PX + 5.0 * CELL_GAP_PX + 20.0;
@@ -388,8 +413,22 @@ fn info_card(
                 ));
             }
         });
-        // The body: the numbers on the left, what it is for and its verbs
-        // on the right — Rust's INFORMATION beside its ACTIONS.
+        // What it is for, across the card: over the verbs it ran to four
+        // lines, and a blade's card stood into the strip with a box open.
+        if !desc.is_empty() {
+            card.spawn((
+                Text::new(desc),
+                font(11.0),
+                TextColor(TEXT_DIM),
+                Node {
+                    margin: UiRect::new(Val::Px(8.0), Val::Px(8.0), Val::Px(7.0), Val::Px(0.0)),
+                    ..default()
+                },
+                Pickable::IGNORE,
+            ));
+        }
+        // The body: the numbers on the left and its verbs on the right —
+        // Rust's INFORMATION beside its ACTIONS.
         card.spawn(Node {
             flex_direction: FlexDirection::Row,
             column_gap: Val::Px(10.0),
@@ -425,18 +464,6 @@ fn info_card(
                 ..default()
             })
             .with_children(|right| {
-                if !desc.is_empty() {
-                    right.spawn((
-                        Text::new(desc),
-                        font(11.0),
-                        TextColor(TEXT_DIM),
-                        Node {
-                            margin: UiRect::bottom(Val::Px(4.0)),
-                            ..default()
-                        },
-                        Pickable::IGNORE,
-                    ));
-                }
                 if !acts.is_empty() {
                     card_head(right, "ACTIONS");
                 }
@@ -2182,7 +2209,7 @@ pub fn drag_pointer(
     net: NonSend<super::super::Net>,
     mouse: Res<ButtonInput<MouseButton>>,
     keyboard: Res<ButtonInput<KeyCode>>,
-    window: Query<&Window, With<PrimaryWindow>>,
+    (window, scale): (Query<&Window, With<PrimaryWindow>>, Res<UiScale>),
     mut cells: Query<(
         &SlotCell,
         &Interaction,
@@ -2347,7 +2374,7 @@ pub fn drag_pointer(
                 let at = window
                     .single()
                     .ok()
-                    .and_then(|w| w.cursor_position())
+                    .and_then(|w| crate::render::ui::cursor(w, &scale))
                     .map(|p| ghost_origin(p.x, p.y, SLOT_PX))
                     .unwrap_or((0.0, 0.0));
                 let fallback = super::super::icons::Icons::default();
@@ -2369,7 +2396,10 @@ pub fn drag_pointer(
 
     let hearth_at = hearth.as_ref().and_then(|h| h.0);
     let Some(target) = over else {
-        let cursor = window.single().ok().and_then(|w| w.cursor_position());
+        let cursor = window
+            .single()
+            .ok()
+            .and_then(|w| crate::render::ui::cursor(w, &scale));
         // Onto the hearth's column: feed it (Rust's drag into the cupboard).
         if let Some(at) = hearth_at.filter(|_| drag.kind == CONT_SELF) {
             if cursor.is_some_and(|p| inside_any(&feed_zones, p)) {
@@ -3127,12 +3157,13 @@ fn spawn_ghost(
 /// [`ghost_origin`]'s, which is where the reason lives.
 pub fn ghost_follow(
     window: Query<&Window, With<PrimaryWindow>>,
+    scale: Res<UiScale>,
     mut ghosts: Query<&mut Node, With<GhostRoot>>,
 ) {
     let Ok(window) = window.single() else {
         return;
     };
-    let Some(p) = window.cursor_position() else {
+    let Some(p) = crate::render::ui::cursor(window, &scale) else {
         return;
     };
     let (x, y) = ghost_origin(p.x, p.y, SLOT_PX);
