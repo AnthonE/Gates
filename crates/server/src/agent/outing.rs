@@ -108,18 +108,25 @@ pub fn out(s: &Summary) -> Option<(Goal, &'static str)> {
         _ => return None,
     };
     let least = pct(s.food, s.food_max).min(pct(s.water, s.water_max));
-    let going = s.current.is_some_and(|c| c.goal == goal);
+    let going = if run {
+        under_way(s)
+    } else {
+        s.current.is_some_and(|c| c.goal == goal)
+    };
     (s.offers(goal) && (going || least >= OUT_METER_PCT)).then_some((goal, why))
 }
 
 /// It is out for one now.
 pub fn under_way(s: &Summary) -> bool {
-    s.current.is_some_and(|c| {
+    let on = |g| {
         matches!(
-            c.goal,
+            g,
             Goal::Escort | Goal::Ambush | Goal::Claim(_) | Goal::GroupRun
-        )
-    })
+        ) || (g == Goal::Loot && s.abroad.company.is_some())
+    };
+    s.current.is_some_and(|c| on(c.goal))
+        // Between its legs, too.
+        || (s.abroad.company.is_some() && s.last.is_some_and(|r| on(r.goal)))
 }
 
 #[cfg(test)]
@@ -212,5 +219,33 @@ mod tests {
         assert_eq!(out(&s), None, "not on offer");
         s.offer(Goal::Claim(name));
         assert_eq!(out(&s).map(|p| p.0), Some(Goal::Claim(name)));
+    }
+
+    /// Its crew's run is gone on fed, looted on the way, and seen through on
+    /// what it set out with; and a stray at home comes before it.
+    #[test]
+    fn a_run_with_the_crew_is_seen_through() {
+        let mut s = summary(Role::Guard);
+        for g in [Goal::GroupRun, Goal::Loot, Goal::Forage] {
+            s.offer(g);
+        }
+        assert_eq!(out(&s), None, "no run on");
+        s.abroad.company = Some(Due::Walk);
+        assert_eq!(out(&s).map(|p| p.0), Some(Goal::GroupRun));
+        s.abroad.company = Some(Due::Loot);
+        assert_eq!(out(&s).map(|p| p.0), Some(Goal::Loot));
+        (s.food, s.bushes) = (20, Sighting::default());
+        s.bushes.add(5.0, 0);
+        assert_eq!(Scripted::default().pick(&s).0, Goal::Forage, "hungry first");
+        s.last = Some(crate::mind::Report {
+            goal: Goal::GroupRun,
+            outcome: crate::mind::Outcome::Done,
+            gained: 0,
+            secs: 90,
+            by: crate::mind::By::Mind,
+        });
+        assert_eq!(Scripted::default().pick(&s).0, Goal::Loot, "there already");
+        s.abroad.stray_home = true;
+        assert_eq!(out(&s), None);
     }
 }

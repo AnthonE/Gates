@@ -4881,10 +4881,18 @@ impl Harness {
 /// makes the base its home. The teammate then goes far off. Returns the
 /// door's cell.
 fn move_in(h: &mut Harness, at: (f32, f32)) -> (u16, u16) {
+    move_in_with(h, at, false)
+}
+
+/// The same, the teammate a person or another agent.
+fn move_in_with(h: &mut Harness, at: (f32, f32), agent: bool) -> (u16, u16) {
     use sim_core::build::BUILD_CELL_M;
 
     h.until(5, |_| false);
     let (bx, bz) = stage_strangers_base(h, at, false);
+    for core in [&mut h.shard, &mut h.replay] {
+        core.note_agent(1, agent);
+    }
     let (bxf, bzf) = (f32::from(bx) * BUILD_CELL_M, f32::from(bz) * BUILD_CELL_M);
     let haven = h.shard.world.haven;
     let place = move |x: f32, z: f32| sim_core::movement::Body::at(SEED, &haven, x, z);
@@ -8831,5 +8839,157 @@ fn a_guard_goes_out_to_a_stray_at_the_door() {
     }
     let struck = h.until(90 * TICK_HZ, |b| b.stats.landed > 0);
     assert!(struck, "it let it be: {}", h.explain());
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// A crew's guard living in the base, armed and talking, and its village's
+/// board. The puppet (its founder) is off somewhere; the stranger is a
+/// person.
+fn a_talking_guard() -> (Harness, [f32; 2], &'static server::agent::society::Board) {
+    let at = common::clearing(3);
+    let mind = Mind::inline(Scripted::default(), MindConfig::default()).unwrap();
+    let mut opts = in_a_crew(1);
+    let role = server::agent::society::Role::Guard;
+    opts.society.as_mut().unwrap().role = role;
+    opts.temperament = role.temperament();
+    opts.neighbour = true;
+    let board = opts.society.unwrap().board.unwrap();
+    let mut h = Harness::with_opts(false, at, mind, opts);
+    let (bx, bz) = move_in_with(&mut h, at, true);
+    let spear = h.spear;
+    h.stage(move |p| {
+        p.inv = [Default::default(); sim_core::limits::INV_SLOTS];
+        p.inv[0] = spear;
+        (p.hp, p.food, p.water) = (p.hp_max, 400, 200);
+    });
+    let cell = sim_core::build::BUILD_CELL_M;
+    (h, [f32::from(bx + 1) * cell, f32::from(bz) * cell], board)
+}
+
+/// What the agent said on local chat, as the stranger heard it.
+fn heard_by_the_stranger(h: &Harness) -> Vec<String> {
+    h.puppet_chat
+        .iter()
+        .filter(|c| c.0 == ID && !c.1)
+        .map(|c| String::from_utf8_lossy(c.2.as_bytes()).into_owned())
+        .collect()
+}
+
+/// Somebody walks up to the base with a weapon out: the guard comes to them,
+/// says so once and stands facing them, and goes for them only when they
+/// have not put it away. One who does is let be.
+#[test]
+fn a_guard_warns_a_person_before_it_strikes() {
+    let spear = common::stack(&common::content(), "item.spear_wood");
+    for puts_it_away in [true, false] {
+        let (mut h, home, _) = a_talking_guard();
+        h.with_stranger();
+        (h.puppet_id, h.puppet_slot) = (STRANGER, STRANGER_SLOT);
+        h.puppet_chat.clear();
+        let mut told = None;
+        for _ in 0..90 * TICK_HZ {
+            let away = puts_it_away && told.is_some();
+            let held = if away { Default::default() } else { spear };
+            h.puppet_at(home[0] + 10.0, home[1] - 12.0, 0, held, false);
+            h.step();
+            if told.is_none() && !heard_by_the_stranger(&h).is_empty() {
+                assert_eq!(h.bot.combat().stats.engages, 0, "struck unwarned");
+                told = Some(h.tick);
+            }
+            if h.bot.combat().stats.engages > 0 {
+                break;
+            }
+        }
+        let said = heard_by_the_stranger(&h);
+        let told = told.unwrap_or_else(|| panic!("never warned: {}", h.explain()));
+        assert_eq!(said, ["Put that away or turn round."], "once");
+        let fought = h.bot.combat().stats.engages > 0;
+        assert_eq!(fought, !puts_it_away, "{}", h.explain());
+        if fought {
+            let after = h.tick.wrapping_sub(told);
+            assert!(after + 2 >= server::agent::voices::WARNING_TICKS, "{after}");
+        }
+        assert_eq!(h.heap_ops, 0, "the frame path allocated");
+    }
+}
+
+/// A run called while a person stands by: they are asked along once, their
+/// yes makes them the crew's guest, they are waited for on the way, and home
+/// again they are handed half of what the guard brought in, and no more. A
+/// crewmate is played by its words on the board.
+#[test]
+fn a_person_goes_along_on_a_run_and_has_a_share_of_it() {
+    use server::agent::company::{Bound, Leg};
+    let (mut h, home, board) = a_talking_guard();
+    let notes = board.notes();
+    h.with_stranger();
+    (h.puppet_id, h.puppet_slot) = (STRANGER, STRANGER_SLOT);
+    h.puppet_chat.clear();
+    let door = [home[0], home[1] - 14.0];
+    let away = [door[0], door[1] - 60.0];
+    let to = Bound {
+        place: 1 + h.shard.world.haven.minor.len() as u16,
+        at: away,
+    };
+    let now = h.tick;
+    notes.call(0, to, door, now);
+    // Something in the hand it is stood there with, and nothing of a weapon.
+    let plan = common::stack(&common::content(), "item.building_plan");
+    let legs = |h: &mut Harness, them: [f32; 2], person: [f32; 2], want: Leg, secs: u32| {
+        for s in 0..secs * TICK_HZ {
+            if s % TICK_HZ == 0 {
+                notes.beat(0, Some((3, them)), None, h.tick);
+            }
+            h.puppet_at(person[0], person[1], 0, plan, false);
+            h.step();
+            if notes.run(0).leg() == want {
+                return true;
+            }
+        }
+        false
+    };
+    let by = [door[0] + 4.0, door[1]];
+    let count = |h: &Harness, what: &str| {
+        let said = heard_by_the_stranger(h);
+        said.iter().filter(|l| l.contains(what)).count()
+    };
+    for _ in 0..60 {
+        if count(&h, "of us are going to") > 0 {
+            break;
+        }
+        legs(&mut h, door, by, Leg::Over, 1);
+    }
+    h.puppet_says("sure");
+    legs(&mut h, door, by, Leg::Over, 10);
+    for line in ["Two of us are going to ", "You get a share"] {
+        let said = heard_by_the_stranger(&h);
+        assert_eq!(count(&h, line), 1, "{said:?} {}", h.explain());
+    }
+    assert_eq!(notes.run(0).guest().map(|g| g.id), Some(STRANGER));
+    assert!(legs(&mut h, door, by, Leg::Out, 150), "{}", h.explain());
+    // What it set out with is its own.
+    legs(&mut h, door, by, Leg::Over, 3);
+    let stone = common::stack(&common::content(), "item.stone");
+    h.stage(move |p| {
+        // More than all the place had besides.
+        for i in [8, 9] {
+            p.inv[i] = sim_core::gather::ItemStack {
+                count: 1000,
+                ..stone
+            };
+        }
+    });
+    // The crewmate has it that the place is done with.
+    notes.spent(0, 3);
+    let back = legs(&mut h, away, [away[0] + 4.0, away[1]], Leg::Back, 300);
+    assert!(back, "{:?} {}", notes.run(0), h.explain());
+    legs(&mut h, door, by, Leg::Over, 120);
+    let carries: u32 = {
+        let mut all = h.shard.world.players.iter();
+        let p = all.find(|p| p.active && p.id == STRANGER).unwrap();
+        let of = p.inv.iter().filter(|s| s.item == stone.item);
+        of.map(|s| u32::from(s.count)).sum()
+    };
+    assert_eq!(carries, 1000, "{}", h.explain());
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }

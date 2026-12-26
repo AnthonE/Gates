@@ -21,7 +21,7 @@ use sim_core::gather::{cell_key, RESPAWN_MIN_TICKS};
 use sim_core::inventory::CONT_WORLD;
 use sim_core::landmark;
 use sim_core::limits::{HOTBAR_SLOTS, INV_SLOTS, TICK_HZ};
-use sim_core::terrain::{Haven, Occupant, Slot};
+use sim_core::terrain::{Haven, Occupant, Slot, CELL_SIZE};
 
 /// Containers seen and remembered.
 pub const SPOT_ROWS: usize = 16;
@@ -37,6 +37,8 @@ pub const SPOT_KEEP_TICKS: u32 = 10 * 60 * TICK_HZ;
 pub const TRIP_M: f32 = 600.0;
 /// Within this of a place's middle, it has been reached.
 pub const PLACE_NEAR_M: f32 = 16.0;
+/// A place with a container this near emptied lately is as good as bare.
+pub const BARE_M: f32 = 40.0;
 /// A run goes on to the next container this near; farther is another run.
 pub const NEXT_SPOT_M: f32 = 80.0;
 /// Free pack slots a run wants before it sets out.
@@ -216,6 +218,17 @@ impl Loot {
             .iter()
             .flatten()
             .any(|&(k, at)| k == key && tick.wrapping_sub(at) < EMPTY_TICKS)
+    }
+
+    /// Whether it lately emptied anything within [`BARE_M`] of `at`.
+    pub fn bare(&self, at: [f32; 2], tick: u32) -> bool {
+        self.emptied.iter().flatten().any(|&(key, when)| {
+            let (cx, cz) = (key >> 16, key & 0xffff);
+            let mid = |c: u32| (c as f32 + 0.5) * CELL_SIZE;
+            key & PLACE_KEY == 0
+                && tick.wrapping_sub(when) < EMPTY_TICKS
+                && (mid(cx) - at[0]).hypot(mid(cz) - at[1]) <= BARE_M
+        })
     }
 
     /// This container is empty, or not worth more of this run: not again
@@ -488,6 +501,9 @@ mod tests {
         let near = loot.nearest(&core, [80.0, 80.0], 100.0, 1).unwrap();
         assert_eq!((near.cx, near.cz), (10, 10));
         loot.emptied(near.key(), 1);
+        let beside = [near.slot.x + 20.0, near.slot.z];
+        assert!(loot.bare(beside, 2) && !loot.bare([near.slot.x + 90.0, near.slot.z], 2));
+        assert!(!loot.bare(beside, EMPTY_TICKS + 1));
         let next = loot.nearest(&core, [80.0, 80.0], 100.0, 2).unwrap();
         assert_eq!((next.cx, next.cz), (12, 10));
         assert!(

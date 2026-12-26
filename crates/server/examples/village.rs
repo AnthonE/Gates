@@ -13,8 +13,11 @@
 //! report says what has gone up to it and who is on the pad. `--convoy MIN`
 //! opens the Gate and sends it a column that many minutes in, with a line
 //! every half minute of what became of it and who is with it; `--rival FILE`
-//! is the character of the second crew (`--bots 14`).
+//! is the character of the second crew (`--bots 14`). `--talk 1` lets them
+//! speak and prints every line and every leg of a crew's run; `--guest 1` has a
+//! person by the door when a run is called, who says yes and goes along.
 #![allow(clippy::needless_range_loop)]
+use server::agent::company::Leg;
 use server::agent::lock::{LockCode, LockSecret};
 use server::agent::society::{Board, Kin, Role, Society, MAX_ALLIES};
 use server::agent_demo::{MindArgs, Source};
@@ -108,6 +111,7 @@ fn main() -> Result<(), String> {
         }
         m.cast_body(names[i].as_str(), Some(&wallets[i]), true);
         let mut opts = m.opts();
+        opts.neighbour = true;
         opts.lock = Some(LockSecret::Code(LockCode::derive(
             b"warp",
             names[i].as_str(),
@@ -167,8 +171,39 @@ fn main() -> Result<(), String> {
     let every = (arg("--every", 30.0) * 60.0 * 30.0) as u64;
     let wall = Instant::now();
     let trace = arg("--trace", -1.0);
+    let guest = arg("--guest", 0.0) > 0.0;
+    let talk = guest || arg("--talk", 0.0) > 0.0;
+    island.said = talk.then(Vec::new);
+    let mut legs = [Leg::Over; 4];
+    let mut visitor = Visitor::default();
     for t in 0..ticks {
         island.step();
+        if talk {
+            let min = t as f64 / 1800.0;
+            for (c, leg) in legs.iter_mut().enumerate().take(bots.div_ceil(per)) {
+                let run = board.notes().run(c as u8);
+                if run.leg() != *leg {
+                    *leg = run.leg();
+                    let n = run.count(island.core.world.tick as u32);
+                    println!(
+                        "run {min:.1} min: crew {c} {leg:?} for {:?}, {n} of them",
+                        run.to
+                    );
+                }
+            }
+            let said = island.said.replace(Vec::new()).unwrap_or_default();
+            for (i, m) in &said {
+                let text = String::from_utf8_lossy(m.text.as_bytes()).into_owned();
+                println!(
+                    "say {min:.1} min {} {:?}: {text}",
+                    names[*i].as_str(),
+                    m.channel
+                );
+            }
+            if guest {
+                visitor.step(&mut island, board, bots, &said);
+            }
+        }
         {
             let from = (arg("--probe", -1.0) * 1800.0) as i64;
             let who = arg("--who", 0.0) as usize;
@@ -522,4 +557,80 @@ fn column(island: &server::lockstep::Island, t: u64) {
         t as f64 / 1800.0,
         w.works.w[usize::from(w.works_def.convoy_work)].got,
     );
+}
+
+/// A person who stands by the first crew's door when it calls a run, says yes
+/// when asked, takes the invite, and walks along behind its first guard.
+#[derive(Default)]
+struct Visitor {
+    here: bool,
+    trail: std::collections::VecDeque<sim_core::movement::Body>,
+    was: (usize, bool, u32),
+}
+
+impl Visitor {
+    fn step(
+        &mut self,
+        island: &mut server::lockstep::Island,
+        board: &Board,
+        slot: usize,
+        said: &[(usize, protocol::ChatMsg)],
+    ) {
+        const GUARD: usize = 2;
+        let id = protocol::player_id(7, slot);
+        let run = board.notes().run(0);
+        let tick = island.core.world.tick;
+        if !self.here {
+            if run.leg() == Leg::Rally {
+                self.here = island.core.connect(slot, id);
+            }
+            return;
+        }
+        let Some(p) = island.core.world.players.iter().position(|p| p.id == id) else {
+            return;
+        };
+        let ahead = island.core.world.players[GUARD].body;
+        self.trail.push_back(ahead);
+        let body = if run.leg() == Leg::Rally || self.trail.len() < 60 {
+            let haven = island.core.world.haven;
+            let [x, z] = run.home;
+            sim_core::movement::Body::at(island.core.world.seed, &haven, x + 4.0, z + 1.0)
+        } else {
+            let at = self.trail[self.trail.len() - 60];
+            while self.trail.len() > 60 {
+                self.trail.pop_front();
+            }
+            at
+        };
+        let p = &mut island.core.world.players[p];
+        (p.body, p.hp, p.food, p.water) = (body, p.hp_max, 400, 200);
+        let load: u32 = p.inv.iter().map(|s| u32::from(s.count)).sum();
+        let asked = said.iter().any(|(_, m)| {
+            m.channel == protocol::Channel::Local && m.text.as_bytes().ends_with(b"oming?")
+        });
+        if asked {
+            let text = protocol::ChatText::sanitize(b"yes").unwrap();
+            let channel = protocol::Channel::Local;
+            island
+                .core
+                .push_chat(slot, protocol::ChatMsg { channel, text });
+        }
+        let on = island.core.teams.team_of(id).len();
+        if on == 0 && tick % 60 == 0 && island.core.wants_action(slot) {
+            let act = protocol::ActionMsg::Team {
+                op: protocol::TEAM_OP_ACCEPT,
+                target: island.seats[0].id,
+            };
+            island.core.push_action(slot, act);
+        }
+        let now = (on, run.guest().is_some(), load);
+        if now != self.was {
+            self.was = now;
+            println!(
+                "person {:.1} min: team of {on}, guest {}, carries {load}",
+                tick as f64 / 1800.0,
+                run.guest().is_some(),
+            );
+        }
+    }
 }

@@ -33,8 +33,8 @@ const SHARE_TICKS: u32 = 45 * TICK_HZ;
 const SHARE_M: f32 = 25.0;
 /// Somebody on the team who is none of theirs is let go after this.
 const ODD_TICKS: u32 = 60 * TICK_HZ;
-/// The founder walks up to its guest from this near.
-const BRING_IN_M: f32 = 60.0;
+/// The founder comes back to the door for a guest from this near.
+const BRING_IN_M: f32 = 250.0;
 /// The least health a run is joined with, per cent, and its founder's crew
 /// needs this many awake on the team to call one.
 const JOIN_HP_PCT: u32 = 60;
@@ -114,12 +114,19 @@ fn place_name(core: &ClientCore, place: u16) -> Option<&'static str> {
 }
 
 /// Where crew `crew` goes next from `home`: the nearest landmark that keeps
-/// crates, not one of its last two while there is another.
-fn bound(core: &ClientCore, notes: &Notes, crew: u8, home: [f32; 2]) -> Option<Bound> {
+/// crates, not one of its last two or one its founder has emptied while
+/// there is another.
+fn bound(
+    core: &ClientCore,
+    notes: &Notes,
+    crew: u8,
+    home: [f32; 2],
+    bare: impl Fn([f32; 2]) -> bool,
+) -> Option<Bound> {
     loot::places(core.haven())
         .filter(|&(place, at)| landmark(core.haven(), place).is_some() && off(at, home) <= RUN_M)
         .min_by(|a, b| {
-            let key = |p: &(u16, [f32; 2])| (notes.been(crew, p.0), off(p.1, home));
+            let key = |p: &(u16, [f32; 2])| (notes.been(crew, p.0) || bare(p.1), off(p.1, home));
             let (a, b) = (key(a), key(b));
             a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
         })
@@ -147,7 +154,8 @@ impl Survivor {
             self.lead(core, notes, soc.crew_no, tick);
         }
         let run = notes.run(soc.crew_no);
-        let mine = self.goal() == Some(Goal::GroupRun) || run.going(soc.me);
+        // The founder only sees them off.
+        let mine = !soc.founder() && (self.goal() == Some(Goal::GroupRun) || run.going(soc.me));
         let guest = run.guest().and_then(|g| self.sighted(core, g.id));
         let run = notes.beat(soc.crew_no, mine.then_some((soc.me, here)), guest, tick);
         self.memory.abroad.guest = run.guest().map_or(0, |g| g.id);
@@ -222,7 +230,8 @@ impl Survivor {
         if !notes.may_call(crew, tick) {
             return;
         }
-        if let Some(to) = bound(core, notes, crew, home) {
+        let bare = |at| self.loot.bare(at, tick);
+        if let Some(to) = bound(core, notes, crew, home, bare) {
             let door = crate::agent::shop::toward_gate(core, home, MEET_M);
             notes.call(crew, to, door, tick);
             self.life.invited = 0;
@@ -243,13 +252,16 @@ impl Survivor {
             return None;
         }
         if soc.founder() {
-            let g = run.guest().filter(|g| g.trusted)?;
             let team = core.team();
             let room = team.count == 0
                 || (team.leader == core.player_id && usize::from(team.count) < protocol::TEAM_MAX);
-            let near = off(self.sighted(core, g.id)?, here) <= BRING_IN_M;
-            return (room && near && !team.has(g.id) && self.life.invited != g.id)
-                .then_some(Due::Walk);
+            let done = run
+                .guest()
+                .is_some_and(|g| team.has(g.id) || self.life.invited == g.id);
+            let near = off(run.home, here) <= BRING_IN_M;
+            // At the door while they gather: whoever comes along is its to
+            // bring in.
+            return (room && near && !done && run.leg() == Leg::Rally).then_some(Due::Walk);
         }
         if !matches!(soc.role, society::Role::Guard | society::Role::Runner) {
             return None;
@@ -269,11 +281,15 @@ impl Survivor {
                 (set && off(run.home, here) <= RUN_M).then_some(Due::Walk)
             }
             Leg::There if going && !run.spent(soc.me) => {
-                if load && !self.loot.held(tick) {
-                    Some(Due::Loot)
-                } else {
+                let any = self.senses.loot.count > 0 || self.senses.loot_place.is_some();
+                if !load || !any || self.loot.held(tick) {
                     notes.spent(soc.crew_no, soc.me);
                     Some(Due::Walk)
+                } else if self.senses.hostile {
+                    // As the offer has it: not with that about.
+                    Some(Due::Walk)
+                } else {
+                    Some(Due::Loot)
                 }
             }
             Leg::Out | Leg::There | Leg::Back => going.then_some(Due::Walk),
@@ -304,6 +320,7 @@ impl Survivor {
             }
         } else if !soc.founder() && (shared || matches!(outcome, Outcome::Failed(_))) {
             self.life.quit = run.called;
+            self.memory.abroad.company = None;
             notes.off(soc.crew_no, soc.me, tick);
         }
     }
@@ -440,30 +457,27 @@ impl Survivor {
         run: &Run,
         tick: u32,
     ) -> Intent {
-        let guest = run
-            .guest()
-            .filter(|g| g.trusted && self.life.invited != g.id && !core.team().has(g.id));
-        let Some((id, to)) = guest.and_then(|g| Some((g.id, self.sighted(core, g.id)?))) else {
+        // At the door until they have answered, and then up to them.
+        let guest = run.guest();
+        let done = guest.is_some_and(|g| self.life.invited == g.id || core.team().has(g.id));
+        if done || run.leg() != Leg::Rally {
             self.end_goal(tick, Outcome::Done);
             return Intent::IDLE;
-        };
-        match gate::walk(
-            core,
-            body,
-            &mut self.route,
-            to,
-            INVITE_REACH_M - 0.5,
-            true,
-            tick,
-        ) {
+        }
+        let there = guest.and_then(|g| Some((g.id, self.sighted(core, g.id)?)));
+        let (id, to) = there.unwrap_or((0, run.home));
+        let stop = INVITE_REACH_M - 0.5;
+        match gate::walk(core, body, &mut self.route, to, stop, true, tick) {
             Some(Ok(intent)) => intent,
             Some(Err(why)) => {
-                self.life.invited = id;
+                self.life.invited = guest.map_or(0, |g| g.id);
                 self.end_goal(tick, Outcome::Failed(why));
                 Intent::IDLE
             }
             None => {
-                if self.queue(|b| protocol::encode_action_team(protocol::TEAM_OP_INVITE, id, b)) {
+                let invite =
+                    |b: &mut [u8]| protocol::encode_action_team(protocol::TEAM_OP_INVITE, id, b);
+                if id != 0 && self.queue(invite) {
                     self.life.invited = id;
                     self.end_goal(tick, Outcome::Done);
                 }
@@ -559,8 +573,9 @@ impl Survivor {
         };
         let key = company::who(core, t.id);
         let met = off(run.home, here) <= company::RALLY_M && run.leg() == Leg::Rally;
-        if met && notes.ask(crew, t.id, key, tick) {
-            let n = voices::count(run.count(tick).max(1));
+        let n = run.count(tick);
+        if met && n >= company::GO_LEAST && notes.ask(crew, t.id, key, tick) {
+            let n = voices::count(n);
             let place = place_name(core, run.to.place);
             if let Some(line) = place.and_then(|p| self.cue(Cue::Ask, tick, &[n, p])) {
                 notes.greet(key, tick);
@@ -684,11 +699,13 @@ impl Survivor {
         let Some(here) = self.tracks.own().map(|o| [o.pos[0], o.pos[2]]) else {
             return;
         };
+        // Local chat carries no farther than that: heard, they are by.
         let spot = self
             .tracks
             .get(from)
-            .filter(|t| t.visible && t.active())
-            .map(|t| [t.pos[0], t.pos[2]]);
+            .filter(|t| t.active() && tick.wrapping_sub(t.last_seen) < FOLLOW_SEEN_TICKS)
+            .map(|t| [t.pos[0], t.pos[2]])
+            .or_else(|| (channel == Channel::Local).then_some(here));
         let near = spot.is_some_and(|p| off(p, here) <= HEAR_M);
         if channel == Channel::Global {
             self.life.global = Some(tick);
