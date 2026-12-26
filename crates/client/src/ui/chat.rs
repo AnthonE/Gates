@@ -20,7 +20,8 @@
 //! a character only when the whole of it fits, which is the only rule that
 //! keeps "what you can type" and "what will send" the same set.
 
-use protocol::chat::{Channel, ChatText, CHAT_MAX_BYTES};
+use client_core::named::{mark_name, unmark, with_names};
+use protocol::chat::{Channel, ChatText, CHAT_MAX_BYTES, NAME_MARK};
 use protocol::Address;
 
 /// The `/g ` prefix that sends a line to everyone instead of to the 20 m
@@ -261,6 +262,127 @@ pub fn shown_name_if(streamer: bool, line: &Line) -> String {
     }
 }
 
+/// What a line says, as drawn. In streamer mode a player named in one of the
+/// shard's own lines is a made-up name there too; what players type is theirs.
+pub fn shown_words(line: &Line) -> String {
+    shown_words_if(super::streamer::on(), line)
+}
+
+pub fn shown_words_if(streamer: bool, line: &Line) -> String {
+    if !line.is_servers() {
+        line.text.clone()
+    } else if streamer {
+        with_names(&line.text, super::streamer::alias)
+    } else {
+        unmark(&line.text)
+    }
+}
+
+/// How the sentences before [`NAME_MARK`] open when a list of names follows.
+const LISTS: [&str; 4] = [
+    "IT WENT. It took ",
+    "IT WENT. Up there: ",
+    "fed most by ",
+    "the crown took ",
+];
+const BOARDS: [&str; 4] = ["ISLAND", "WORKS", "HOARD", "FIGHT"];
+/// A list ran on to a next line, bare names, once a line was past this: 110
+/// bytes less the longest name and its comma.
+const ROLL_FULL: usize = 110 - 2 - protocol::NAME_MAX_BYTES;
+/// How soon that next line comes: the shard says them in one breath.
+const ROLL_S: f64 = 1.0;
+
+/// `words` from a shard that marks no names, its names marked by the
+/// sentences it had. `rolling`: the line before was a list with no room left.
+/// A line with no name in it comes back as it was.
+fn mark_old(words: &str, rolling: bool) -> String {
+    if let Some(names) = LISTS.iter().find_map(|h| words.strip_prefix(h)) {
+        let head = &words[..words.len() - names.len()];
+        return format!("{head}{}", mark_list(names));
+    }
+    if let Some((wipe, name)) = words
+        .strip_prefix("wipe ")
+        .and_then(|w| w.split_once(" went to "))
+    {
+        return format!("wipe {wipe} went to {}", mark_name(name));
+    }
+    // `leads: ISLAND ASH 1,240`, `ISLAND ASH 1,240`, `island goes to ASH 1,240`.
+    let board = words.strip_prefix("leads: ").unwrap_or(words);
+    let led = BOARDS.iter().find_map(|b| {
+        board
+            .strip_prefix(b)
+            .and_then(|r| r.strip_prefix(' '))
+            .or_else(|| {
+                board
+                    .strip_prefix(&*b.to_ascii_lowercase())
+                    .and_then(|r| r.strip_prefix(" goes to "))
+            })
+    });
+    if let Some((name, score)) = led.and_then(|r| r.rsplit_once(' ')) {
+        if score.bytes().all(|c| c.is_ascii_digit() || c == b',') {
+            let head = &words[..words.len() - name.len() - score.len() - 1];
+            return format!("{head}{} {score}", mark_name(name));
+        }
+    }
+    // `/suspects`: `#259 ASH snap 5/12 41deg 2m ago`.
+    if let Some((id, rest)) = words.strip_prefix('#').and_then(|w| w.split_once(' ')) {
+        let end = [" snap ", " head ", " wall "]
+            .iter()
+            .filter_map(|c| rest.rfind(c))
+            .max();
+        if let Some(end) = end.filter(|_| id.bytes().all(|c| c.is_ascii_digit())) {
+            return format!("#{id} {}{}", mark_name(&rest[..end]), &rest[end..]);
+        }
+    }
+    if rolling {
+        return mark_list(words);
+    }
+    mark_wallets(words)
+}
+
+/// `ASH, ROOK and 3 more`, each name marked and the counts left alone.
+fn mark_list(names: &str) -> String {
+    let count = |s: &str| s.len() <= 3 && s.bytes().all(|c| c.is_ascii_digit());
+    let more = |s: &str| {
+        s.strip_prefix("and ")
+            .and_then(|s| s.strip_suffix(" more"))
+            .is_some_and(count)
+    };
+    let marked: Vec<String> = names
+        .split(", ")
+        .map(|part| {
+            let last = part.rfind(" and ").filter(|&i| more(&part[i + 1..]));
+            if count(part) || more(part) || part.strip_suffix(" with no name").is_some_and(count) {
+                part.to_string()
+            } else if let Some(i) = last {
+                format!("{}{}", mark_name(&part[..i]), &part[i..])
+            } else {
+                mark_name(part)
+            }
+        })
+        .collect();
+    marked.join(", ")
+}
+
+/// Every wallet in `words`, whole or shortened (`0x12ab..cdef`), marked.
+fn mark_wallets(words: &str) -> String {
+    let mut out = String::with_capacity(words.len());
+    let mut rest = words;
+    while let Some(at) = rest.find("0x") {
+        let hex = |c: char| c.is_ascii_hexdigit() || c == '.';
+        let tail = &rest[at + 2..];
+        let end = at + 2 + tail.find(|c| !hex(c)).unwrap_or(tail.len());
+        out.push_str(&rest[..at]);
+        if end - at >= 6 {
+            out.push_str(&mark_name(&rest[at..end]));
+        } else {
+            out.push_str(&rest[at..end]);
+        }
+        rest = &rest[end..];
+    }
+    out + rest
+}
+
 /// One line in the scrollback.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Line {
@@ -295,10 +417,20 @@ pub struct Line {
 #[derive(Debug, Default)]
 pub struct Log {
     pub lines: Vec<Line>,
+    /// When a shard that marks no names last filled a line with a list of
+    /// them ([`mark_old`]).
+    rolled: Option<f64>,
 }
 
 impl Log {
-    pub fn push(&mut self, line: Line) {
+    pub fn push(&mut self, mut line: Line) {
+        if line.is_servers() && !line.text.contains(NAME_MARK) {
+            let rolling = self.rolled.is_some_and(|t| line.at - t <= ROLL_S);
+            let full = line.text.len() > ROLL_FULL;
+            let list = LISTS.iter().any(|h| line.text.starts_with(h)) || rolling;
+            line.text = mark_old(&line.text, rolling);
+            self.rolled = (list && full).then_some(line.at);
+        }
         if self.lines.len() >= LOG_CAP {
             self.lines.remove(0);
         }
@@ -447,6 +579,108 @@ mod tests {
         assert_eq!(whisper("/r"), Some(Whispered::Reply(String::new())));
         assert_eq!(whisper("/wave"), None);
         assert_eq!(whisper("hello /w ash"), None);
+    }
+
+    /// The names in the shard's own lines are made up in streamer mode, by its
+    /// marks or, from a shard too old to mark them, by its sentences; what
+    /// the line says besides stays, and off it reads as it was sent.
+    #[test]
+    fn streamer_mode_hides_the_names_in_the_shards_lines() {
+        let heard = |log: &mut Log, text: &str, at| {
+            let (name, text) = said(SERVER, "#0".into(), &format!("[server] {text}"));
+            log.push(Line {
+                name,
+                text,
+                channel: Channel::Global,
+                at,
+                ..Line::default()
+            });
+            let l = log.lines.last().unwrap();
+            (shown_words_if(false, l), shown_words_if(true, l))
+        };
+        let made_up = super::super::streamer::alias;
+        let mut log = Log::default();
+        let (off, on) = heard(
+            &mut log,
+            &format!("it took {} and 2 more", mark_name("Zed")),
+            0.0,
+        );
+        assert_eq!(off, "it took Zed and 2 more");
+        assert_eq!(on, format!("it took {} and 2 more", made_up("Zed")));
+
+        // As a shard before the marks said them.
+        let z = made_up("Zed Q");
+        let y = made_up("0x12ab..cdef");
+        for (line, want) in [
+            ("wipe 5 went to Zed Q", format!("wipe 5 went to {z}")),
+            (
+                "the crown took Zed Q, 0x12ab..cdef and 13 more",
+                format!("the crown took {z}, {y} and 13 more"),
+            ),
+            (
+                "IT WENT. It took Zed Q, 0x12ab..cdef, and 9 more",
+                format!("IT WENT. It took {z}, {y}, and 9 more"),
+            ),
+            (
+                "IT WENT. Up there: Zed Q",
+                format!("IT WENT. Up there: {z}"),
+            ),
+            ("fed most by Zed Q", format!("fed most by {z}")),
+            (
+                "leads: ISLAND Zed Q 1,240",
+                format!("leads: ISLAND {z} 1,240"),
+            ),
+            ("FIGHT Zed Q 3", format!("FIGHT {z} 3")),
+            ("hoard goes to Zed Q 12", format!("hoard goes to {z} 12")),
+            (
+                "#259 Zed Q wall 5 on #260 40m 2m ago",
+                format!("#259 {z} wall 5 on #260 40m 2m ago"),
+            ),
+            ("banned 257 (0x12ab..cdef)", format!("banned 257 ({y})")),
+            // And what has no name in it stays.
+            ("IT WENT. It took 3", "IT WENT. It took 3".into()),
+            (
+                "the crown took 3 with no name",
+                "the crown took 3 with no name".into(),
+            ),
+            ("ISLAND: nobody yet", "ISLAND: nobody yet".into()),
+            (
+                "you: island #4 - works -",
+                "you: island #4 - works -".into(),
+            ),
+            ("WIPE in 10 min", "WIPE in 10 min".into()),
+        ] {
+            assert_eq!(heard(&mut log, line, 1.0), (line.to_string(), want));
+        }
+
+        // A long list runs on to bare names, for that breath only.
+        let names: Vec<String> = (10..16).map(|i| format!("LONGEST NAME {i}X")).collect();
+        let (_, on) = heard(
+            &mut log,
+            &format!("IT WENT. It took {}", names[..5].join(", ")),
+            5.0,
+        );
+        assert!(!on.contains("LONGEST"), "{on}");
+        let (_, on) = heard(&mut log, &names[5], 5.0);
+        assert_eq!(on, made_up(&names[5]));
+        assert_eq!(heard(&mut log, "the works wake", 5.0).1, "the works wake");
+        heard(
+            &mut log,
+            &format!("fed most by {}", names[..5].join(", ")),
+            6.0,
+        );
+        assert_eq!(heard(&mut log, "the works wake", 60.0).1, "the works wake");
+
+        // A player typing the same words is a player.
+        let theirs = Line {
+            speaker: 259,
+            name: "Ash".into(),
+            text: "wipe 5 went to Zed".into(),
+            ..Line::default()
+        };
+        log.push(theirs.clone());
+        assert_eq!(log.lines.last(), Some(&theirs));
+        assert_eq!(shown_words_if(true, &theirs), "wipe 5 went to Zed");
     }
 
     /// The shard's lines are its own, not a player's called `#0`, whichever

@@ -1390,20 +1390,17 @@ impl ShardCore {
         crate::admin::brain_line(slot, m, target, d2.sqrt(), w.tick)
     }
 
-    /// An admin verb's answer, said to the asker alone as a `[server]` line.
+    /// The shard's answer to one player, as a `[server]` line. A player's name
+    /// or wallet in any line of its own goes through `client_core::named::mark_name`,
+    /// which is what hides it in streamer mode.
     fn answer(
         &mut self,
         to: usize,
-        mut line: String,
+        line: String,
         stats: &ShardStats,
         send: &mut impl FnMut(Lane, usize, &[u8]) -> bool,
     ) {
-        // On a character boundary: `truncate` mid-character panics.
-        let mut cut = line.len().min(protocol::ChatText::CAP);
-        while !line.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        line.truncate(cut);
+        let line = crate::admin::cut(&line, protocol::ChatText::CAP);
         if let Some(text) = protocol::ChatText::sanitize(line.as_bytes()) {
             let line = crate::admin::server_line(&text);
             self.say_server(Some(to), &line, stats, send);
@@ -2813,15 +2810,16 @@ impl ShardCore {
     /// The crown's hour in chat. On an island that goes on after it (`ends`
     /// false), nobody is taken.
     fn crown_lines(crown: &crate::standings::Crown, ends: bool) -> Vec<String> {
+        use client_core::named::mark_name;
         const FED: usize = 5;
-        let names: Vec<String> = crown.took.iter().map(|(_, l)| l.clone()).collect();
+        let names: Vec<String> = crown.took.iter().map(|(_, l)| mark_name(l)).collect();
         let more = crown.count as usize - names.len();
         let mut lines = match (crown.count, ends) {
             (0, _) => vec!["IT WENT EMPTY".to_string()],
             (_, true) => crate::wipe::roll("IT WENT. It took", &names, more),
             (_, false) => crate::wipe::roll("IT WENT. Up there:", &names, more),
         };
-        let fed = crown.fed.iter().take(FED).map(|(_, _, l)| l.clone());
+        let fed = crown.fed.iter().take(FED).map(|(_, _, l)| mark_name(l));
         let fed: Vec<String> = fed.collect();
         if !fed.is_empty() {
             lines.extend(crate::wipe::roll("fed most by", &fed, 0));
@@ -12278,12 +12276,147 @@ mod tests {
             core.tick(&stats, &mut ops, |lane, _, bytes| {
                 if let (Lane::Event, Ok(EventMsg::Chat { text, .. })) = (lane, decode_event(bytes))
                 {
-                    said.push_str(&String::from_utf8_lossy(text.as_bytes()));
+                    said.push_str(&String::from_utf8_lossy(text.unmarked().as_bytes()));
                 }
                 true
             });
             assert_eq!(core.arc_text.last_crown, after);
             assert_eq!(said.contains("rude bob blanked in 1 place"), slot == 0);
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Every line of the shard's own with a player in it marks the name, so
+    /// one that hides what is marked (streamer mode) shows none, and still
+    /// says the rest: the join lines, `/top`, the leaders, the crown's hour,
+    /// the wipe's last word and an admin's answers, off the wire.
+    #[test]
+    fn the_shards_lines_mark_every_name_in_them() {
+        use client_core::named::{unmark, with_names};
+        const ADMIN: &str = "0x00112233445566778899aabbccddeeff00112233";
+        const OTHER: &str = "0xffeeddccbbaa99887766554433221100ffeeddcc";
+        const NAMELESS: &str = "0xabcdef0123456789abcdef0123456789abcdef01";
+        let dir = std::env::temp_dir().join(format!("gates-marks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = dir.join("world.bin");
+        let hall = format!(
+            "podium\t1\t0\t1\t900\t{NAMELESS}\t\ncrown\t1\t1\t9\n\
+             took\t1\t{OTHER}\tQUILL\ntook\t1\t{NAMELESS}\tMARROW\n"
+        );
+        std::fs::write(crate::standings::hall_path(&base), hall).unwrap();
+        std::fs::write(crate::standings::last_path(&base), "wipe\t1\t10\n").unwrap();
+        let stats = std::sync::Arc::new(ShardStats::default());
+        let mut core = ShardCore::new(SEED);
+        core.standings = crate::standings::Standings::open(
+            Default::default(),
+            Default::default(),
+            Some(&base),
+            2,
+        );
+        core.install_admins(crate::admin::Admins::parse(ADMIN).unwrap());
+        let id = protocol::player_id(1, 0);
+        let key = PlayerKey::new(ADMIN.as_bytes());
+        assert!(core.connect_as(0, id, key, None).is_some());
+        core.tick_bare(&stats, |_, _, _| true);
+
+        core.standings.deed(OTHER, "QUILL", 1_200, None);
+        core.standings.rebuild();
+        core.standings_tell[0] = 1;
+        let long = |i| (format!("0x{i:040x}"), format!("TALLOW OF THE {i:02}"));
+        let crown = crate::standings::Crown {
+            went: true,
+            count: 20,
+            took: (0..16).map(long).collect(),
+            fed: vec![(OTHER.into(), 4, "QUILL".into())],
+        };
+        for ends in [true, false] {
+            core.standings_say
+                .extend(ShardCore::crown_lines(&crown, ends));
+        }
+        let last = core.standings.final_lines();
+        let leads = core.standings.leader_line(crate::standings::BOARD_ISLAND);
+        core.standings_say.extend(last);
+        core.standings_say.push(format!("leads: {leads}"));
+        let flag = crate::cheat::Flag {
+            who: 259,
+            check: crate::cheat::Check::Snap,
+            a: 5,
+            b: 12,
+            c: 41,
+        };
+        let name = protocol::Name::new("QUILL").unwrap();
+        core.suspects.push(core.world.tick, flag, name);
+
+        let (tx, _rx) = rtrb::RingBuffer::new(64);
+        let mut log = crate::anomaly::Sink::new(tx, stats.clone());
+        let mut lines: Vec<String> = Vec::new();
+        for typed in ["/top", "/suspects", "/hall blank marrow"] {
+            core.push_chat(
+                0,
+                ChatMsg {
+                    channel: protocol::Channel::Global,
+                    text: protocol::ChatText::sanitize(typed.as_bytes()).unwrap(),
+                },
+            );
+            let mut save_now = false;
+            let mut ops = Ops {
+                log: &mut log,
+                admin_tx: None,
+                admin_answers: None,
+                save_now: &mut save_now,
+            };
+            core.tick(&stats, &mut ops, |lane, _, bytes| {
+                if let (Lane::Event, Ok(EventMsg::Chat { from, text, .. })) =
+                    (lane, decode_event(bytes))
+                {
+                    assert_eq!(from, 0);
+                    lines.push(String::from_utf8(text.as_bytes().to_vec()).unwrap());
+                }
+                true
+            });
+        }
+        let prefix = &OTHER[..14];
+        let key = PlayerKey::new(OTHER.as_bytes()).unwrap();
+        let typed = protocol::admin::WalletPrefix::parse(prefix).unwrap();
+        lines.push(crate::admin::banned_line(259, &key));
+        lines.push(crate::admin::unban_line(&typed, &Ok(key)));
+        lines.push(crate::admin::unban_line(
+            &typed,
+            &Err(crate::admin::UnbanMiss::None),
+        ));
+
+        let hidden: Vec<String> = lines
+            .iter()
+            .map(|l| with_names(l, |_| "SOMEBODY".into()))
+            .collect();
+        let real = ["QUILL", "MARROW", "marrow", "TALLOW", "0xabcd", "ffeedd"];
+        for l in &hidden {
+            assert!(!real.iter().any(|n| l.contains(n)), "{l:?} names a player");
+        }
+        for want in [
+            "[server] wipe 1 went to SOMEBODY",
+            "[server] the crown took SOMEBODY, SOMEBODY and 7 more",
+            "[server] ISLAND SOMEBODY 1,200",
+            "[server] leads: ISLAND SOMEBODY 1,200",
+            "[server] island goes to SOMEBODY 1,200",
+            "[server] fed most by SOMEBODY",
+            "[server] #259 SOMEBODY snap 5/12 41deg 0s ago",
+            "[server] SOMEBODY blanked in 1 place",
+            "banned 259 (SOMEBODY)",
+        ] {
+            assert!(hidden.iter().any(|l| l == want), "{want:?} in {hidden:#?}");
+        }
+        // Nothing is lost to who may read them.
+        let plain = lines.iter().map(|l| unmark(l)).collect::<Vec<_>>();
+        for want in real {
+            assert!(
+                plain.iter().any(|l| l.contains(want)),
+                "{want} in {plain:?}"
+            );
+        }
+        for i in 0..16 {
+            let name = long(i).1;
+            assert_eq!(plain.iter().filter(|l| l.contains(&name)).count(), 2);
         }
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -12327,7 +12460,7 @@ mod tests {
             core.tick(&stats, &mut ops, |lane, to, bytes| {
                 if let (Lane::Event, Ok(EventMsg::Chat { text, .. })) = (lane, decode_event(bytes))
                 {
-                    let text = String::from_utf8_lossy(text.as_bytes()).into_owned();
+                    let text = String::from_utf8_lossy(text.unmarked().as_bytes()).into_owned();
                     heard.push((to, text));
                 }
                 true
@@ -13172,6 +13305,7 @@ mod tests {
                         if lane == Lane::Event && slot == 0 {
                             match decode_event(bytes) {
                                 Ok(EventMsg::Chat { text, .. }) => {
+                                    let text = text.unmarked();
                                     said.push(String::from_utf8(text.as_bytes().into()).unwrap())
                                 }
                                 Ok(EventMsg::WorkDef { def, .. }) => {

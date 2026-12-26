@@ -628,7 +628,7 @@ pub fn draw(
                 ))
                 .with_children(|t| {
                     t.spawn((
-                        TextSpan::new(l.text.clone()),
+                        TextSpan::new(crate::ui::chat::shown_words(&l)),
                         super::ui::font_bold(LINE_PX),
                         TextColor(MESSAGE_INK),
                         fades(1.0),

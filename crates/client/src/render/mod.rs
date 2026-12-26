@@ -1540,7 +1540,7 @@ impl Plugin for GatesRenderPlugin {
                 // whatever is live, including the shot just claimed, so a
                 // tracer's first frame already shows motion.
                 tracer::launch.after(feed::drain),
-                (tracer::fly.after(tracer::launch), grenade::burn),
+                (tracer::fly, grenade::burn).chain().after(tracer::launch),
                 // The mark's two halves. `mark` reads the frame's resolved
                 // contacts, so it follows the resolver; `fade` then ages
                 // everything and rewrites the one mark mesh if it moved.

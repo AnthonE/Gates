@@ -65,6 +65,7 @@
 //! addresses, where the inhabitants and the house agents dial from — is
 //! never banned: `/ban` on a guest there only kicks it.
 
+use client_core::named::mark_name;
 use protocol::admin::{AdminCmd, WalletPrefix};
 use protocol::ChatText;
 
@@ -254,13 +255,21 @@ pub struct AdminReply {
 }
 
 impl AdminReply {
-    /// `line` cut to a chat line. Every answer is ASCII, so the cut cannot
-    /// split a character; a line that still fails the sanitize is no reply.
+    /// `line` cut to a chat line; one that still fails the sanitize is no
+    /// reply.
     pub fn new(to: u32, line: &str) -> Option<Self> {
-        let b = line.as_bytes();
-        let text = ChatText::sanitize(&b[..b.len().min(ChatText::CAP)])?;
+        let text = ChatText::sanitize(cut(line, ChatText::CAP).as_bytes())?;
         Some(Self { to, text })
     }
+}
+
+/// `s` cut to `room` bytes, never inside a character.
+pub fn cut(s: &str, room: usize) -> &str {
+    let mut n = s.len().min(room);
+    while !s.is_char_boundary(n) {
+        n -= 1;
+    }
+    &s[..n]
 }
 
 /// How many hex digits of a wallet the answers print: what an admin types
@@ -288,7 +297,7 @@ pub fn kicked_line(id: u32, kicked: bool) -> String {
 
 /// `/ban`'s answer: the wallet's front, which is what `/unban` takes.
 pub fn banned_line(id: u32, key: &PlayerKey) -> String {
-    format!("banned {id} ({})", shown(key))
+    format!("banned {id} ({})", mark_name(shown(key)))
 }
 
 /// `/ban`'s answer when [`MAX_BANS`] refused it.
@@ -335,10 +344,11 @@ pub fn unban_guests_line(lifted: usize) -> String {
 /// `/hall blank`'s answer.
 pub fn hall_blank_line(name: &str, done: &std::io::Result<usize>) -> String {
     let name: String = name.chars().take(protocol::NAME_MAX_BYTES).collect();
+    let said = mark_name(&name);
     match done {
-        Ok(0) => format!("no {name} in the hall"),
-        Ok(1) => format!("{name} blanked in 1 place"),
-        Ok(n) => format!("{name} blanked in {n} places"),
+        Ok(0) => format!("no {said} in the hall"),
+        Ok(1) => format!("{said} blanked in 1 place"),
+        Ok(n) => format!("{said} blanked in {n} places"),
         Err(e) => {
             eprintln!("hall: blanking {name}: {e}");
             "the hall was not written, see the log".into()
@@ -353,9 +363,9 @@ pub const RING_FULL_LINE: &str = "not done: admin ring full";
 /// `/unban`'s answer.
 pub fn unban_line(prefix: &WalletPrefix, how: &Result<PlayerKey, UnbanMiss>) -> String {
     let typed = &prefix.as_bytes()[..prefix.as_bytes().len().min(SHOWN_HEX)];
-    let typed = std::str::from_utf8(typed).unwrap_or("?");
+    let typed = mark_name(std::str::from_utf8(typed).unwrap_or("?"));
     match how {
-        Ok(key) => format!("unbanned {}", shown(key)),
+        Ok(key) => format!("unbanned {}", mark_name(shown(key))),
         Err(UnbanMiss::None) => format!("no ban starts {typed}"),
         Err(UnbanMiss::Ambiguous(n)) => format!("{n} bans start {typed}: type more"),
     }
@@ -705,8 +715,11 @@ pub fn suspect_line(s: &crate::cheat::Suspect, now: u64) -> String {
         format!("{}m", secs / 60)
     };
     let name = s.name.as_str();
-    let sep = if name.is_empty() { "" } else { " " };
-    format!("#{}{sep}{name} {} {what} {ago} ago", f.who, f.check.name())
+    let name = match name {
+        "" => String::new(),
+        n => format!(" {}", mark_name(n)),
+    };
+    format!("#{}{name} {} {what} {ago} ago", f.who, f.check.name())
 }
 
 /// `/suspects`' answer when nothing flagged in the window.
@@ -741,12 +754,12 @@ pub fn time_line(frac_pm: u16) -> String {
 pub fn server_line(text: &ChatText) -> ChatText {
     let mut buf = [0u8; ChatText::CAP];
     let prefix = b"[server] ";
-    let n = prefix.len().min(ChatText::CAP);
-    buf[..n].copy_from_slice(&prefix[..n]);
-    let body = text.as_bytes();
-    let room = ChatText::CAP - n;
-    let m = body.len().min(room);
-    buf[n..n + m].copy_from_slice(&body[..m]);
+    let n = prefix.len();
+    buf[..n].copy_from_slice(prefix);
+    let body = core::str::from_utf8(text.as_bytes()).unwrap_or("");
+    let body = cut(body, ChatText::CAP - n).as_bytes();
+    let m = body.len();
+    buf[n..n + m].copy_from_slice(body);
     // Sanitize rather than construct: the prefix plus a truncated tail is
     // a new line and is held to the same rule as any other. It cannot fail
     // — the prefix is printable and the tail was already sanitized — but
@@ -757,6 +770,7 @@ pub fn server_line(text: &ChatText) -> ChatText {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use client_core::named::unmark;
 
     const A: &str = "0x00112233445566778899aabbccddeeff00112233";
     const B: &str = "0xffeeddccbbaa99887766554433221100ffeeddcc";
@@ -929,7 +943,10 @@ mod tests {
             assert!(line.len() <= room, "{line:?} is {} bytes", line.len());
             assert!(AdminReply::new(1, &line).is_some(), "{line:?}");
         }
-        assert_eq!(banned_line(257, &key(A)), "banned 257 (0x001122334455)");
+        assert_eq!(
+            unmark(&banned_line(257, &key(A))),
+            "banned 257 (0x001122334455)"
+        );
         use crate::cheat::Check;
         let row = |check, a, b, c, name: &str, ago_s: u64| {
             let flag = crate::cheat::Flag {
@@ -945,7 +962,10 @@ mod tests {
                 flag,
                 name: protocol::Name::new(name).unwrap(),
             };
-            suspect_line(&s, tick + ago_s * sim_core::limits::TICK_HZ as u64)
+            unmark(&suspect_line(
+                &s,
+                tick + ago_s * sim_core::limits::TICK_HZ as u64,
+            ))
         };
         assert_eq!(
             row(Check::Snap, 5, 12, 41, "Bob", 130),

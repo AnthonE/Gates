@@ -236,6 +236,19 @@ impl Tracers {
         (f.hurled, f.lob) = (Some(row), lob);
     }
 
+    /// The grenades in the air: the slot each flies in and where, metres.
+    pub fn lobbed(&self) -> impl Iterator<Item = (usize, Vec3)> + '_ {
+        let flying = |f: &Flight| f.lob && f.life != 0 && f.linger <= 0.0;
+        self.slots
+            .iter()
+            .enumerate()
+            .filter(move |(_, f)| flying(f))
+            .map(|(i, f)| {
+                let p = Vec3::new(f.qx as f32, f.qy as f32, f.qz as f32);
+                (i, p / MM_PER_M)
+            })
+    }
+
     /// Something blew up at `at` (metres): a grenade drawn there was it.
     pub fn blown(&mut self, at: Vec3) {
         for f in self.slots.iter_mut().filter(|f| f.lob && f.life != 0) {
@@ -723,10 +736,13 @@ mod tests {
             assert!(pool.claim([10.0, 5.0, 10.0], 0, 128, 566, 11));
             pool.hurled_last(0, lob);
         }
+        let flying = |p: &Tracers| p.lobbed().map(|(slot, _)| slot).collect::<Vec<_>>();
+        assert_eq!(flying(&pool), [0], "one of them hisses");
         pool.blown(Vec3::new(30.0, 5.0, 10.0));
         assert!(pool.slots[..2].iter().all(|f| f.linger == 0.0));
         pool.blown(Vec3::new(10.0, 6.0, 11.0));
         assert!(pool.slots[0].linger > 0.0, "the grenade that blew");
+        assert!(flying(&pool).is_empty(), "and hisses no more");
         assert_eq!(pool.slots[1].linger, 0.0, "a spear in the same place");
     }
 

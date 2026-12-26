@@ -561,7 +561,7 @@ fn render_take(cue: Cue, take: u8) -> Vec<f32> {
         Cue::Drink => munch(&mut r),
         Cue::Land => render_take(Cue::StepSand, take),
         Cue::FireCrackle => rustle(&mut r),
-        Cue::Fuse => rustle(&mut r),
+        Cue::Fuse | Cue::Sizzle => rustle(&mut r),
         Cue::Flyby => ricochet(&mut r),
         Cue::Learn => rustle(&mut r),
         Cue::CollapseWood => collapse(&mut r),

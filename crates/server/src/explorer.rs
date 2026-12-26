@@ -10088,6 +10088,7 @@ impl Survivor {
         // line coming back included; another body's local line asks early.
         self.has_mates = core.team().count > 1;
         while let Some((from, channel, text)) = core.pop_chat() {
+            let text = if from == 0 { text.unmarked() } else { text };
             let me = from == core.player_id;
             let agent = core.is_agent(from);
             let near = !me

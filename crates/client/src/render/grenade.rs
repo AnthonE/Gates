@@ -1,13 +1,13 @@
 //! A lit grenade on the ground (`sim_core::ranged::lob`): a loose stack like
 //! any other, drawn by `structures::sync_loot`, and here the two things that
-//! say to run from it — its fuse hissing where it lies and spitting sparks.
+//! say to run from it: its fuse hissing, from the hand on, and spitting sparks.
 //! The flight is `tracer`'s and the blast `impact`'s.
 
 use bevy::prelude::*;
 use sim_core::movement::{POS_XZ_Q, POS_Y_Q};
 
 use super::Net;
-use crate::sound::{mixer::Request, Cue};
+use crate::sound::{hiss::Hisses, mixer::Request, Cue};
 
 /// Seconds between one spit of sparks and the next.
 const SPIT_S: f32 = 0.07;
@@ -21,13 +21,17 @@ const FUSE_GLOW: super::fx::FlashDef = super::fx::FlashDef {
     color: [1.0, 0.62, 0.28],
 };
 
-/// Hiss once for each grenade that comes down lit, and spark at every one
-/// still burning.
+/// Hiss at every grenade whose fuse is burning, in the air or down, and
+/// spark at every one that is down.
+#[allow(clippy::too_many_arguments)]
 pub fn burn(
     net: NonSend<Net>,
     time: Res<Time>,
     mut next: Local<f32>,
-    mut heard: Local<Vec<u32>>,
+    mut hisses: Local<Hisses>,
+    mut lit: Local<Vec<(u32, [f32; 3])>>,
+    eye: Res<super::Eye>,
+    flying: Res<super::tracer::Tracers>,
     mut sound: Option<ResMut<super::audio::Sound>>,
     mut fx: Option<ResMut<super::fx::Fx>>,
 ) {
@@ -37,21 +41,14 @@ pub fn burn(
         *next = SPIT_S;
     }
     let core = &net.session.core;
-    if !heard.is_empty() {
-        heard.retain(|id| core.lit_grenades().any(|g| g.id == *id));
-    }
+    lit.clear();
     for g in core.lit_grenades() {
         let at = Vec3::new(
             g.qx as f32 * POS_XZ_Q,
             g.qy as f32 * POS_Y_Q + FUSE_UP_M,
             g.qz as f32 * POS_XZ_Q,
         );
-        if !heard.contains(&g.id) {
-            heard.push(g.id);
-            if let Some(sound) = sound.as_deref_mut() {
-                sound.play(Request::at(Cue::Fuse, at.to_array()));
-            }
-        }
+        lit.push((g.id, at.to_array()));
         if let (true, Some(fx)) = (spit, fx.as_deref_mut()) {
             super::fx::table::emit(
                 &mut fx.glow,
@@ -64,4 +61,12 @@ pub fn burn(
             fx.flash(at, FUSE_GLOW);
         }
     }
+    // A flight has no stack id yet: the top of the range is its slot's.
+    let slots = flying.lobbed();
+    lit.extend(slots.map(|(slot, at)| (u32::MAX - slot as u32, at.to_array())));
+    hisses.tick(time.delta_secs(), eye.pos.into(), &mut lit, |at| {
+        if let Some(sound) = sound.as_deref_mut() {
+            sound.play(Request::at(Cue::Sizzle, at));
+        }
+    });
 }
