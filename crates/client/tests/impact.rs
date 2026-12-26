@@ -352,14 +352,12 @@ fn a_blow_on_an_animal_is_a_different_store_from_a_blow_on_a_player() {
 /// against the other numbers that describe the same animal.
 #[test]
 fn the_flank_a_blow_lands_on_is_inside_the_animal() {
-    use client::render::mobs::{flank_h_of, PIG_H_M, STAG_H_M, WOLF_H_M};
+    use client::render::mobs::{flank_h_of, voice_h_of};
     for slot in 0..sim_core::limits::MAX_MOBS {
         let h = flank_h_of(slot);
-        let stand = match sim_core::mob::kind_of(slot) {
-            sim_core::mob::MOB_WOLF => WOLF_H_M,
-            sim_core::mob::MOB_STAG => STAG_H_M,
-            _ => PIG_H_M,
-        };
+        // Its own height, whatever it is and however big: a voice comes from
+        // six tenths of the way up.
+        let stand = voice_h_of(slot) / 0.6;
         assert!(
             h > stand * 0.25 && h < stand,
             "slot {slot}: a blow lands {h:.3} m up an animal that stands \
