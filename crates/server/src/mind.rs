@@ -3990,9 +3990,11 @@ fn find_food(s: &Summary) -> Option<(Goal, &'static str)> {
     let bare = s
         .last
         .is_some_and(|r| r.goal == Goal::Forage && r.outcome == Outcome::Failed(Why::NotFound));
-    // With no room for a berry the load it carries goes for a meal, however
-    // far the stall: a guard starved on its feet under four thousand stone.
-    let stuffed = !s.offers(Goal::Forage);
+    // With no room for a berry the load a crewmate carries goes for a meal,
+    // however far the stall: a guard starved on its feet under four thousand
+    // stone. A founder's, or a loner's, is its walls.
+    let crewmate = s.society.set && s.society.role != Role::Founder;
+    let stuffed = crewmate && !s.allows(Goal::Forage);
     if (near || bare || stuffed) && s.animals.count == 0 {
         if let Some(buy) = stall_food(s) {
             return Some((buy, "scripted: hungry, something to eat at the gate"));
@@ -4960,9 +4962,12 @@ impl Scripted {
                 }
             }
         }
-        // Its bag is down, so the cloth is free: nobody works bare who can
-        // help it.
-        if let Some(name) = to_wear(s).filter(|_| s.bags > 0 && s.threats_len == 0) {
+        // A crewmate's cloth is its own once its bag is down: nobody works bare
+        // who can help it. A builder's is the base's first (a second bag, then
+        // its own armour), and it dresses early only against the cold.
+        let crewmate = s.society.set && s.society.role != Role::Founder;
+        let free = crewmate && s.bags > 0 && s.threats_len == 0;
+        if let Some(name) = to_wear(s).filter(|_| free) {
             return (Goal::Craft(name), "scripted: something to wear");
         }
         // With stone tools in hand, somewhere to wake that is not the beach:
@@ -7216,15 +7221,19 @@ mod tests {
         s.offer(Goal::Patrol);
         s.offer(stone);
         assert_eq!(scripted.pick(&s).0, stone);
+        // A founder keeps its stone: that is its walls.
+        s.society.role = Role::Founder;
+        assert_ne!(scripted.pick(&s).0, stone);
         // With room for one, a look for a bush here comes first.
+        s.society.role = Role::Guard;
         s.offer(Goal::Forage);
         assert_eq!(scripted.pick(&s).0, Goal::Forage);
     }
 
     /// Cold and with the cloth for it, a body makes itself something to wear
-    /// before it sits by any fire, but not in front of trouble; with its bag
-    /// down it dresses whatever the weather. A wolf at its heels is stood up
-    /// to, not run from.
+    /// before it sits by any fire, but not in front of trouble; a crewmate
+    /// with its bag down dresses whatever the weather. A wolf at its heels is
+    /// stood up to, not run from.
     #[test]
     fn the_playbook_dresses_and_stands_up_to_wolves() {
         let mut scripted = Scripted::default();
@@ -7243,9 +7252,12 @@ mod tests {
         assert_eq!(scripted.pick(&s).0, Goal::Flee);
         s.threats[0].arms = Arms::Teeth;
         assert_ne!(scripted.pick(&s).0, Goal::Flee);
+        // Its cloth is its base's, unless it is somebody else's base.
         let mut s = settled_body();
         s.offer(Goal::Craft(gloves));
         (s.craftable[0], s.craftable_len) = (gloves, 1);
+        assert_ne!(scripted.pick(&s).0, Goal::Craft(gloves));
+        (s.society.set, s.society.role) = (true, Role::Farmer);
         assert_eq!(scripted.pick(&s).0, Goal::Craft(gloves));
     }
 
