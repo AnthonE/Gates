@@ -250,6 +250,7 @@ fn run() -> Result<AppExit, String> {
         sel: 0,
         light: false,
         farm_sent: None,
+        stance: Default::default(),
     });
     app.add_plugins(GatesRenderPlugin {
         start: Start {

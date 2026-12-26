@@ -447,21 +447,24 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_bot_plays_its_own_session_and_keeps_the_page_record() {
-        use sim_core::terrain::{self, Occupant, ScatterTable};
+        use sim_core::terrain::{self, ScatterTable};
         let seed = 20260731;
         let haven = terrain::haven(seed);
         let table = ScatterTable::alpha_default();
         // Fixture placement belongs to the shard. The controller has only
         // the same Welcome, snapshots and reliable messages as a player.
-        let at = (40..216)
-            .find_map(|cz| {
-                (40..216).find_map(|cx| {
-                    let slot = terrain::scatter(seed, &table, &haven, cx, cz);
-                    let at = (slot.x, slot.z - 5.0);
-                    let floor = terrain::ground(seed, &haven, at.0, at.1);
-                    (slot.occupant == Occupant::Tree && floor > 1.0 && (floor - slot.y).abs() < 0.3)
-                        .then_some(at)
-                })
+        // A grown tree on mild ground (`tests/jev_wire.rs`'s): a sapling, or
+        // a body that has to warm itself first, is no wood inside a minute.
+        let hint = (40..216).flat_map(|cz| (40..216).map(move |cx| (cx, cz)));
+        let at = sim_core::find::mild_cells(seed, hint)
+            .find_map(|(cx, cz)| {
+                let slot = terrain::scatter(seed, &table, &haven, cx, cz);
+                let at = (slot.x, slot.z - 5.0);
+                let floor = terrain::ground(seed, &haven, at.0, at.1);
+                (sim_core::find::row_tree(seed, cx, cz, &slot)
+                    && floor > 1.0
+                    && (floor - slot.y).abs() < 0.3)
+                    .then_some(at)
             })
             .expect("fixture seed has a tree with a level approach");
         let content = content::Content::load_dir(
@@ -595,6 +598,7 @@ mod tests {
             sel: 0,
             light: false,
             farm_sent: None,
+            stance: Default::default(),
         });
         let exits = |world: &mut World| {
             world
