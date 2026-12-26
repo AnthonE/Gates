@@ -6226,10 +6226,11 @@ impl Survivor {
     /// newcomer, whatever they wear ([`Tracks::grudge`]).
     fn grudge_raiders(&mut self, at: [f32; 2], tick: u32) {
         let mut raiders = [0u32; tracks::MARK_ROWS];
-        for (out, t) in raiders
-            .iter_mut()
-            .zip(self.tracks.seen().filter(|t| combat::breaks(t, at, tick)))
-        {
+        for (out, t) in raiders.iter_mut().zip(
+            self.tracks
+                .seen()
+                .filter(|t| combat::breaks(t, &self.tracks, &self.book, at, tick)),
+        ) {
             *out = t.id;
         }
         for id in raiders {
@@ -9317,9 +9318,10 @@ impl Survivor {
                 None => matches!(temperament, Temperament::Opportunist | Temperament::Kos),
                 Some(soc) => {
                     if let Some(home) = self.patrol_centre() {
-                        self.bases.feuds(&self.tracks, home, tick);
+                        let floor = |at| raid::on_floor(core, at);
+                        self.bases.feuds(&self.tracks, home, floor, tick);
                     }
-                    soc.role == society::Role::Guard && self.bases.any_feud()
+                    soc.role == society::Role::Guard && self.bases.any_feud(tick)
                 }
             };
             // A patrol that could not reach its posts is not offered again
@@ -12209,28 +12211,51 @@ mod tests {
         assert!(!swing(&mut bot, 438, false), "the second went unanswered");
     }
 
-    /// A ladder across its way does not take an agent up it: it walks
-    /// through on its feet, and caught on the rungs it lets go.
+    /// A ladder across its way does not take an agent up it, in a doorway
+    /// either: it walks through on its feet, and caught on the rungs it lets
+    /// go.
     #[test]
     fn a_ladder_in_the_way_is_walked_past_and_not_climbed() {
         use sim_core::deploy::{DeployContent, DeployRec, ARCH_LADDER, PLACE_ANY};
         let mut core = Box::new(ClientCore::new(SEED, 7, 0));
         let mut buf = [0; protocol::MAX_EVENT_MSG_BYTES];
+        use sim_core::build::LOC_EDGE_ZLO;
         let mut dc = DeployContent::probe_fixture();
         dc.defs[2].arch = ARCH_LADDER;
         dc.defs[2].placement = PLACE_ANY;
         let (n, _) = protocol::encode_event_deploy_defs(&dc, 0, 0, &mut buf).unwrap();
         core.on_stream(&buf[..n]).unwrap();
-        let ladder = DeployRec {
+        let haven = terrain::haven(SEED);
+        let (x, _) = sim_core::deploy::cell_center(682, 682);
+        // Flush to a doorway at the cell's near edge.
+        let z = 682.0 * sim_core::build::BUILD_CELL_M;
+        core.piece_defs.piece_count = 1;
+        core.piece_defs.pieces[0].shape = sim_core::build::SHAPE_DOORWAY;
+        core.piece_defs_have = 1;
+        let doorway = sim_core::build::PieceRec {
             cx: 682,
             cz: 682,
+            loc: LOC_EDGE_ZLO,
+            id: 1,
+            bld: 1,
+            sock: sim_core::sock::from_grid(682, 682, 682, 682, LOC_EDGE_ZLO).unwrap(),
+            ..Default::default()
+        };
+        let frame = sim_core::build::grid_frame(SEED, &haven, 682, 682);
+        let n = protocol::event::encode_event_piece_placed(&doorway, &frame, &mut buf).unwrap();
+        core.on_stream(&buf[..n]).unwrap();
+        assert_eq!(core.pieces.entries().len(), 1);
+        let (cx, cz, ox, oz) = sim_core::footprint::quantize(x, z - 0.2).unwrap();
+        let pose = sim_core::footprint::Pose { ox, oz, yaw: 0 };
+        let ladder = DeployRec {
+            cx,
+            cz,
             row: 2,
+            pose,
             ..DeployRec::default()
         };
         let n = protocol::encode_event_deploy_placed(&ladder, &mut buf).unwrap();
         core.on_stream(&buf[..n]).unwrap();
-        let haven = terrain::haven(SEED);
-        let (x, z) = sim_core::deploy::cell_center(682, 682);
         let walk = |heedless: bool| {
             let mut occ = sim_core::occupy::Scratch::barren();
             let mut body = sim_core::movement::Body::at(SEED, &haven, x, z - 1.0);

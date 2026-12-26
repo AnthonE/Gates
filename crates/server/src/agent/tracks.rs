@@ -796,6 +796,11 @@ impl Tracks {
         self.feuds.fresh(id, tick, FEUD_TICKS)
     }
 
+    /// Is a blow on me, my team or my base held against `id`?
+    pub fn grudged(&self, id: u32, tick: u32) -> bool {
+        self.grudges.fresh(id, tick, GRUDGE_TICKS)
+    }
+
     /// Hold a blow on me, my team or my base against player `id`.
     pub fn grudge(&mut self, id: u32, tick: u32) {
         if id == 0 || id == self.me || Species::of(id) != Species::Player {

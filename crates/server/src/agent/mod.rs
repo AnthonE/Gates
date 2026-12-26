@@ -50,6 +50,7 @@ pub mod greet;
 pub mod hands;
 pub mod home;
 pub mod intent;
+pub mod ladder;
 pub mod loadout;
 pub mod lock;
 pub mod loot;

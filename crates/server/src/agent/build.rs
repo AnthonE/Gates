@@ -36,6 +36,7 @@
 use crate::agent::hands::Hands;
 use crate::agent::home::{Home, HOLD_TICKS};
 use crate::agent::intent::{yaw_toward, Intent, Look};
+use crate::agent::ladder::{self, Hand, Lift};
 use crate::agent::lock::LockCode;
 use crate::agent::oven::Keep;
 use crate::agent::route::{Route, Step};
@@ -2223,6 +2224,11 @@ pub struct Builder {
     /// crew comes in by the code.
     keyed: bool,
     breach: Option<Breach>,
+    /// The ladder it is taking down, and the ops passed over for one it
+    /// could not, since when.
+    lift: Lift,
+    laddered: u128,
+    ladder_let_be: u32,
     pub stats: BuildStats,
 }
 
@@ -2272,6 +2278,9 @@ impl Builder {
                 held_by: sim_core::works::NO_UNLOCK,
             },
             breach: None,
+            lift: Lift::IDLE,
+            laddered: 0,
+            ladder_let_be: 0,
             stats: BuildStats {
                 sites: 0,
                 abandoned: 0,
@@ -2709,6 +2718,7 @@ impl Builder {
     /// second.
     pub fn survey_now(&mut self, core: &ClientCore, stored: &Ledger) {
         self.stored = *stored;
+        self.look_again(core.clock.server_est as u32);
         // Before a plot is chosen the work is the whole blueprint, and its
         // price does not depend on where.
         let plan = self.plan.unwrap_or(BasePlan::new(0, 0, 0));
@@ -2752,7 +2762,7 @@ impl Builder {
             // tries it again, once something else stands. Past the last
             // milestone, an optional op the pack has the spare for.
             ready: self
-                .pick_among(core, &plan, milestone, 0)
+                .pick_among(core, &plan, milestone, self.laddered)
                 .is_some_and(|i| self.tool_fits(core, &spec(i))),
             hearth,
             bill: bill.rows,
@@ -3369,7 +3379,7 @@ impl Builder {
     /// before it that the pack has the spare for, past what the milestone
     /// still costs.
     fn pick(&self, core: &ClientCore, plan: &BasePlan, milestone: Milestone) -> Option<usize> {
-        self.pick_among(core, plan, milestone, self.deferred)
+        self.pick_among(core, plan, milestone, self.deferred | self.laddered)
     }
 
     /// [`Self::pick`], passing over the ops in `skip` as well as those done
@@ -3512,6 +3522,7 @@ impl Builder {
         self.mine = 0;
         self.deferred = 0;
         self.given_up = 0;
+        self.laddered = 0;
         self.fails = [0; OPS];
         self.swapping = None;
         self.stats.abandoned += 1;
@@ -3832,6 +3843,7 @@ impl Builder {
             },
         };
         self.reconcile(core, &plan);
+        self.look_again(tick);
         let milestone = self.milestone();
         let began = *self.began.get_or_insert(milestone);
         if milestone > began {
@@ -3877,9 +3889,16 @@ impl Builder {
                 self.survey.ready = false;
                 return Act::Done;
             }
+            // Nothing but what a ladder stands in, and it will not come away.
+            if self.laddered != 0 {
+                return Act::Fail(Why::Stuck);
+            }
             // The pack is short: the mind sends it for materials.
             return Act::Fail(Why::MissingInputs);
         };
+        if let Some(at) = self.ladder_over(core, &plan, i) {
+            return self.take_down(core, seed, haven, &plan, body, hands, route, i, at, tick);
+        }
         let s = spec(i);
         let at = addr(&plan, &s);
         let tool = self.tool(core, &s);
@@ -4337,6 +4356,77 @@ impl Builder {
         }
     }
 
+    /// The ladder standing where op `i` goes ([`ladder`]).
+    fn ladder_over(&self, core: &ClientCore, plan: &BasePlan, i: usize) -> Option<OpAddr> {
+        let s = spec(i);
+        let at = addr(plan, &s);
+        match s.op {
+            Op::Piece(part) => ladder::under_piece(core, part_shape(part), at),
+            Op::Kit(name) | Op::Swap(_, name) => {
+                let row = kit_row(core, item_named(core, name)?)?;
+                let arch = core.deploy_defs.defs[usize::from(row)].arch;
+                ladder::under_kit(core, arch, at, kit_pose(name))
+            }
+            _ => None,
+        }
+    }
+
+    /// Take down the ladder at `at` that op `i` cannot go in through, from
+    /// wherever a hand has it on the way to where a kit in that cell is
+    /// worked from. One it cannot get to is let be a while with the op, and
+    /// never counts towards giving the op up.
+    #[allow(clippy::too_many_arguments)]
+    fn take_down(
+        &mut self,
+        core: &mut ClientCore,
+        seed: u64,
+        haven: &Haven,
+        plan: &BasePlan,
+        body: &EntityState,
+        hands: &Hands,
+        route: &mut Route,
+        i: usize,
+        at: OpAddr,
+        tick: u32,
+    ) -> Act {
+        let why = if !self.passage.busy() && ladder::in_hand(core, body, at) {
+            self.approach = None;
+            match self.lift.step(core, body, hands, at, tick) {
+                Hand::Go(intent) => return Act::Go(intent),
+                Hand::Take(intent) => return Act::Demolish { at, intent },
+                Hand::LetBe => Why::Refused,
+            }
+        } else {
+            let s = spec(i);
+            let s = match s.op {
+                // A foundation is laid from inside, over a wall that hides
+                // what stands on its ground.
+                Op::Piece(_) if s.loc == LOC_PLANE => Spec {
+                    op: Op::Kit(""),
+                    ..s
+                },
+                _ => s,
+            };
+            match self.walk_to(core, seed, haven, plan, body, hands, route, &s, tick) {
+                Some(Act::Fail(why)) => why,
+                Some(act) => return act,
+                None if ladder::in_hand(core, body, at) => return Act::Go(Intent::IDLE),
+                None => Why::Stuck,
+            }
+        };
+        self.laddered |= bit(i);
+        self.ladder_let_be = tick;
+        Act::Fail(why)
+    }
+
+    /// Ops passed over for a ladder are tried again once it has been let be
+    /// long enough.
+    fn look_again(&mut self, tick: u32) {
+        if tick.wrapping_sub(self.ladder_let_be) >= ladder::LET_BE_TICKS {
+            self.laddered = 0;
+        }
+    }
+
     /// What a refusal of op `i` means for the job; `Some` ends the goal.
     fn refused(&mut self, core: &ClientCore, i: usize, ring: Ring, reason: u32) -> Option<Act> {
         use sim_core::research::{REFUSE_R_BENCH, REFUSE_R_COST, REFUSE_R_KNOWN};
@@ -4383,7 +4473,11 @@ impl Builder {
             if let Some(plan) = self.plan {
                 self.reconcile(core, &plan);
             }
-            if self.done & bit(i) == 0 {
+            // A ladder is neither: it comes down, and the op goes again.
+            let laddered = self
+                .plan
+                .is_some_and(|plan| self.ladder_over(core, &plan, i).is_some());
+            if self.done & bit(i) == 0 && !laddered {
                 self.fail(i);
             }
         } else if reach {
@@ -4769,6 +4863,220 @@ mod tests {
         assert!(b.find_home(&core, [in_the_airlock].into_iter()).is_none());
         b.reset();
         assert!(b.find_home(&core, [in_the_airlock].into_iter()).is_none());
+    }
+
+    /// A walled base on real ground, its yard still bare, in the mirror of a
+    /// client on the shipped tables.
+    fn walled_base() -> (Box<ClientCore>, BasePlan) {
+        use crate::agent::wiki::SOURCES;
+        const SEED: u64 = 20260731;
+        let content = content::Content::from_sources(&SOURCES).unwrap();
+        let tables = crate::net::bake_all(&content).unwrap();
+        let mut core = Box::new(ClientCore::new(SEED, 1, 0));
+        core.catalog = tables.catalog;
+        core.piece_defs = tables.build;
+        core.piece_defs_have = core.piece_defs.piece_count;
+        core.deploy_defs = tables.deploy;
+        core.deploy_defs_have = core.deploy_defs.def_count;
+        let haven = terrain::haven(SEED);
+        let (cx, cz) = site::pick_plot(
+            SEED,
+            &haven,
+            &Seen::new(),
+            [2712.0, 2215.0],
+            None,
+            None,
+            |cx, cz| rocks_in(SEED, &haven, cx, cz) || !yard_goes(SEED, &haven, cx, cz),
+        )
+        .unwrap();
+        let plan = BasePlan::new(0, cx, cz);
+        for i in 0..OPS {
+            let s = spec(i);
+            let at = addr(&plan, &s);
+            if !matches!(s.stage, Some(Milestone::Shell | Milestone::Doors)) {
+                continue;
+            }
+            if let Op::Piece(part) = s.op {
+                let rec = sim_core::build::PieceRec {
+                    cx: at.cx,
+                    cz: at.cz,
+                    level: at.level,
+                    loc: at.loc,
+                    row: piece_row(&core, part_shape(part), MAT_TWIG).unwrap() as u8,
+                    id: 1 + i as u32,
+                    bld: 1,
+                    sock: sim_core::sock::from_grid(cx, cz, at.cx, at.cz, at.loc).unwrap(),
+                    ..Default::default()
+                };
+                let frame = sim_core::build::grid_frame(SEED, &haven, cx, cz);
+                stream(&mut core, |buf| {
+                    protocol::event::encode_event_piece_placed(&rec, &frame, buf)
+                });
+            }
+        }
+        (core, plan)
+    }
+
+    /// Lean a ladder with its middle at (`x`, `z`), as the server lets
+    /// anybody.
+    fn lean(core: &mut ClientCore, x: f32, z: f32) -> OpAddr {
+        use sim_core::deploy::{body_site, DeployRec, ARCH_LADDER};
+        let defs = &core.deploy_defs;
+        let row = (0..usize::from(defs.def_count))
+            .find(|&r| defs.defs[r].arch == ARCH_LADDER)
+            .unwrap();
+        let (cx, cz, ox, oz) = sim_core::footprint::quantize(x, z).unwrap();
+        let pose = sim_core::footprint::Pose { ox, oz, yaw: 0 };
+        let recs = core.deploys.entries();
+        let (seed, haven, cols) = (core.predict.seed(), core.haven(), core.pieces.cols());
+        let placement = defs.defs[row].placement;
+        let site = body_site(
+            seed,
+            haven,
+            cols,
+            recs,
+            defs,
+            placement,
+            ARCH_LADDER,
+            cx,
+            cz,
+            0,
+            pose,
+        );
+        assert!(site.is_ok(), "refused {:?}", site.err());
+        let rec = DeployRec {
+            cx,
+            cz,
+            row: row as u8,
+            loc: LOC_PLANE,
+            pose,
+            ..Default::default()
+        };
+        stream(core, |buf| {
+            protocol::event::encode_event_deploy_placed(&rec, buf)
+        });
+        OpAddr {
+            cx,
+            cz,
+            level: 0,
+            loc: LOC_PLANE,
+        }
+    }
+
+    fn yard_op() -> usize {
+        (0..OPS)
+            .find(|&i| {
+                let s = spec(i);
+                matches!(s.op, Op::Piece(_)) && (s.dx, s.dz) == YARD
+            })
+            .unwrap()
+    }
+
+    /// A ladder against the back wall refuses the yard's foundation however
+    /// often it is asked for: that is not the foundation's fault, and the
+    /// bench is not given up over it. One leaned beside the front door is in
+    /// nobody's way.
+    #[test]
+    fn a_ladder_on_the_yard_never_gives_the_bench_up() {
+        let (mut core, plan) = walled_base();
+        let c = corner(&plan);
+        let mut b = Builder::new();
+        b.plan = Some(plan);
+        let bench = (0..OPS)
+            .find(|&i| spec(i).op == Op::Kit(BENCH_ITEM))
+            .unwrap();
+        let yard = yard_op();
+        lean(&mut core, c[0] - 0.6, c[1] + 0.6);
+        assert!((0..OPS).all(|i| b.ladder_over(&core, &plan, i).is_none()));
+        let back = c[1] - BUILD_CELL_M - 0.3;
+        let ladder = lean(&mut core, c[0] - 1.4, back);
+        assert_eq!(b.ladder_over(&core, &plan, yard), Some(ladder));
+        for _ in 0..=MAX_FAILS {
+            let end = b.refused(&core, yard, Ring::Build, REFUSE_B_SPOT);
+            assert_eq!(end, None);
+        }
+        assert_eq!(b.given_up & (bit(yard) | bit(bench)), 0);
+        // Anything else that stands there still is.
+        let (core, plan) = walled_base();
+        b.plan = Some(plan);
+        for _ in 0..MAX_FAILS {
+            b.refused(&core, yard, Ring::Build, REFUSE_B_SPOT);
+        }
+        assert_ne!(b.given_up & bit(yard), 0);
+    }
+
+    /// It is taken down from where a hand has it: not through the wall from
+    /// inside, but out behind the yard. One that will not come away is let
+    /// be a while, with what waits on it, and then tried again.
+    #[test]
+    fn a_ladder_in_the_way_of_the_yard_is_taken_down() {
+        let (mut core, plan) = walled_base();
+        let c = corner(&plan);
+        let (seed, haven) = (core.predict.seed(), *core.haven());
+        let ladder = lean(&mut core, c[0] - 1.4, c[1] - BUILD_CELL_M - 0.3);
+        let stand = |rel: [f32; 2]| {
+            let [x, z] = at_corner(c, rel);
+            let ground = terrain::ground(seed, &haven, x, z);
+            let cols = core.pieces.cols();
+            let y = sim_core::collide::body_ground(seed, &haven, cols, x, z, ground + 0.5);
+            let y = y.max(ground);
+            EntityState {
+                qx: (x / POS_XZ_Q) as i32,
+                qy: (y / sim_core::movement::POS_Y_Q) as i32,
+                qz: (z / POS_XZ_Q) as i32,
+                grounded: true,
+                ..EntityState::default()
+            }
+        };
+        let (inside, out) = (stand(CHAIN[0]), stand(behind(YARD)));
+        assert!(!ladder::in_hand(&core, &inside, ladder), "through a wall");
+        assert!(ladder::in_hand(&core, &out, ladder));
+
+        let mut b = Builder::new();
+        b.plan = Some(plan);
+        let yard = yard_op();
+        let mut hands = Hands::new(crate::agent::hands::Skill::NOVICE);
+        let tracks = crate::agent::tracks::Tracks::new();
+        let mut route = Route::new();
+        let mut step = |b: &mut Builder, core: &mut ClientCore, body: &EntityState, tick: u32| {
+            let act = b.take_down(
+                core, seed, &haven, &plan, body, &hands, &mut route, yard, ladder, tick,
+            );
+            if let Act::Go(intent) | Act::Demolish { intent, .. } = act {
+                let eye = [
+                    body.qx as f32 * POS_XZ_Q,
+                    body.qy as f32 * sim_core::movement::POS_Y_Q + 1.6,
+                    body.qz as f32 * POS_XZ_Q,
+                ];
+                let base = sim_core::input::InputFrame {
+                    seq: tick as u16,
+                    ..Default::default()
+                };
+                hands.drive(&intent, &tracks, eye, base);
+            }
+            act
+        };
+        assert!(matches!(step(&mut b, &mut core, &inside, 1), Act::Go(_)));
+        let mut asked = 0;
+        let mut tick = 10;
+        let end = loop {
+            match step(&mut b, &mut core, &out, tick) {
+                Act::Demolish { at, .. } => {
+                    assert_eq!(at, ladder);
+                    asked += 1;
+                }
+                Act::Go(_) => {}
+                end => break end,
+            }
+            tick += 1;
+            assert!(tick < 60 * TICK_HZ);
+        };
+        assert_eq!((end, asked), (Act::Fail(Why::Refused), 3));
+        assert_eq!((b.laddered, b.given_up), (bit(yard), 0));
+        b.look_again(tick + ladder::LET_BE_TICKS - 1);
+        assert_eq!(b.laddered, bit(yard));
+        b.look_again(tick + ladder::LET_BE_TICKS);
+        assert_eq!(b.laddered, 0);
     }
 
     /// Each need carries the parts of its own count, taken in the same
