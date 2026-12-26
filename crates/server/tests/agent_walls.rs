@@ -7788,9 +7788,12 @@ impl server::mind::DecisionSource for Homebody {
     }
 
     fn decide(&mut self, s: &server::mind::Summary) -> Result<server::mind::Choice, String> {
-        let build = s.offers(Goal::Build);
+        // Nowhere to build from here: on.
+        let goal = [Goal::Build, Goal::Explore]
+            .into_iter()
+            .find(|&g| s.offers(g));
         Ok(server::mind::Choice {
-            goal: if build { Goal::Build } else { Goal::Wait },
+            goal: goal.unwrap_or(Goal::Wait),
             confidence: 1.0,
             reason: server::mind::Reason::EMPTY,
             input_tokens: 0,
@@ -7834,6 +7837,56 @@ fn a_walk_home_from_a_card_room_starts_with_its_lever() {
     }
     assert_eq!(where_in(&h, &zig).0, None, "shut in: {}", h.explain());
     assert_eq!(h.bot.levers(), 1);
+    // Out of the room is not away: its doorway held them as long.
+    clears_the_ziggurat(&mut h, &zig);
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// Off past the ziggurat's own ground inside a minute and a half.
+fn clears_the_ziggurat(h: &mut Harness, zig: &sim_core::monument::Ziggurat) {
+    let off = |h: &Harness| {
+        let b = &h.me().body;
+        let q = sim_core::movement::POS_XZ_Q;
+        let (x, z) = (b.qx as f32 * q, b.qz as f32 * q);
+        (x - zig.x).hypot(z - zig.z)
+    };
+    for _ in 0..90 * TICK_HZ {
+        if off(h) > 48.0 {
+            return;
+        }
+        h.step();
+    }
+    panic!("{:.0} m from its middle still: {}", off(h), h.explain());
+}
+
+/// Coming down the front stairs with work to do at home, on the first flight
+/// where it runs out past the terraces: the way down lets go of a body on the
+/// ground, not four metres up it.
+#[test]
+fn a_walk_home_down_the_ziggurats_stairs_reaches_the_ground() {
+    let haven = sim_core::terrain::haven(SEED);
+    let zig = haven.ziggurat;
+    let (x, z) = sim_core::kit::to_world(&zig.placed(), 0.0, -32.6);
+    let mind = Mind::inline(Homebody, MindConfig::default()).unwrap();
+    let mut h = Harness::with_mind(true, (x, z), mind);
+    h.until(5, |_| false);
+    let mut at = sim_core::movement::Body::at(SEED, &haven, x, z);
+    let top = sim_core::monument::ground(&zig, 0, x, z, zig.floor_y + 5.0, 0.3);
+    assert!(top > zig.floor_y + 3.0, "on the flight: {top}");
+    at.qy = (top / sim_core::movement::POS_Y_Q).round() as i32;
+    let content = common::content();
+    let kit = ["item.building_plan", "item.hammer", "item.wood"].map(|n| {
+        let s = common::stack(&content, n);
+        sim_core::gather::ItemStack {
+            count: if n == "item.wood" { 1000 } else { 1 },
+            ..s
+        }
+    });
+    h.stage(move |p| {
+        p.body = at;
+        p.inv[HOTBAR_SLOTS..HOTBAR_SLOTS + 3].copy_from_slice(&kit);
+    });
+    clears_the_ziggurat(&mut h, &zig);
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
 

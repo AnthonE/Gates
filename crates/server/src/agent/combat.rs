@@ -1523,12 +1523,12 @@ impl Combat {
         // all but lost.
         let out_shot = odds.ranged && d > CHARGE_M && kit.ranged.is_none();
         let stand = kit.home_ground && u32::from(kit.hp) * 3 > u32::from(kit.hp_max);
-        // Staying is dying: the sum's word, or a bred brain's. A wolf is not
-        // got away from on foot, and one hurt enough goes first.
+        // Staying is dying: the sum's word, or a bred brain's. A wolf on me is
+        // not got away from on foot, and one hurt enough goes first.
         let run = match self.tactic(&t, &odds, kit, others, me, d, tick) {
             Some(c) => c == TACTIC_RUN,
-            None => odds.losing,
-        } && !odds.caught;
+            None => odds.losing && !(odds.caught && on_me(&t, me, d, tick)),
+        };
         if !stand && (self.temperament == Temperament::Passive || run || out_shot) {
             self.flee_from(&t, odds.ranged, kit.book, me, tick);
             return self.back_away(core, body, tracks, route, tick, true);
@@ -1790,8 +1790,8 @@ impl Combat {
         let unarmed = kit.melee.is_none() && kit.ranged.is_none();
         let run = match self.tactic(&t, &odds, kit, others, me, d, tick) {
             Some(c) => c == TACTIC_RUN,
-            None => odds.losing,
-        } && !odds.caught;
+            None => odds.losing && !(odds.caught && on_me(&t, me, d, tick)),
+        };
         if unarmed || run || (odds.ranged && d > CHARGE_M && kit.ranged.is_none()) {
             self.flee_from(&t, odds.ranged, kit.book, me, tick);
             return self.back_away(core, body, tracks, route, tick, true);
@@ -3114,6 +3114,12 @@ pub fn tactics_features(
     x[22] = bit(closing(t, me, d));
     x[23] = bit(t.wounded);
     x
+}
+
+/// It bit a moment ago, or is coming in: the fight is here, wanted or not.
+fn on_me(t: &Track, me: [f32; 3], d: f32, tick: u32) -> bool {
+    let bit = |at: u32| tick.wrapping_sub(at) < ALARM_TICKS;
+    t.last_swing.is_some_and(bit) || (d < WOLF_ALARM_M && closing(t, me, d))
 }
 
 /// The sum, on the wiki's numbers: blows to win each way, reaches, and what

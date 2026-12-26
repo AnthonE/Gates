@@ -34,6 +34,9 @@ const HELI_PACE: f32 = 4.0;
 const HELI_SLACK_M: f32 = 60.0;
 /// A home further off than this is not run for.
 const HELI_HOME_M: f32 = 150.0;
+/// In already, a body stays in with it this near: out at its work it would
+/// be called straight back.
+const HELI_STAY_M: f32 = 400.0;
 /// Its gun and its clothes come off with it still this far away: a move or
 /// two a second, at 22 m/s.
 const HELI_BARE_M: f32 = 300.0;
@@ -55,12 +58,12 @@ pub fn overhead(off: f32) -> bool {
 }
 
 /// What to do about one `off` metres away and coming nearer (`nearing`),
-/// with home `home` metres off (`None`: none to go to), or walls round this
-/// body already.
-pub fn cover(off: f32, nearing: bool, home: Option<f32>, indoors: bool) -> Option<Cover> {
+/// with home `home` metres off (`None`: none to go to), or under a roof
+/// (`sheltered`) already.
+pub fn cover(off: f32, nearing: bool, home: Option<f32>, sheltered: bool) -> Option<Cover> {
     let here = overhead(off);
-    if indoors {
-        return here.then_some(Cover::Home);
+    if sheltered {
+        return (off <= HELI_STAY_M).then_some(Cover::Home);
     }
     let due = |m: f32| here || (nearing && off <= m);
     match home.filter(|&m| m <= HELI_HOME_M) {
@@ -91,10 +94,13 @@ pub struct Abroad {
     /// The attack helicopter is coming by and would hunt it: what it does
     /// about that, and how far off it is, metres.
     pub heli: Option<(Cover, u16)>,
-    /// It stands in the Verdigris.
+    /// It stands in the Verdigris, or its home does.
     pub green: bool,
+    pub home_green: bool,
     /// Walls round it.
     pub indoors: bool,
+    /// Walls round it and a roof over it: out of the helicopter's sight.
+    pub sheltered: bool,
     /// THE SEVERED GATE opens within minutes.
     pub last_minutes: bool,
     /// Its part in its crew's run, while there is one.
@@ -125,31 +131,42 @@ pub fn heli(s: &Summary) -> Option<(Goal, &'static str)> {
     if !matches!(s.abroad.heli, Some((Cover::Home, _))) {
         return None;
     }
-    const WHY: &str = "scripted: the helicopter is about, staying in";
     let at_it = |g| matches!(g, Goal::Craft(_) | Goal::Stash | Goal::Deliver);
     let on = s
         .current
         .map(|c| c.goal)
         .filter(|&g| at_it(g) && s.offers(g));
-    match on.filter(|_| s.abroad.indoors) {
-        Some(goal) => Some((goal, WHY)),
-        None => inside(s, WHY),
-    }
+    let goal = if s.abroad.sheltered {
+        on.or(Some(Goal::Wait))
+    } else {
+        Some(Goal::GoHome).filter(|&g| s.offers(g))
+    };
+    goal.map(|g| (g, "scripted: the helicopter is about, staying in"))
+}
+
+/// It is overhead, with no time for anything else first.
+pub fn heli_here(s: &Summary) -> bool {
+    s.abroad
+        .heli
+        .is_some_and(|(_, off)| overhead(f32::from(off)))
 }
 
 /// The Verdigris costs a body health past 45 % of its meter, and this far
-/// gone, or hurt with it, it leaves: home if there is one, and its fire
-/// stands clear of the green if there is not (`oven::out_of_verdigris`).
+/// gone, or hurt with it, it leaves: home if that is clear of it, else by a
+/// fire, which it puts down clear of the green (`oven::out_of_verdigris`),
+/// and once on that walk it goes on with it.
 pub fn green(s: &Summary) -> Option<(Goal, &'static str)> {
     let c = &s.condition;
     let enough = c.fel_pct >= GREEN_OUT_PCT || pct(s.hp, s.hp_max) < GREEN_OUT_HP_PCT;
-    if !s.abroad.green || !c.fel_hurting || !enough {
+    let leaving = s.current.is_some_and(|c| c.goal == Goal::Warm);
+    if !s.abroad.green || !(leaving || (c.fel_hurting && enough)) {
         return None;
     }
-    [Goal::GoHome, Goal::Warm, Goal::Meet]
+    let home = !leaving && !s.abroad.home_green;
+    [(Goal::GoHome, home), (Goal::Warm, true), (Goal::Meet, true)]
         .into_iter()
-        .find(|&g| s.offers(g))
-        .map(|g| (g, "scripted: out of the Verdigris"))
+        .find(|&(g, fit)| fit && s.offers(g))
+        .map(|(g, _)| (g, "scripted: out of the Verdigris"))
 }
 
 /// The Gate's last minutes: a founder and its farmers go in before the
@@ -263,8 +280,12 @@ mod tests {
         assert_eq!(cover(260.0, true, Some(20.0), false), Some(Cover::Home));
         assert_eq!(cover(260.0, false, Some(20.0), false), None, "going away");
         assert_eq!(cover(150.0, false, Some(20.0), false), Some(Cover::Home));
-        assert_eq!(cover(260.0, true, None, true), None, "in already, far off");
-        assert_eq!(cover(150.0, true, None, true), Some(Cover::Home));
+        assert_eq!(cover(460.0, true, None, true), None, "in already, far off");
+        assert_eq!(
+            cover(260.0, false, None, true),
+            Some(Cover::Home),
+            "in already, and it would be called straight back from its work"
+        );
         assert_eq!(cover(260.0, true, None, false), Some(Cover::Bare));
         assert_eq!(cover(260.0, true, Some(400.0), false), Some(Cover::Bare));
         assert_eq!(cover(400.0, true, Some(400.0), false), None);
@@ -283,6 +304,8 @@ mod tests {
             assert_eq!(Scripted::default().pick(&s).0, Goal::GoHome);
             s.withdraw(Goal::GoHome);
             s.abroad.indoors = true;
+            assert_eq!(heli(&s), None, "on its plot, and no roof on it");
+            s.abroad.sheltered = true;
             assert_eq!(heli(&s).map(|p| p.0), Some(Goal::Wait));
             s.current = Some(crate::mind::Report {
                 goal: Goal::Stash,
@@ -310,10 +333,41 @@ mod tests {
         (s.hp, s.condition.fel_pct) = (100, 60);
         assert_eq!(green(&s).map(|p| p.0), Some(Goal::GoHome));
         assert_eq!(Scripted::default().pick(&s).0, Goal::GoHome);
-        s.withdraw(Goal::GoHome);
+        // Home swallowed by it: out by a fire's walk, and on with that walk
+        // though the way home is on offer again.
+        s.abroad.home_green = true;
         assert_eq!(green(&s), None);
         s.offer(Goal::Warm);
         assert_eq!(green(&s).map(|p| p.0), Some(Goal::Warm));
+        s.abroad.home_green = false;
+        s.current = Some(crate::mind::Report {
+            goal: Goal::Warm,
+            outcome: Outcome::Running,
+            gained: 0,
+            secs: 5,
+            by: crate::mind::By::Mind,
+        });
+        (s.hp, s.condition.fel_pct) = (100, 46);
+        assert_eq!(green(&s).map(|p| p.0), Some(Goal::Warm));
+        // Its place on the crown is worth it.
+        s.crown.hold = true;
+        assert_eq!(Scripted::default().pick(&s).0, Goal::Wait);
+    }
+
+    /// A teammate down is got up while there is time for it, and one told to
+    /// stay put stays.
+    #[test]
+    fn the_helicopter_waits_for_a_teammate_and_a_word() {
+        let mut s = summary(Role::Farmer);
+        s.society.set = false;
+        s.team.who_len = 1;
+        for g in [Goal::GoHome, Goal::ReviveMate(1)] {
+            s.offer(g);
+        }
+        s.abroad.heli = Some((Cover::Home, 600));
+        assert_eq!(Scripted::default().pick(&s).0, Goal::ReviveMate(1));
+        s.abroad.heli = Some((Cover::Home, 150));
+        assert_eq!(Scripted::default().pick(&s).0, Goal::GoHome);
     }
 
     #[test]

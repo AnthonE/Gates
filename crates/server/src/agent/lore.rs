@@ -307,6 +307,22 @@ pub fn swipeable(core: &ClientCore) -> Option<(u8, [f32; 3])> {
     })
 }
 
+/// The card doors' bits among the doors a client is sent (a lab's follow).
+pub const CARD_DOOR_BITS: u32 = (1 << CARD_DOORS) - 1;
+
+/// Does a walk from `body` to `goal` start or end in a card room, or its
+/// doorway?
+pub fn by_a_room(core: &ClientCore, body: &EntityState, goal: [f32; 2]) -> bool {
+    let zig = core.haven().ziggurat;
+    let (x, y, z) = feet(body);
+    let by = |x: f32, y: f32, z: f32| {
+        room_of(&zig, x, y, z).is_some()
+            || (0..CARD_DOORS).any(|d| sim_core::monument::in_doorway(&zig, d, x, z, y))
+    };
+    // The route's goals are on the ground, as the green room is.
+    by(x, y, z) || by(goal[0], zig.floor_y, goal[1])
+}
+
 /// Up on the terraces on the level of door `d`'s path: a climb to it goes
 /// on from here; anywhere else up there, down first.
 pub fn on_path(zig: &Ziggurat, d: u8, x: f32, feet: f32, z: f32) -> bool {
@@ -656,6 +672,10 @@ const PATHS: [&[(f32, f32, f32)]; CARD_DOORS] = [
 /// is the route's.
 const INS: [&[(f32, f32, f32)]; CARD_DOORS] = [&[], &[(25.0, 5.0, 0.0)], &[(-8.0, 15.0, 14.5)]];
 
+/// A point clear of each card door, square to it, outside.
+const CLEAR: [(f32, f32, f32); CARD_DOORS] =
+    [(0.0, 0.0, 14.5), (25.0, 5.0, 0.0), (-8.0, 15.0, 14.5)];
+
 /// The mouth of each card room's passage, inside: the way between the
 /// hall and the lever goes by it. The green room's is the route's.
 const MOUTHS: [Option<(f32, f32, f32)>; CARD_DOORS] =
@@ -683,6 +703,17 @@ pub fn aloft(zig: &Ziggurat, x: f32, feet: f32, z: f32) -> bool {
     }
     let (lx, lz) = sim_core::kit::to_local(&zig.placed(), x, z);
     lx.abs() <= 33.0 && lz.abs() <= 33.0 && feet - zig.floor_y > 2.5
+}
+
+/// On the front stairs' first flight, out past the terraces' own square: the
+/// route's grid does not reach it either.
+fn on_first_flight(zig: &Ziggurat, x: f32, feet: f32, z: f32) -> bool {
+    if !zig.live {
+        return false;
+    }
+    let (lx, lz) = sim_core::kit::to_local(&zig.placed(), x, z);
+    let up = feet - zig.floor_y;
+    lx.abs() <= 3.5 && (-39.5..=-32.0).contains(&lz) && up > 0.4 && up < 6.0
 }
 
 /// Straight to `to`, within `stop`; `None` once there.
@@ -1099,8 +1130,26 @@ impl ExitJob {
     ) -> Option<Visit> {
         let (x, y, z) = feet(body);
         let zig = haven.ziggurat;
-        let up = aloft(&zig, x, y, z);
-        let Some(d) = room_of(&zig, x, y, z) else {
+        // Down to the ground, not to the edge of the terraces: let go of four
+        // metres up the first flight, a body was sent back up it by the route
+        // and down it by this, there until the Verdigris had it.
+        let up = aloft(&zig, x, y, z) || on_first_flight(&zig, x, y, z);
+        let room = room_of(&zig, x, y, z);
+        // In a doorway it is in no room and on no ground the route knows:
+        // straight on out, square to the door.
+        let door = (0..CARD_DOORS)
+            .find(|&d| room.is_none() && sim_core::monument::in_doorway(&zig, d, x, z, y));
+        if let Some(d) = door {
+            let to = at_zig(&zig, CLEAR[d]);
+            return Some(
+                match straight_on(&mut self.progress, x, z, to, HOP_M, tick) {
+                    Some(Ok(intent)) => Visit::Go(intent),
+                    Some(Err(why)) => Visit::Fail(why),
+                    None => Visit::Done,
+                },
+            );
+        }
+        let Some(d) = room else {
             self.out = None;
             if !up || !descend {
                 self.down = None;

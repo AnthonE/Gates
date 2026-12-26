@@ -2623,7 +2623,9 @@ impl Summary {
             stray_near: false,
             heli: None,
             green: false,
+            home_green: false,
             indoors: false,
+            sheltered: false,
             last_minutes: false,
             company: None,
         },
@@ -3988,7 +3990,10 @@ fn find_food(s: &Summary) -> Option<(Goal, &'static str)> {
     let bare = s
         .last
         .is_some_and(|r| r.goal == Goal::Forage && r.outcome == Outcome::Failed(Why::NotFound));
-    if (near || bare) && s.animals.count == 0 {
+    // With no room for a berry the load it carries goes for a meal, however
+    // far the stall: a guard starved on its feet under four thousand stone.
+    let stuffed = !s.offers(Goal::Forage);
+    if (near || bare || stuffed) && s.animals.count == 0 {
         if let Some(buy) = stall_food(s) {
             return Some((buy, "scripted: hungry, something to eat at the gate"));
         }
@@ -4584,16 +4589,26 @@ impl Scripted {
 
     pub(crate) fn pick(&mut self, s: &Summary) -> (Goal, &'static str) {
         let k = self.knobs;
-        // Out of the helicopter's sight before anything: nothing answers it.
-        // Indoors the body is seen to first.
-        if let Some(pick) = outing::heli(s).filter(|_| !s.abroad.indoors) {
+        // Out of the helicopter's sight before anything, for nothing answers
+        // it, but a teammate there is still time to get up. Indoors the body
+        // is seen to first; told to stay put, it stays, and only looks like
+        // nobody.
+        let mate_down = (1..=s.team.who_len)
+            .map(Goal::ReviveMate)
+            .find(|&g| s.offers(g));
+        let told = self.standing == Some(Order::Stay);
+        let heli = outing::heli(s).filter(|_| !told);
+        let first = !s.abroad.sheltered && (mate_down.is_none() || outing::heli_here(s));
+        if let Some(pick) = heli.filter(|_| first) {
             return pick;
         }
         // Survive now. The fight reflex answers blows on its own; the
         // policy only calls a retreat once staying would be the end.
         // From a wolf at its heels there is no going: the reflex stands.
         let threat = s.players.count > 0 || s.animals.count > 0;
-        let mauled = s.threats().first().is_some_and(|t| t.arms == Arms::Teeth);
+        let mauled = s.threats().first().is_some_and(|t| {
+            t.arms == Arms::Teeth && matches!(t.range, Range::Close | Range::Near)
+        });
         let hp = pct(s.hp, s.hp_max);
         if s.hits > 0 && threat && !mauled && hp < k.flee_hp_pct && s.offers(Goal::Flee) {
             return (Goal::Flee, "scripted: badly hurt with a body in view");
@@ -4614,19 +4629,13 @@ impl Scripted {
         // A teammate down in view and a syringe in the pack: up they come
         // before they bleed out (Rust's), ahead of anything of its own but
         // staying alive.
-        if let Some(goal) = (1..=s.team.who_len)
-            .map(Goal::ReviveMate)
-            .find(|&g| s.offers(g))
-        {
+        if let Some(goal) = mate_down {
             return (
                 goal,
                 "scripted: my teammate is down, a syringe gets them up",
             );
         }
-        if let Some(pick) = outing::heli(s) {
-            return pick;
-        }
-        if let Some(pick) = outing::green(s) {
+        if let Some(pick) = heli {
             return pick;
         }
         // Cold, and the cloth for something to wear on it: that keeps the
@@ -4667,6 +4676,11 @@ impl Scripted {
         // The last quarter of an hour of the island: nothing at home is worth
         // it now.
         if let Some(pick) = crown_run(s) {
+            return pick;
+        }
+        // Out of the Verdigris before it kills; the crown stands in it, and
+        // its hour is worth it.
+        if let Some(pick) = outing::green(s) {
             return pick;
         }
         // Home fought over: back inside, the fight met from there, then
@@ -7185,6 +7199,26 @@ mod tests {
         let v = s.to_json();
         assert_eq!(v["condition"]["cold_hurting"], true);
         assert_eq!(v["condition"]["bleeding"], false);
+    }
+
+    /// Hungry with no room for a berry: the stone it carries goes for a meal,
+    /// however far the stall. A guard starved on its feet under four thousand
+    /// of it, on its round.
+    #[test]
+    fn a_full_pack_does_not_starve_a_guard() {
+        let mut scripted = Scripted::default();
+        let mut s = settled_body();
+        (s.society.set, s.society.role) = (true, Role::Guard);
+        s.food = s.food_max / 10;
+        let stone = Goal::Sell(name("Stone"));
+        s.items[0] = (name("Stone"), 4102);
+        s.items_len = 1;
+        s.offer(Goal::Patrol);
+        s.offer(stone);
+        assert_eq!(scripted.pick(&s).0, stone);
+        // With room for one, a look for a bush here comes first.
+        s.offer(Goal::Forage);
+        assert_eq!(scripted.pick(&s).0, Goal::Forage);
     }
 
     /// Cold and with the cloth for it, a body makes itself something to wear

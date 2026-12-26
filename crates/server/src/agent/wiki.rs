@@ -168,6 +168,9 @@ pub struct Page {
     /// What planting it grows (`NO_ITEM` for nothing): a seed's crop
     /// (`content/cooking.toml`'s `[[crop]]` rows).
     pub grows: u16,
+    /// Worn, the other wear slots it fills, a bit each
+    /// (`combat::ArmorDef::fills`).
+    pub fills: u8,
 }
 
 impl Page {
@@ -194,6 +197,7 @@ impl Page {
         cook_ticks: 0,
         recycles: false,
         grows: NO_ITEM,
+        fills: 0,
     };
 
     pub fn swings(&self) -> bool {
@@ -348,6 +352,7 @@ impl Rules {
                     limb_pct: r.limb_pct,
                 };
             }
+            page.fills = combat.armor[idx].fills;
             let t = combat.throw[idx];
             page.throw = Throw {
                 damage: t.damage,

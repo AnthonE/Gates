@@ -22,6 +22,7 @@
 use super::far::{Far, Search, FAR_CELL_M, FAR_EXPAND_PER_FRAME, FAR_REACH_M};
 use super::floors::{self, Fails, Flight, Flights, Layer, Leg, Target, Trip};
 use super::intent::{yaw_toward, Intent};
+use super::lore;
 use crate::mind::Why;
 use client_core::core::ClientCore;
 use protocol::EntityState;
@@ -378,6 +379,29 @@ impl Route {
     /// it. Ground to ground is [`Route::to`]'s grid alone, unchanged.
     #[allow(clippy::too_many_arguments)]
     pub fn to_at(
+        &mut self,
+        core: &mut ClientCore,
+        body: &EntityState,
+        goal: [f32; 2],
+        goal_y: Option<f32>,
+        stop_m: f32,
+        hurry: bool,
+        tick: u32,
+    ) -> Step {
+        // A card room is no way through to anywhere: its open door is shut to
+        // a walk with neither end in there. Planned through it, the way back
+        // out held bodies in its doorway, and a door does not close on one.
+        let doors = core.card_doors;
+        if !lore::by_a_room(core, body, goal) {
+            core.card_doors &= !lore::CARD_DOOR_BITS;
+        }
+        let step = self.walk_to(core, body, goal, goal_y, stop_m, hurry, tick);
+        core.card_doors = doors;
+        step
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn walk_to(
         &mut self,
         core: &mut ClientCore,
         body: &EntityState,
@@ -1421,6 +1445,65 @@ mod tests {
             route.stats
         );
         assert!(route.stats.far_found >= 1, "{:?}", route.stats);
+    }
+
+    /// From the hall behind the green card room, its door open, home nine
+    /// hundred metres off on the far side of the ziggurat: the way there is
+    /// round, not in through a room that opens nowhere else. Sent in by this
+    /// and out by the way out of the room, bodies stood in the doorway until
+    /// they died, and a door does not close on one. In is for who means to.
+    #[test]
+    fn an_open_card_room_is_no_way_through() {
+        use sim_core::input::InputFrame;
+        let seed = 20260731;
+        let haven = terrain::haven(seed);
+        let zig = haven.ziggurat;
+        let state = |b: &sim_core::movement::Body| EntityState {
+            id: 1,
+            qx: b.qx,
+            qy: b.qy,
+            qz: b.qz,
+            grounded: b.grounded,
+            ..EntityState::default()
+        };
+        // Metres from the ziggurat's middle, and whether it was in the room.
+        let walk = |goal: [f32; 2]| {
+            let mut core = ClientCore::new(seed, 1, 0);
+            core.card_doors = 1;
+            let (x, z) = sim_core::kit::to_world(&zig.placed(), 0.0, 13.0);
+            let mut body = sim_core::movement::Body::at(seed, &haven, x, z);
+            let mut route = Route::new();
+            let mut went_in = false;
+            for tick in 0..90 * TICK_HZ {
+                route.begin_tick();
+                let me = state(&body);
+                let (x, y, z) = feet(&me);
+                went_in |= lore::room_of(&zig, x, y, z).is_some();
+                let frame = match route.to(&mut core, &me, goal, 1.0, true, tick) {
+                    Step::Walk { yaw, jump, .. } => InputFrame {
+                        yaw,
+                        move_z: 127,
+                        buttons: if jump { BTN_JUMP } else { 0 },
+                        ..InputFrame::default()
+                    },
+                    Step::Arrived | Step::Blocked => break,
+                    Step::Wait => InputFrame::default(),
+                };
+                assert_eq!(core.card_doors, 1, "as they were");
+                core.with_ground(|g| {
+                    sim_core::movement::step(g.seed, g.haven, g.cols, g.occ, &mut body, &frame)
+                });
+            }
+            let (x, _, z) = feet(&state(&body));
+            ((x - zig.x).hypot(z - zig.z), went_in)
+        };
+        let (off, went_in) = walk([1968.0, 2362.0]);
+        assert!(
+            off > 90.0 && !went_in,
+            "{off} m off, in the room: {went_in}"
+        );
+        let (x, z) = sim_core::kit::to_world(&zig.placed(), 0.0, 0.0);
+        assert!(walk([x, z]).1, "in is where it means to go");
     }
 
     /// Hundreds of runs of twenty seconds, each straight at wherever it
