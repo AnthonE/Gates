@@ -10212,6 +10212,7 @@ impl Survivor {
         while let Some(victim) = core.pop_death() {
             self.tracks.on_death(victim, tick);
             let killer = core.last_death_killer;
+            self.tracks.on_kill(killer, victim, tick);
             let me = core.player_id;
             // The kill feed, for its memory: who killed it, whom it killed.
             if victim == me {

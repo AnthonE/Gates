@@ -951,6 +951,8 @@ pub struct Setup {
     /// The seat with a rock has nothing on, and is let be until it lands a
     /// blow. Otherwise it is dressed ([`dress`]).
     pub bare: bool,
+    /// The feed has said that the seat killed somebody.
+    pub killer: bool,
     /// A bred brain for the agent's fights (`--tactics`), or none: the sum.
     pub tactics: Option<sim_core::genome::Genome>,
     /// A hand-set brain that always makes this choice
@@ -987,6 +989,7 @@ impl Setup {
             ambush: false,
             pinned: false,
             bare: false,
+            killer: false,
             tactics: None,
             always: None,
         }
@@ -1074,6 +1077,13 @@ pub fn bout(s: Setup) -> (Arena, Record) {
     });
     a.connect_foe();
     a.step();
+    if s.killer {
+        let cause = sim_core::world::DEATH_BY_HAND;
+        let mut buf = [0u8; protocol::event::MAX_EVENT_MSG_BYTES];
+        let n = protocol::encode_event_death(77, a.foe, cause, 0, 0, 60, &mut buf).unwrap();
+        a.downlink
+            .push_back((a.tick, Lane::Event, buf[..n].to_vec()));
+    }
     let (at, facing) = (a.player(me).body, a.player(me).frame.yaw);
     // A few degrees either way, by seed.
     let wobble = ((s.seed * 0x9e37) % 0x1000) as u16;
@@ -1320,7 +1330,11 @@ pub fn label(s: &Setup) -> String {
         s.latency.ms(),
         if s.ambush { " ambush" } else { "" },
         if s.pinned { " pinned" } else { "" },
-        if s.bare { " bare" } else { "" }
+        match (s.bare, s.killer) {
+            (true, true) => " bare killer",
+            (true, false) => " bare",
+            _ => "",
+        }
     )
 }
 

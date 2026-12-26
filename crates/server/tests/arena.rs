@@ -219,6 +219,11 @@ fn two_gatherers_side_by_side_do_not_fight() {
     use server::explorer::Phase;
     let mut a = Arena::new(Temperament::Opportunist);
     a.with_peer(Temperament::Opportunist);
+    a.step();
+    let content = content();
+    for id in [ID, RUSHER] {
+        a.stage(id, |p| dress(&content, p));
+    }
     let mut closest = f32::MAX;
     for _ in 0..90 * TICK_HZ {
         a.step();
@@ -303,7 +308,11 @@ fn a_swing_beside_me_is_not_an_attack() {
     let rock = stack(&content, "item.bat");
     assert!(a.shard.connect(1, RUSHER));
     a.step();
-    a.stage(RUSHER, |p| p.inv[0] = rock);
+    // Dressed: with nothing on they would be let be whatever they swing at.
+    a.stage(RUSHER, |p| {
+        p.inv[0] = rock;
+        dress(&content, p);
+    });
     assert!(
         a.until(60 * TICK_HZ, |a| a.bot.stats.phase == Phase::Harvesting),
         "{}",
@@ -1123,6 +1132,8 @@ fn the_arena_holds_its_floor_and_its_ceiling() {
             let mut s = Setup::new(Seat::Rusher, Gear::ROCK, Gear::ROCK, dist, seed);
             s.bare = true;
             setups.push(("bare", s));
+            s.killer = true;
+            setups.push(("bare killer", s));
         }
     }
     let replay = Setup::new(Seat::Strafer, Gear::SPEAR, Gear::SPEAR, 15.0, 1);
@@ -1166,6 +1177,14 @@ fn the_arena_holds_its_floor_and_its_ceiling() {
     println!("{}", row("REPORTED (failing): bow v strafer", &strafer));
     // Nor this: sparing a newcomer gives away the first blow of three.
     println!("{}", row("REPORTED (failing): bare rusher", &tally("bare")));
+    // Once the feed has their name it is had from nobody else (`on_kill`).
+    let known = tally("bare killer");
+    println!("{}", row("bare rusher, known to kill", &known));
+    assert!(
+        known.wins * 2 > known.bouts,
+        "{}",
+        row("bare killer", &known)
+    );
     let quickest = setups
         .iter()
         .zip(&records)
