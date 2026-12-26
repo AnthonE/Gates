@@ -10,11 +10,11 @@
 //! runner go, so a farmer never leaves the fields for it and a home is
 //! never left without its founder.
 
-use crate::agent::combat::{shot_at, swung_at};
+use crate::agent::combat::{lately, shot_at, swung_at};
 use crate::agent::gate;
 use crate::agent::intent::{yaw_toward, Intent, Look};
 use crate::agent::route::Route;
-use crate::agent::tracks::{eye_m, Species, Track, Tracks};
+use crate::agent::tracks::{eye_m, Blow, Species, Track, Tracks};
 use crate::agent::wiki::Book;
 use crate::mind::Why;
 use client_core::core::ClientCore;
@@ -204,28 +204,34 @@ fn wide_of(t: &Track, at: [f32; 3]) -> f32 {
     (dx * fz - dz * fx).abs() / along
 }
 
-/// Is this player's fresh blow or shot at a carrier? One that meets somebody
-/// else's body first is at them, and so is a shot that goes as near somebody
-/// past the beast: whoever strikes at a raider by the beasts may well be
-/// walking them in too. A body of my own side excuses nobody.
-pub fn raids(t: &Track, tracks: &Tracks, book: &Book, tick: u32) -> bool {
-    let off = |p: [f32; 3]| (p[0] - t.pos[0]).hypot(p[2] - t.pos[2]);
-    let others = || {
-        tracks
-            .recent(tick, TICK_HZ)
-            .filter(|o| o.id != t.id && o.species != Species::CARRIER)
-    };
+/// Is the blow or shot this player strikes at `tick` at a carrier? One that
+/// meets somebody else's body first is at them, and so is a shot that goes as
+/// near somebody past the beast: whoever strikes at a raider by the beasts
+/// may well be walking them in too. A body of my own side excuses nobody.
+/// Asked the once, as it is struck: a moment on the raider may be dead and
+/// the helper looking along the road ([`raids`]).
+pub fn strikes(t: &Track, tracks: &Tracks, book: &Book, tick: u32) -> bool {
+    let now = |at: Option<u32>| at == Some(tick);
+    let first =
+        |blow: &Blow, c: [f32; 3]| blow.body_m < (c[0] - blow.pos[0]).hypot(c[2] - blow.pos[2]);
     carriers(tracks, tick).any(|c| {
-        let first = |o: &Track| off(o.pos) < off(c);
-        let swung = swung_at(t, book, c, tick)
-            && !others().any(|o| first(o) && swung_at(t, book, o.pos, tick));
-        let wide = wide_of(t, c);
-        let shot = shot_at(t, c, false, tick)
-            && !others().any(|o| {
-                (first(o) && shot_at(t, o.pos, o.crouched, tick)) || wide_of(t, o.pos) <= wide
+        let swung =
+            now(t.last_swing) && swung_at(&t.swing.by(t), book, c, tick) && !first(&t.swing, c);
+        let by = t.shot.by(t);
+        let wide = wide_of(&by, c);
+        let shot = now(t.last_shot)
+            && shot_at(&by, c, false, tick)
+            && !first(&t.shot, c)
+            && !tracks.stood(tick).any(|o| {
+                o.id != t.id && o.species != Species::CARRIER && wide_of(&by, o.pos) <= wide
             });
         swung || shot
     })
+}
+
+/// Is this player fresh from a blow at a carrier?
+pub fn raids(t: &Track, tick: u32) -> bool {
+    lately(t.raided, tick)
 }
 
 /// What the job wants next.
@@ -427,7 +433,6 @@ mod tests {
     /// has nobody but the beast, or one of my own, in front of them.
     #[test]
     fn who_strikes_at_a_raider_by_the_beasts_is_no_raider() {
-        use crate::agent::combat::struck_at;
         use crate::agent::wiki::{Rules, SOURCES};
         let content = content::Content::from_sources(&SOURCES).unwrap();
         let catalog = crate::net::bake_all(&content).unwrap().catalog;
@@ -436,47 +441,67 @@ mod tests {
         let spear = content.items.iter().find(|i| i.name == "Wooden Spear");
         let spear = content.item_index(&spear.unwrap().id);
         let (raider, helper) = (7, 8);
+        let north = yaw_toward(0.0, -1.0);
         let beast = sim_core::mob::mob_id(sim_core::mob::CARRIER_SLOT0);
         let mut tracks = Tracks::new();
         tracks.stand(beast, [0.0; 3], true);
         tracks.stand(raider, [0.0, 0.0, 1.0], true);
         tracks.stand(helper, [0.0, 0.0, 2.5], true);
-        let tick = tracks.get(helper).unwrap().last_seen;
         for id in [raider, helper] {
-            let t = tracks.track_mut(id).unwrap();
-            (t.yaw, t.held, t.last_swing) = (yaw_toward(0.0, -1.0), spear, Some(tick));
+            tracks.face(id, north);
+            tracks.track_mut(id).unwrap().held = spear;
         }
-        let raids = |tracks: &Tracks, id| raids(tracks.get(id).unwrap(), tracks, &book, tick);
-        let at_beast =
-            |tracks: &Tracks, id| struck_at(tracks.get(id).unwrap(), &book, [0.0; 3], false, tick);
-        assert!(raids(&tracks, raider));
-        assert!(at_beast(&tracks, helper) && !raids(&tracks, helper));
-        let t = tracks.track_mut(helper).unwrap();
-        (t.last_swing, t.last_shot) = (None, Some(tick));
-        assert!(at_beast(&tracks, helper) && !raids(&tracks, helper));
-        tracks.spare(raider);
-        assert!(raids(&tracks, helper), "at one of mine and the beast");
+        let now = |tracks: &Tracks| tracks.get(beast).unwrap().last_seen;
+        let struck =
+            |tracks: &Tracks, id| strikes(tracks.get(id).unwrap(), tracks, &book, now(tracks));
+        let swings = |tracks: &mut Tracks, id| {
+            tracks.on_swing(id, now(tracks));
+            struck(tracks, id)
+        };
+        let shoots = |tracks: &mut Tracks, yaw| {
+            // A tick on from its last blow.
+            tracks.face(helper, north);
+            tracks.on_shot(helper, (yaw, 128), 0, 900, now(tracks));
+            struck(tracks, helper)
+        };
         let stand = |tracks: &mut Tracks, at| {
             tracks.stand(raider, at, true);
-            tracks.track_mut(raider).unwrap().last_seen = tick;
+            tracks.face(helper, north);
         };
+        assert!(swings(&mut tracks, raider));
+        assert!(!swings(&mut tracks, helper) && !shoots(&mut tracks, north));
+        tracks.spare(raider);
+        assert!(shoots(&mut tracks, north), "at one of mine and the beast");
         stand(&mut tracks, [3.0, 0.0, 1.0]);
         tracks.befriend(&protocol::TeamView::NONE);
-        assert!(raids(&tracks, helper), "nobody but the beast in front");
-        // Across the beast from the helper, shot at past its shoulder.
+        assert!(shoots(&mut tracks, north), "only the beast in front");
+        // Across the beast from the helper, shot at past its shoulder, and
+        // dead before the news of the shot.
         stand(&mut tracks, [0.6, 0.0, -14.0]);
-        let t = tracks.track_mut(helper).unwrap();
-        t.yaw = yaw_toward(0.6, -16.5);
-        assert!(at_beast(&tracks, helper) && !raids(&tracks, helper));
-        // A spear cannot be at somebody that far off.
-        let t = tracks.track_mut(helper).unwrap();
-        (t.last_swing, t.last_shot) = (Some(tick), None);
-        assert!(raids(&tracks, helper), "a blow at the beast");
-        // Nor is a shot square at the beast for the raider standing wide.
-        let t = tracks.track_mut(helper).unwrap();
-        (t.last_swing, t.last_shot) = (None, Some(tick));
-        t.yaw = yaw_toward(0.0, -1.0);
-        assert!(raids(&tracks, helper), "the beast is what it is aimed at");
+        let past = yaw_toward(0.6, -16.5);
+        assert!(!shoots(&mut tracks, past));
+        let tick = now(&tracks);
+        tracks.on_death(raider, tick);
+        assert!(!shoots(&mut tracks, past), "it killed them");
+        for _ in 0..TICK_HZ {
+            tracks.face(helper, north);
+        }
+        assert!(shoots(&mut tracks, past), "over the dead");
+        // A spear cannot be at somebody that far off, nor a shot square at
+        // the beast be for them.
+        stand(&mut tracks, [0.6, 0.0, -14.0]);
+        assert!(swings(&mut tracks, helper), "a blow at the beast");
+        assert!(shoots(&mut tracks, north), "the beast is what it is at");
+        // Shot off to the side, and then a look along the beasts.
+        assert!(!shoots(&mut tracks, yaw_toward(1.0, 0.0)));
+        tracks.face(helper, north);
+        assert!(!struck(&tracks, helper));
+        // What is held against anybody is what they struck at then.
+        let raids = |tracks: &Tracks, tick| raids(tracks.get(helper).unwrap(), tick);
+        let tick = now(&tracks);
+        assert!(!raids(&tracks, tick));
+        tracks.raided(helper, tick);
+        assert!(raids(&tracks, tick) && !raids(&tracks, tick + 3 * TICK_HZ));
     }
 
     #[test]

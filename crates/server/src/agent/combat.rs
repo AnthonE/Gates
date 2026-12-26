@@ -50,7 +50,7 @@ use super::hands::part_height;
 use super::intent::{yaw_toward, Intent, Look};
 use super::route::{into_deeper_water, Route, Step};
 use super::tracks::{aims_at, clear_line, eye_m, Band, Heard, Sight};
-use super::tracks::{Sound, Species, Track, Tracks, AIM_MISS_M, CLOSING_MPS};
+use super::tracks::{Blow, Sound, Species, Track, Tracks, AIM_MISS_M, CLOSING_MPS};
 use super::wiki::{Book, Page};
 use super::{aim, cover, doors};
 use client_core::core::ClientCore;
@@ -2782,31 +2782,38 @@ pub fn shot_at(t: &Track, feet: [f32; 3], crouched: bool, tick: u32) -> bool {
     lately(t.last_shot, tick) && aims_at(t, feet, crouched, f32::INFINITY)
 }
 
-fn lately(at: Option<u32>, tick: u32) -> bool {
+/// Within the time a blow is answered in.
+pub fn lately(at: Option<u32>, tick: u32) -> bool {
     at.is_some_and(|a| tick.wrapping_sub(a) < ALARM_TICKS)
 }
 
-/// Is this player at work on the piece at `at`: fresh from a swing within
-/// arm's length of it, or from a shot, and turned to it? Not with somebody
-/// who is not mine on that line, no further off than the piece: the blow is
-/// at them, and whoever fights a raider at my wall is no raider.
-pub fn breaks(t: &Track, tracks: &Tracks, book: &Book, at: [f32; 2], tick: u32) -> bool {
-    let (dx, dz) = (at[0] - t.pos[0], at[1] - t.pos[2]);
-    let d = dx.hypot(dz);
-    let (fx, fz) = yaw_dir(t.yaw);
+/// Is this player at work on the piece at `at`: fresh from a swing that
+/// reaches it, or from a shot, and turned to it when they struck? Not with
+/// somebody who is not mine on that line, no further off than the piece:
+/// the blow was at them, whether or not it got there, and whoever fights a
+/// raider at my wall is no raider.
+pub fn breaks(t: &Track, book: &Book, at: [f32; 2], tick: u32) -> bool {
     // Anywhere across the piece, a cell wide, or its diagonal.
-    let faces = dx * fx + dz * fz > 0.0 && (dx * fz - dz * fx).abs() <= BUILD_CELL_M * 0.75;
+    let half = BUILD_CELL_M * 0.75;
+    let struck = |blow: &Blow, far: f32| {
+        let (dx, dz) = (at[0] - blow.pos[0], at[1] - blow.pos[2]);
+        let d = dx.hypot(dz);
+        let (fx, fz) = yaw_dir(blow.yaw);
+        dx * fx + dz * fz > 0.0
+            && (dx * fz - dz * fx).abs() <= half
+            && d <= far
+            && blow.body_m > d + BUILD_CELL_M
+    };
+    // What it does not know the reach of may have any.
+    let arm = match their_reach(t, book).0 {
+        reach if reach > 0.0 => (reach + SWING_SLACK_M + half).min(BREAK_M),
+        _ => BREAK_M,
+    };
     t.species == Species::Player
         && t.visible
         && t.active()
-        && faces
-        && ((lately(t.last_swing, tick) && d <= BREAK_M)
-            || (lately(t.last_shot, tick) && d <= RAID_M))
-        && !tracks.recent(tick, TICK_HZ).any(|o| {
-            o.id != t.id
-                && flat(t.pos, o.pos) <= d + BUILD_CELL_M
-                && struck_at(t, book, o.pos, o.crouched, tick)
-        })
+        && ((lately(t.last_swing, tick) && struck(&t.swing, arm))
+            || (lately(t.last_shot, tick) && struck(&t.shot, RAID_M)))
 }
 
 /// A player swinging or shooting beside my base while it is being struck,
@@ -3237,6 +3244,10 @@ mod tests {
             dealt: 0,
             last_swing: None,
             last_shot: None,
+            swing: Blow::NONE,
+            shot: Blow::NONE,
+            raided: None,
+            died: None,
             aiming_at_me: false,
             visible: true,
         }
@@ -3589,50 +3600,79 @@ mod tests {
         assert_eq!(opportunist().opening(&tracks, &kit, me, later), Some(7));
     }
 
-    /// Swinging at my wall is a raid; swinging at a tree by it is not.
+    /// Swinging at my wall is a raid; swinging at a tree by it is not, nor is
+    /// a look at the wall after.
     #[test]
     fn a_swing_at_the_wall_is_told_from_one_at_the_trees() {
         let book = book();
         let mut tracks = Tracks::new();
         tracks.stand(7, [2.0, 0.0, 0.0], true);
         let (west, east) = (yaw_toward(-1.0, 0.0), yaw_toward(1.0, 0.0));
-        tracks.track_mut(7).unwrap().yaw = west;
-        let at = |tracks: &Tracks, x: f32, tick| {
-            breaks(tracks.get(7).unwrap(), tracks, &book, [x, 0.0], tick)
-        };
+        let at =
+            |tracks: &Tracks, x: f32, tick| breaks(tracks.get(7).unwrap(), &book, [x, 0.0], tick);
+        tracks.face(7, west);
         assert!(!at(&tracks, 0.0, 10), "only standing there");
         tracks.on_swing(7, 9);
         assert!(at(&tracks, 0.0, 10));
         assert!(!at(&tracks, -9.0, 10));
         assert!(!at(&tracks, 0.0, 9 + ALARM_TICKS));
-        tracks.track_mut(7).unwrap().yaw = east;
-        assert!(!at(&tracks, 0.0, 10), "a tree the other way");
+        tracks.face(7, east);
+        assert!(
+            at(&tracks, 0.0, 10),
+            "it was at the wall, wherever it looks"
+        );
+        tracks.on_swing(7, 10);
+        tracks.face(7, west);
+        assert!(!at(&tracks, 0.0, 11), "a tree the other way");
     }
 
     /// A raider at my wall, and somebody behind them who fights them there,
-    /// with a spear and then with a bow: only the raider is at the wall.
+    /// with a spear and then with a bow: only the raider is at the wall,
+    /// dead or alive.
     #[test]
     fn who_fights_a_raider_at_my_wall_is_no_raider() {
         let book = book();
         let (raider, helper) = (7, 8);
+        let north = yaw_toward(0.0, -1.0);
         let mut tracks = Tracks::new();
         tracks.stand(raider, [1.0, 0.0, 0.6], true);
         tracks.stand(helper, [1.0, 0.0, 2.4], true);
-        let tick = tracks.get(helper).unwrap().last_seen;
         for id in [raider, helper] {
-            let t = tracks.track_mut(id).unwrap();
-            (t.yaw, t.held) = (yaw_toward(0.0, -1.0), Some(wire("Wooden Spear")));
-            t.last_swing = Some(tick);
+            tracks.face(id, north);
+            tracks.track_mut(id).unwrap().held = Some(wire("Wooden Spear"));
         }
-        let at =
-            |tracks: &Tracks, id| breaks(tracks.get(id).unwrap(), tracks, &book, [0.0, 0.0], tick);
+        let tick = tracks.get(helper).unwrap().last_seen;
+        tracks.on_swing(raider, tick);
+        tracks.on_swing(helper, tick);
+        let at = |tracks: &Tracks, id| breaks(tracks.get(id).unwrap(), &book, [0.0, 0.0], tick);
         assert!(at(&tracks, raider) && !at(&tracks, helper));
-        let t = tracks.track_mut(helper).unwrap();
-        (t.last_swing, t.last_shot) = (None, Some(tick));
+        // Down before the news of the shot that did it.
+        tracks.track_mut(helper).unwrap().last_swing = None;
+        tracks.on_death(raider, tick);
+        tracks.on_shot(helper, (north, 128), 0, 900, tick);
         assert!(!at(&tracks, helper));
         tracks.stand(raider, [9.0, 0.0, 0.6], true);
-        tracks.track_mut(raider).unwrap().last_seen = tick;
+        tracks.on_shot(helper, (north, 128), 0, 900, tick);
         assert!(at(&tracks, helper), "nobody but the wall in front");
+    }
+
+    /// Running in at a raider and swinging early: the swing gets to neither
+    /// them nor the wall, on their line or a step off it.
+    #[test]
+    fn a_swing_that_falls_short_of_my_wall_is_not_at_it() {
+        let book = book();
+        let (raider, helper) = (7, 8);
+        for (x, z, held) in [(0.0, 4.0, "Wooden Spear"), (1.0, 4.2, "Stone Hatchet")] {
+            let mut tracks = Tracks::new();
+            tracks.stand(raider, [0.0, 0.0, 1.0], true);
+            tracks.stand(helper, [x, 0.0, z], true);
+            tracks.face(helper, yaw_toward(0.0, -1.0));
+            tracks.track_mut(helper).unwrap().held = Some(wire(held));
+            let tick = tracks.get(helper).unwrap().last_seen;
+            tracks.on_swing(helper, tick);
+            let t = tracks.get(helper).unwrap();
+            assert!(!breaks(t, &book, [0.0, 0.0], tick), "{held}");
+        }
     }
 
     fn spear_kit(book: &Book, town: Town) -> Kit<'_> {

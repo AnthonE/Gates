@@ -17,6 +17,7 @@
 //! Everything is fixed-size and allocated once, in [`Tracks::new`]; the
 //! per-frame work is bounded by the budget constants below.
 
+use crate::agent::combat::SWING_MISS_M;
 use client_core::core::{ClientCore, WornLook};
 use client_core::interp::{Interp, RemoteState};
 use client_core::view::ClientView;
@@ -230,6 +231,13 @@ pub struct Track {
     /// When I last saw it swing or shoot.
     pub last_swing: Option<u32>,
     pub last_shot: Option<u32>,
+    /// Those two as they were struck.
+    pub swing: Blow,
+    pub shot: Blow,
+    /// When one of them was last at a convoy's beast (`convoy::strikes`).
+    pub raided: Option<u32>,
+    /// When I saw it die.
+    pub died: Option<u32>,
     /// Its look ray passed within [`AIM_MISS_M`] of me when last seen.
     pub aiming_at_me: bool,
     /// In sight this frame.
@@ -241,6 +249,39 @@ impl Track {
     pub fn active(&self) -> bool {
         !self.dead && !self.sleeping
     }
+}
+
+/// A swing or a shot as it was struck. Whoever struck it has turned and
+/// walked on a second later, and who it was at may be dead: what it was at
+/// is read off this, not off the body as it stands now.
+#[derive(Clone, Copy, Debug)]
+pub struct Blow {
+    /// Feet, metres, and the wire yaw and pitch it went along.
+    pub pos: [f32; 3],
+    pub yaw: u16,
+    pub pitch: u8,
+    /// How far off over the ground the nearest body that is not mine stood
+    /// on its line, in its reach or not; nobody there is infinity.
+    pub body_m: f32,
+}
+
+impl Blow {
+    /// Its striker as they stood then.
+    pub fn by(&self, t: &Track) -> Track {
+        Track {
+            pos: self.pos,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            ..*t
+        }
+    }
+
+    pub const NONE: Self = Self {
+        pos: [0.0; 3],
+        yaw: 0,
+        pitch: 128,
+        body_m: f32::INFINITY,
+    };
 }
 
 #[derive(Clone, Copy)]
@@ -572,6 +613,10 @@ impl Tracks {
                             dealt: 0,
                             last_swing: None,
                             last_shot: None,
+                            swing: Blow::NONE,
+                            shot: Blow::NONE,
+                            raided: None,
+                            died: None,
                             aiming_at_me: false,
                             visible: false,
                         },
@@ -847,6 +892,15 @@ impl Tracks {
             .filter(move |t| t.active() && tick.wrapping_sub(t.last_seen) < within)
     }
 
+    /// Bodies a blow struck at `tick` can have been at: up and seen in the
+    /// last second, or felled in it. The news of a death can come before
+    /// that of the shot that did it.
+    pub fn stood(&self, tick: u32) -> impl Iterator<Item = &Track> + '_ {
+        let just = move |at: u32| tick.wrapping_sub(at) < TICK_HZ;
+        self.seen()
+            .filter(move |t| just(t.last_seen) && (t.active() || t.died.is_some_and(just)))
+    }
+
     /// A body in sight now that could be after me: a player or a wolf, up,
     /// and within `near_m`, aiming at me or closing on me. A pig grazing or
     /// a stranger far off walking past is not.
@@ -962,8 +1016,10 @@ impl Tracks {
             self.own_shot = Some(tick);
             return;
         }
+        let shot = self.blow(shooter, Some(aim), tick);
         if let Some(t) = self.in_sight_mut(shooter) {
             t.last_shot = Some(tick);
+            t.shot = shot;
         }
         if self.friend(shooter) {
             return;
@@ -992,12 +1048,52 @@ impl Tracks {
         self.hear(sound, from, max_m, true, tick);
     }
 
+    /// The blow `id` strikes now, from where the newest snapshot has it: a
+    /// shot along `aim`, or a swing the way it faces.
+    fn blow(&self, id: u32, aim: Option<(u16, u8)>, tick: u32) -> Blow {
+        let (Some(t), Some(s)) = (self.get(id), self.source(id)) else {
+            return Blow::NONE;
+        };
+        let (yaw, pitch) = aim.unwrap_or((s.yaw as u16, s.pitch as u8));
+        let struck = Track {
+            pos: [s.x, s.y, s.z],
+            yaw,
+            pitch,
+            crouched: s.crouched,
+            ..*t
+        };
+        let (fx, fz) = yaw_dir(yaw);
+        let body_m = self
+            .stood(tick)
+            .filter(|o| o.id != id)
+            .filter_map(|o| {
+                let (dx, dz) = (o.pos[0] - s.x, o.pos[2] - s.z);
+                let on_line = match aim {
+                    Some(_) => aims_at(&struck, o.pos, o.crouched, f32::INFINITY),
+                    None => {
+                        dx * fx + dz * fz > 0.0
+                            && (dx * fz - dz * fx).abs() <= collide::CAPSULE_RADIUS_M + SWING_MISS_M
+                    }
+                };
+                on_line.then(|| dx.hypot(dz))
+            })
+            .fold(f32::INFINITY, f32::min);
+        Blow {
+            pos: struck.pos,
+            yaw,
+            pitch,
+            body_m,
+        }
+    }
+
     pub fn on_swing(&mut self, swinger: u32, tick: u32) {
         if swinger == self.me {
             return;
         }
+        let swing = self.blow(swinger, None, tick);
         if let Some(t) = self.in_sight_mut(swinger) {
             t.last_swing = Some(tick);
+            t.swing = swing;
         }
         if let Some(s) = self.source(swinger) {
             self.hear(Sound::Swing, [s.x, s.y, s.z], SWING_HEAR_M, true, tick);
@@ -1031,9 +1127,17 @@ impl Tracks {
         }
         if let Some(t) = self.in_sight_mut(victim) {
             t.dead = true;
+            t.died = Some(tick);
         }
         if let Some(s) = self.source(victim) {
             self.hear(Sound::Death, [s.x, s.y, s.z], DEATH_HEAR_M, true, tick);
+        }
+    }
+
+    /// `id`'s blow of this tick was at a convoy's beast (`convoy::strikes`).
+    pub fn raided(&mut self, id: u32, tick: u32) {
+        if let Some(t) = self.in_sight_mut(id) {
+            t.raided = Some(tick);
         }
     }
 
@@ -1264,6 +1368,27 @@ impl Tracks {
         });
     }
 
+    /// Turn a body that [`Self::stand`] put up, where it stands.
+    pub(crate) fn face(&mut self, id: u32, yaw: u16) {
+        let tick = self.fed.map_or(1, |f| f + 1);
+        let t = *self.get(id).expect("somebody standing");
+        let e = protocol::EntityState {
+            id,
+            qx: (t.pos[0] / POS_XZ_Q).round() as i32,
+            qy: (t.pos[1] / POS_Y_Q).round() as i32,
+            qz: (t.pos[2] / POS_XZ_Q).round() as i32,
+            yaw,
+            pitch: t.pitch,
+            ..Default::default()
+        };
+        self.interp.push(tick, &e);
+        self.fed = Some(tick);
+        for r in self.rows.iter_mut().flatten() {
+            r.track.last_seen = tick;
+        }
+        self.track_mut(id).unwrap().yaw = yaw;
+    }
+
     /// A track to set what it holds and where it looks.
     pub(crate) fn track_mut(&mut self, id: u32) -> Option<&mut Track> {
         self.rows
@@ -1312,6 +1437,10 @@ impl Tracks {
             dealt: 0,
             last_swing: None,
             last_shot: None,
+            swing: Blow::NONE,
+            shot: Blow::NONE,
+            raided: None,
+            died: None,
             aiming_at_me: false,
             visible,
         };
@@ -1442,6 +1571,10 @@ mod tests {
                 dealt: 0,
                 last_swing: None,
                 last_shot: None,
+                swing: Blow::NONE,
+                shot: Blow::NONE,
+                raided: None,
+                died: None,
                 aiming_at_me: false,
                 visible,
             },

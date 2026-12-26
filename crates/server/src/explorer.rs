@@ -3933,7 +3933,7 @@ impl Survivor {
                     && t.visible
                     && !self.combat.shuns(t.id, tick)
                     && !sim_core::town::safe(town, t.pos[0], t.pos[2])
-                    && convoy::raids(t, &self.tracks, &self.book, tick)
+                    && convoy::raids(t, tick)
             })
             .map(|t| t.id)
             .next()
@@ -4830,6 +4830,18 @@ impl Survivor {
         self.senses.heal_mates = mask;
         self.senses.revive_mates = revive;
         self.senses.bag_mates = bags;
+    }
+
+    /// `striker` swung or shot just now: noted when that was at a convoy's
+    /// beast.
+    fn beast_struck_at(&mut self, striker: u32, tick: u32) {
+        let at_beast = self
+            .tracks
+            .get(striker)
+            .is_some_and(|t| convoy::strikes(t, &self.tracks, &self.book, tick));
+        if at_beast {
+            self.tracks.raided(striker, tick);
+        }
     }
 
     /// `swinger` swung just now: noted when they are bare and a teammate
@@ -6229,7 +6241,7 @@ impl Survivor {
         for (out, t) in raiders.iter_mut().zip(
             self.tracks
                 .seen()
-                .filter(|t| combat::breaks(t, &self.tracks, &self.book, at, tick)),
+                .filter(|t| combat::breaks(t, &self.book, at, tick)),
         ) {
             *out = t.id;
         }
@@ -9319,7 +9331,8 @@ impl Survivor {
                 Some(soc) => {
                     if let Some(home) = self.patrol_centre() {
                         let floor = |at| raid::on_floor(core, at);
-                        self.bases.feuds(&self.tracks, home, floor, tick);
+                        let whole = |at| doors::unbroken(core, at);
+                        self.bases.feuds(&self.tracks, home, floor, whole, tick);
                     }
                     soc.role == society::Role::Guard && self.bases.any_feud(tick)
                 }
@@ -9903,6 +9916,7 @@ impl Survivor {
                 self.shot_at = Some(tick);
             }
             self.tracks.on_shot(shooter, (yaw, pitch), speed, low, tick);
+            self.beast_struck_at(shooter, tick);
         }
         // A reload the server turned down (busy, full, nothing to load):
         // the next ask waits out its own retry either way.
@@ -9914,6 +9928,7 @@ impl Survivor {
                 self.combat.swung(tick);
             }
             self.tracks.on_swing(swinger, tick);
+            self.beast_struck_at(swinger, tick);
             self.mate_swung_at(core, swinger, tick);
         }
         while let Some(i) = core.pop_impact() {
@@ -12209,6 +12224,42 @@ mod tests {
         }
         assert!(swing(&mut bot, 400, false), "one swing is a slip");
         assert!(!swing(&mut bot, 438, false), "the second went unanswered");
+    }
+
+    /// An escort answers whoever shot at the beasts, and lets be a helper who
+    /// shot an ambusher across them: with the ambusher dead of it, and with
+    /// the helper turned to look along the beasts after a shot elsewhere.
+    #[test]
+    fn an_escort_lets_be_whoever_shot_the_ambusher() {
+        let (mut bot, _, _) = fixture();
+        let core = bot.core.take().unwrap();
+        let town = core.haven().town;
+        let (x, z) = (town.x + 400.0, town.z);
+        let body = EntityState {
+            qx: (x / POS_XZ_Q) as i32,
+            qz: (z / POS_XZ_Q) as i32,
+            ..Default::default()
+        };
+        let (helper, ambusher) = (3, 4);
+        let beast = sim_core::mob::mob_id(sim_core::mob::CARRIER_SLOT0);
+        let (east, north) = (yaw_toward(1.0, 0.0), yaw_toward(0.0, -1.0));
+        let foe = |shot: u16, at: [f32; 3], bot: &mut Survivor| {
+            bot.tracks.stand(beast, [x, 0.0, z - 6.0], true);
+            bot.tracks.stand(ambusher, at, true);
+            bot.tracks.stand(helper, [x, 0.0, z], true);
+            bot.tracks.face(helper, north);
+            let tick = bot.tracks.get(helper).unwrap().last_seen;
+            bot.tracks.on_shot(helper, (shot, 128), 0, 900, tick);
+            bot.beast_struck_at(helper, tick);
+            bot.tracks.on_death(ambusher, tick);
+            bot.tracks.face(helper, north);
+            bot.convoy_foe(&core, &body, tick + 1)
+        };
+        let across = [x, 0.0, z - 12.0];
+        assert_eq!(foe(north, across, &mut bot), None, "dead beyond the beast");
+        let aside = [x + 9.0, 0.0, z];
+        assert_eq!(foe(east, aside, &mut bot), None, "dead off to the side");
+        assert_eq!(foe(north, aside, &mut bot), Some(helper), "at the beast");
     }
 
     /// A ladder across its way does not take an agent up it, in a doorway
