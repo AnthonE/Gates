@@ -61,7 +61,7 @@ pub const HOME_M: f32 = 15.0;
 pub const HOME_BOXES: usize = 6;
 /// What a trip home takes out: a stack of food, of meds, a tool for wood
 /// and one for stone, and a crewmate a fire's wood.
-pub const WANT_ROWS: usize = 5;
+pub const WANT_ROWS: usize = 6;
 /// Wood a crewmate keeps on it, units: a camp fire and an hour's burning.
 /// Guards put all of theirs in the boxes and froze at home beside them.
 pub const FIRE_WOOD: u32 = 200;
@@ -587,8 +587,9 @@ impl TeamHome {
     }
 
     /// What the pack lacks that the boxes are known to hold, into `out`:
-    /// a stack of food, of meds, and a better tool for wood and for stone
-    /// than any carried. The rows filled.
+    /// a stack of food, of meds, a better tool for wood and for stone than
+    /// any carried, and in a crew wood for a fire and, with nothing on its
+    /// back, cloth for something to wear. The rows filled.
     pub fn wants(
         &self,
         core: &ClientCore,
@@ -645,6 +646,15 @@ impl TeamHome {
             if carried > 0 || boxed {
                 let units = if carried > 0 { carried } else { FIRE_WOOD };
                 out[n] = (wood, units.min(FIRE_WOOD));
+                n += 1;
+            }
+        }
+        let bare = core.worn.iter().all(|s| s.count == 0)
+            && !held(&|i| core.catalog.row(usize::from(i)).wear_slot != 0);
+        let cloth = crate::agent::build::item_named(core, "Cloth").filter(|_| self.crews && bare);
+        if let Some(cloth) = cloth.filter(|_| n < WANT_ROWS) {
+            if stored.iter().any(|r| r.0 == cloth) || carried(core, cloth) > 0 {
+                out[n] = (cloth, crate::mind::CLOTHES_CLOTH);
                 n += 1;
             }
         }

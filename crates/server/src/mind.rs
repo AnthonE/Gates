@@ -1195,6 +1195,8 @@ pub enum Trigger {
     Heard,
     /// Its team changed: an invite arrived, or someone joined or left.
     Team,
+    /// The attack helicopter is coming by, and would hunt it.
+    Helicopter,
 }
 
 impl Trigger {
@@ -1209,6 +1211,7 @@ impl Trigger {
             Trigger::Fought => "fought",
             Trigger::Heard => "heard",
             Trigger::Team => "team",
+            Trigger::Helicopter => "helicopter",
         }
     }
 }
@@ -2618,6 +2621,8 @@ impl Summary {
             claim: None,
             stray_home: false,
             stray_near: false,
+            heli: None,
+            green: false,
             indoors: false,
             last_minutes: false,
             company: None,
@@ -3000,8 +3005,25 @@ impl Summary {
         if self.hosting {
             v["hosting"] = json!(true);
         }
+        if let Some((_, off)) = self.abroad.heli {
+            v["helicopter_hunting_near_m"] = json!(off);
+        }
         v
     }
+}
+
+/// What a bare body makes itself to wear, the warmest for its cloth first:
+/// thirty of it keeps near half the cold off, and two pieces are not what
+/// the attack helicopter hunts a body for.
+pub const CLOTHES: [&str; 2] = ["Burlap Tunic", "Burlap Gloves"];
+/// ...and the cloth they take.
+pub const CLOTHES_CLOTH: u32 = 30;
+/// This much of the cold's meter is worth a stop to dress.
+const CHILLED_PCT: u8 = 25;
+
+/// Something of [`CLOTHES`] it is without and can make now.
+fn to_wear(s: &Summary) -> Option<Name> {
+    CLOTHES.iter().find_map(|c| s.makes(c))
 }
 
 /// Living in a base whose boxes are all full: put another box down, or
@@ -4562,11 +4584,18 @@ impl Scripted {
 
     pub(crate) fn pick(&mut self, s: &Summary) -> (Goal, &'static str) {
         let k = self.knobs;
+        // Out of the helicopter's sight before anything: nothing answers it.
+        // Indoors the body is seen to first.
+        if let Some(pick) = outing::heli(s).filter(|_| !s.abroad.indoors) {
+            return pick;
+        }
         // Survive now. The fight reflex answers blows on its own; the
         // policy only calls a retreat once staying would be the end.
+        // From a wolf at its heels there is no going: the reflex stands.
         let threat = s.players.count > 0 || s.animals.count > 0;
+        let mauled = s.threats().first().is_some_and(|t| t.arms == Arms::Teeth);
         let hp = pct(s.hp, s.hp_max);
-        if s.hits > 0 && threat && hp < k.flee_hp_pct && s.offers(Goal::Flee) {
+        if s.hits > 0 && threat && !mauled && hp < k.flee_hp_pct && s.offers(Goal::Flee) {
             return (Goal::Flee, "scripted: badly hurt with a body in view");
         }
         // One it remembers killing it is here: a lesser wound is enough to
@@ -4593,6 +4622,18 @@ impl Scripted {
                 goal,
                 "scripted: my teammate is down, a syringe gets them up",
             );
+        }
+        if let Some(pick) = outing::heli(s) {
+            return pick;
+        }
+        if let Some(pick) = outing::green(s) {
+            return pick;
+        }
+        // Cold, and the cloth for something to wear on it: that keeps the
+        // cold off wherever it goes next.
+        let chilled = s.condition.cold_hurting || s.condition.cold_pct >= CHILLED_PCT;
+        if let Some(name) = to_wear(s).filter(|_| chilled && s.threats_len == 0) {
+            return (Goal::Craft(name), "scripted: cold, something to wear");
         }
         // Freezing (the cold eating a body already under the heal line), or
         // badly hurt with no meds: by a lit fire, Rust's answer to both. A
@@ -4904,6 +4945,11 @@ impl Scripted {
                     return (Goal::Craft(name), "scripted: a better tool is craftable");
                 }
             }
+        }
+        // Its bag is down, so the cloth is free: nobody works bare who can
+        // help it.
+        if let Some(name) = to_wear(s).filter(|_| s.bags > 0 && s.threats_len == 0) {
+            return (Goal::Craft(name), "scripted: something to wear");
         }
         // With stone tools in hand, somewhere to wake that is not the beach:
         // a sleeping bag, crafted and put down where it works.
@@ -7139,6 +7185,34 @@ mod tests {
         let v = s.to_json();
         assert_eq!(v["condition"]["cold_hurting"], true);
         assert_eq!(v["condition"]["bleeding"], false);
+    }
+
+    /// Cold and with the cloth for it, a body makes itself something to wear
+    /// before it sits by any fire, but not in front of trouble; with its bag
+    /// down it dresses whatever the weather. A wolf at its heels is stood up
+    /// to, not run from.
+    #[test]
+    fn the_playbook_dresses_and_stands_up_to_wolves() {
+        let mut scripted = Scripted::default();
+        let mut s = settled_body();
+        let gloves = name(CLOTHES[1]);
+        for g in [Goal::Explore, Goal::Warm, Goal::Craft(gloves), Goal::Flee] {
+            s.offer(g);
+        }
+        (s.craftable[0], s.craftable_len) = (gloves, 1);
+        (s.hp, s.condition.cold_hurting) = (50, true);
+        assert_eq!(scripted.pick(&s).0, Goal::Craft(gloves));
+        s.threats_len = 1;
+        assert_ne!(scripted.pick(&s).0, Goal::Craft(gloves));
+        (s.hp, s.hits) = (20, 1);
+        s.animals.add(3.0, 0);
+        assert_eq!(scripted.pick(&s).0, Goal::Flee);
+        s.threats[0].arms = Arms::Teeth;
+        assert_ne!(scripted.pick(&s).0, Goal::Flee);
+        let mut s = settled_body();
+        s.offer(Goal::Craft(gloves));
+        (s.craftable[0], s.craftable_len) = (gloves, 1);
+        assert_eq!(scripted.pick(&s).0, Goal::Craft(gloves));
     }
 
     /// Its base done, the open works' quotas are its grind: the one its next

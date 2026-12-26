@@ -46,7 +46,7 @@ use crate::agent::lore::{
     self, ClimbJob, ExitJob, ReadJob, SolveJob, SwipeJob, Visit as LoreVisit,
 };
 use crate::agent::news::{mark_slot, Mark, News};
-use crate::agent::outing::Abroad;
+use crate::agent::outing::{self, Abroad, Cover};
 use crate::agent::oven::{self, DeviceJob, Keep, OvenStats, Tend, Work};
 use crate::agent::plan::{raw_needs, RAW_ROWS};
 use crate::agent::raid::{self, Bases, Means, Raid, RaidJob};
@@ -204,6 +204,13 @@ pub const CROWN_GOAL_SECS: u32 = crown::CALL_S as u32 + 60;
 /// past it), and one seen this lately is about still, seconds.
 pub const STRAY_NEAR_M: f32 = 60.0;
 pub const STRAY_ABOUT_SECS: u32 = 45;
+/// The attack helicopter is about this long after it was last near, seconds;
+/// this far off its rounds land, metres; and what it hunts for comes off (or
+/// goes away) this often.
+pub const HELI_ABOUT_SECS: u32 = 12;
+const HELI_ROUNDS_M: f32 = 120.0;
+const HELI_ROUND_TICKS: u32 = 2 * TICK_HZ;
+const STRIP_TICKS: u32 = TICK_HZ / 3;
 /// A carrier met with no convoy told of, and lost: not chased again for this
 /// long.
 pub const CONVOY_RETRY_TICKS: u32 = 120 * TICK_HZ;
@@ -996,6 +1003,9 @@ pub struct Memory {
     /// Its team changed since it last asked: an invite came, or someone
     /// joined or left. Any source is asked early (`Trigger::Team`).
     pub team_wake: bool,
+    /// The attack helicopter began to matter since it last asked. Any source
+    /// is asked early (`Trigger::Helicopter`).
+    pub heli_wake: bool,
     /// It lives in the team's base (it knows one, and has no base of its
     /// own); the pack carries something for its boxes, or they hold
     /// something the pack lacks; a trip there failed a moment ago; what
@@ -1424,6 +1434,8 @@ pub struct Survivor {
     reload_at: Option<u32>,
     /// When armour or the belt was last seen to.
     dressed_at: Option<u32>,
+    /// Out of its clothes for the helicopter, and not yet back in them.
+    stripped: bool,
     /// The tick a bandage this bot is wrapping on has landed by (its
     /// `use_ticks` and a second for the lane), while one is.
     wrap_until: Option<u32>,
@@ -1598,6 +1610,11 @@ pub struct Survivor {
     /// When a stray was last about home, and about this body.
     stray_home: Option<u32>,
     stray_near: Option<u32>,
+    /// What the attack helicopter calls for and when it last did, how far
+    /// off it was a look ago, and when it last fired.
+    heli: Option<(u32, Cover)>,
+    heli_off: Option<f32>,
+    heli_shot: Option<u32>,
     lore_failed: [Option<u32>; 3],
     /// When this body last shot: an impact right after is its own.
     shot_at: Option<u32>,
@@ -1788,6 +1805,7 @@ impl Survivor {
             ack_age: 1,
             reload_at: None,
             dressed_at: None,
+            stripped: false,
             wrap_until: None,
             staunched_at: None,
             crawl_to: None,
@@ -1885,6 +1903,9 @@ impl Survivor {
             claimed: None,
             stray_home: None,
             stray_near: None,
+            heli: None,
+            heli_off: None,
+            heli_shot: None,
             lore_failed: [None; 3],
             shot_at: None,
             keep: Keep::NONE,
@@ -2670,7 +2691,7 @@ impl Survivor {
             if logging_off {
                 self.stats.deferred_dropped += 1;
                 self.answered(&choice, Fate::DroppedLoggingOff);
-            } else if busy && !urgent(choice.goal, self.memory.alarm) {
+            } else if busy && !urgent(choice.goal, self.memory.alarm, self.wanted_in()) {
                 self.deferred = Some((choice, now));
                 self.stats.deferred += 1;
                 let fight = self.combat.engaged();
@@ -2682,6 +2703,8 @@ impl Survivor {
                 // Told to run mid-fight: the run is the fight's answer now.
                 if running && choice.goal == Goal::Flee {
                     self.start_flee(&body, tick);
+                } else if running && choice.goal == Goal::GoHome && self.wanted_in() {
+                    self.combat.forget();
                 }
             }
         }
@@ -2733,7 +2756,12 @@ impl Survivor {
             self.medic(core, tick, calm);
         }
         self.reload(core, tick, calm && !self.combat.engaged());
-        self.dress(core, tick, calm && !self.combat.engaged());
+        self.route.rush = self.running_in();
+        if self.in_the_open() {
+            self.strip(core, tick);
+        } else {
+            self.dress(core, tick, calm && !self.combat.engaged());
+        }
         match assessed {
             Assess::Fight(intent) => {
                 self.pause_goal(tick);
@@ -2821,6 +2849,14 @@ impl Survivor {
                     // mind's floor, backoff and spend guard still decide
                     // whether it is asked.
                     self.memory.trigger = Trigger::Heard;
+                    if self.request(core, view, player, tick, now) {
+                        if let Some(a) = self.goal.as_mut() {
+                            a.asked = tick;
+                        }
+                    }
+                } else if self.memory.heli_wake && !self.mind.pending() {
+                    // Seconds to get indoors in.
+                    self.memory.trigger = Trigger::Helicopter;
                     if self.request(core, view, player, tick, now) {
                         if let Some(a) = self.goal.as_mut() {
                             a.asked = tick;
@@ -3046,6 +3082,7 @@ impl Survivor {
         self.memory.chat.clear();
         self.memory.chat_wake = false;
         self.memory.team_wake = false;
+        self.memory.heli_wake = false;
         if let Some(a) = self.goal.as_mut() {
             a.asked = tick;
         }
@@ -4166,16 +4203,126 @@ impl Survivor {
             })
             .map(|(_, name)| name);
         let indoors = self.builder.region(body) != Region::Outside || doors::indoors(core, here);
+        let heli = self.watch_sky(core, here, home, indoors, tick);
         self.memory.abroad = Abroad {
             side: self.side,
             claim,
             stray_home: lately(self.stray_home),
             stray_near: lately(self.stray_near),
+            heli,
+            green: oven::verdigris(core, core.haven(), here[0], here[1]),
             indoors,
             last_minutes: claim::opening(core).is_some(),
             // `look_crew`'s, next.
             company: None,
         };
+    }
+
+    /// The attack helicopter (`outing::cover`), once a second: what to do
+    /// about it and how far off it is, while it matters to this body.
+    fn watch_sky(
+        &mut self,
+        core: &ClientCore,
+        here: [f32; 2],
+        home: Option<[f32; 2]>,
+        indoors: bool,
+        tick: u32,
+    ) -> Option<(Cover, u16)> {
+        let from = |x: f32, z: f32| (x - here[0]).hypot(z - here[1]);
+        let off = self.tracks.heli().map(|at| from(at[0], at[2]));
+        let was = std::mem::replace(&mut self.heli_off, off);
+        self.heli = self
+            .heli
+            .filter(|&(at, _)| tick.wrapping_sub(at) < HELI_ABOUT_SECS * TICK_HZ);
+        // It has no quarrel with anyone in the town.
+        let town = sim_core::town::safe(&core.haven().town, here[0], here[1]);
+        let Some(off) = off.filter(|_| !town) else {
+            self.heli = None;
+            return None;
+        };
+        // One that took it all off for it is still the one it was after.
+        if self.heli.is_some() || self.hunted(core) {
+            let open = !self.memory.home_held
+                && (self.shared_home() || self.memory.home.state == HomeState::Built);
+            let home = home.filter(|_| open).map(|h| from(h[0], h[1]));
+            let nearing = was.is_some_and(|was| off < was);
+            if let Some(cover) = outing::cover(off, nearing, home, indoors) {
+                self.memory.heli_wake |= self.heli.map(|h| h.1) != Some(cover);
+                self.heli = Some((tick, cover));
+            }
+        }
+        self.heli.map(|(_, cover)| (cover, off as u16))
+    }
+
+    /// Would the attack helicopter hunt this body (`sim_core::heli::threat`):
+    /// a gun on the belt, or more than two pieces of clothing on.
+    fn hunted(&self, core: &ClientCore) -> bool {
+        off_with(core, &self.book).is_some()
+    }
+
+    /// It calls this body in.
+    fn wanted_in(&self) -> bool {
+        matches!(self.heli, Some((_, Cover::Home)))
+    }
+
+    /// On the way in from it, or in.
+    fn running_in(&self) -> bool {
+        self.wanted_in() && (self.memory.abroad.indoors || self.goal() == Some(Goal::GoHome))
+    }
+
+    /// Out with it overhead, or about and nowhere near to go: only looking
+    /// like nobody is left.
+    fn in_the_open(&self) -> bool {
+        self.heli.is_some()
+            && !self.memory.abroad.indoors
+            && (!self.wanted_in() || self.heli_off.is_some_and(outing::overhead))
+    }
+
+    /// The attack helicopter struck from `toward`: nothing here to turn on,
+    /// and no raid.
+    fn struck_from_the_sky(&self, toward: u16) -> bool {
+        let (Some(at), Some(own)) = (self.tracks.heli(), self.tracks.own()) else {
+            return false;
+        };
+        let (dx, dz) = (at[0] - own.pos[0], at[2] - own.pos[2]);
+        let off = yaw_toward(dx, dz).wrapping_sub(toward) as i16;
+        dx.hypot(dz) <= HELI_ROUNDS_M && off.unsigned_abs() <= 1 << 13
+    }
+
+    /// Out in the open with the attack helicopter coming: what it hunts a
+    /// body for goes in the pack, a gun first, then clothes down to two
+    /// pieces. `dress` puts it all back on once it has gone.
+    fn strip(&mut self, core: &ClientCore, tick: u32) {
+        let due = self
+            .dressed_at
+            .is_none_or(|at| tick.wrapping_sub(at) >= STRIP_TICKS);
+        let at_doors = self.builder.at_its_doors() || self.home_job.doors.busy();
+        if !due || self.wrapping(tick) || self.awaiting.is_some() || at_doors {
+            return;
+        }
+        let Some((kind, from, count)) = off_with(core, &self.book) else {
+            return;
+        };
+        // With the pack full a gun changes places with what is in it, never
+        // another gun; clothes want a slot of their own, and the emptiest
+        // stack of plain stuff is thrown down for it.
+        let mut pack = HOTBAR_SLOTS..INV_SLOTS;
+        let room = pack.clone().find(|&i| core.inv[i].count == 0);
+        let swap = || pack.find(|&i| !self.book.page(core.inv[i].item).ranged.hitscan);
+        let Some(to) = room.or_else(|| (kind == CONT_SELF).then(swap).flatten()) else {
+            if let Some((slot, count)) = emptiest(core, &self.book) {
+                if self.queue(|buf| protocol::encode_action_drop(slot, count, buf)) {
+                    self.dressed_at = Some(tick);
+                }
+            }
+            return;
+        };
+        if self.queue(|buf| {
+            protocol::encode_action_move(0, kind, from, CONT_SELF, to as u8, count, buf)
+        }) {
+            self.dressed_at = Some(tick);
+            self.stripped = true;
+        }
     }
 
     /// A convoy met (`agent::convoy`): walked in, with whoever comes at it
@@ -4554,9 +4701,7 @@ impl Survivor {
             && body.grounded
             && !self.route.climbing()
             && self.at_checkpoint()
-            && !self
-                .goal()
-                .is_some_and(|g| urgent(g, true) || g == Goal::GoHome)
+            && !self.goal().is_some_and(|g| urgent(g, true, true))
             && u32::from(core.hp) * 3 > u32::from(core.hp_max);
         let intent = self.greet.frame(
             &self.tracks,
@@ -8064,8 +8209,11 @@ impl Survivor {
         }
         // Mid-walk through the doors a use or a code may go out any frame,
         // and a move in the outbox would take its place.
+        // What came off for the helicopter goes back on at once, whatever it
+        // is at but a box's slots.
         let quiet = !self.builder.passing()
             && match self.goal() {
+                _ if self.stripped && core.cont_kind == CONT_SELF => true,
                 None
                 | Some(
                     Goal::Explore
@@ -8081,9 +8229,14 @@ impl Survivor {
                 Some(Goal::Build) => self.builder.at_checkpoint(),
                 _ => false,
             };
+        let every = if self.stripped {
+            STRIP_TICKS
+        } else {
+            DRESS_TICKS
+        };
         let due = self
             .dressed_at
-            .is_none_or(|at| tick.wrapping_sub(at) >= DRESS_TICKS);
+            .is_none_or(|at| tick.wrapping_sub(at) >= every);
         if !calm
             || !quiet
             || !due
@@ -8103,7 +8256,9 @@ impl Survivor {
                         .flatten()
                 });
                 let Some((from, to, count)) = belt else {
-                    self.discard(core, tick);
+                    if !std::mem::take(&mut self.stripped) {
+                        self.discard(core, tick);
+                    }
                     return;
                 };
                 (from, CONT_SELF, to, count)
@@ -10294,15 +10449,21 @@ impl Survivor {
             // Compass bearings turn toward -X; wire yaw turns toward +X.
             self.tracks.on_hurt(0u16.wrapping_sub(toward), tick);
             let away = 0u16.wrapping_sub(toward).wrapping_add(1 << 15);
-            // The alarm: the reflex turns to find who struck it.
-            self.combat.on_hurt(tick, away);
+            let toward = away.wrapping_add(1 << 15);
+            let striker = self
+                .tracks
+                .own()
+                .and_then(|o| combat::striker(&self.tracks, &self.book, o.pos, toward, tick));
+            let sky = striker.is_none() && self.struck_from_the_sky(toward);
+            // The alarm: the reflex turns to find who struck it. On the way in
+            // from the helicopter, the way in is the answer.
+            if !(sky && self.running_in()) {
+                self.combat.on_hurt(tick, away);
+            }
             self.last_hurt = Some((tick, away));
-            if let Some(own) = self.tracks.own() {
-                let toward = away.wrapping_add(1 << 15);
-                if let Some(id) = combat::striker(&self.tracks, &self.book, own.pos, toward, tick) {
-                    self.tracks.grudge(id, tick);
-                    self.struck_by(core, id, tick);
-                }
+            if let Some(id) = striker {
+                self.tracks.grudge(id, tick);
+                self.struck_by(core, id, tick);
             }
             self.recovery = None;
             if let Some(target) = self.target.take() {
@@ -10327,7 +10488,7 @@ impl Survivor {
                 let p = &mut self.perceived.people[i];
                 p.hits_on_me = p.hits_on_me.saturating_add(1);
             }
-            if let Some(own) = self.tracks.own() {
+            if let Some(own) = self.tracks.own().filter(|_| !sky) {
                 self.home.on_hurt([own.pos[0], own.pos[2]], tick);
             }
         }
@@ -10447,6 +10608,12 @@ impl Survivor {
                 self.combat.shot(tick);
                 self.shot_at = Some(tick);
             }
+            if sim_core::mob::slot_of_id(shooter) == Some(sim_core::heli::HELI_SLOT) {
+                self.heli_shot = Some(tick);
+                if self.running_in() {
+                    continue;
+                }
+            }
             self.tracks.on_shot(shooter, (yaw, pitch), speed, low, tick);
             self.beast_struck_at(shooter, tick);
         }
@@ -10479,11 +10646,16 @@ impl Survivor {
                     self.home_alarm = Some(tick);
                 }
             }
-            // Arrows and bullets landing at home that are not its own.
+            // Arrows and bullets landing at home that are not its own, nor
+            // the helicopter's.
             let mine = self
                 .shot_at
                 .is_some_and(|t| tick.wrapping_sub(t) <= OWN_SHOT_TICKS);
-            if matches!(i.kind, IMPACT_ARROW | IMPACT_BULLET) && !mine {
+            let sky = i.kind == IMPACT_BULLET
+                && self
+                    .heli_shot
+                    .is_some_and(|t| tick.wrapping_sub(t) <= HELI_ROUND_TICKS);
+            if matches!(i.kind, IMPACT_ARROW | IMPACT_BULLET) && !mine && !sky {
                 self.home.on_shot([at[0], at[2]], tick);
             }
         }
@@ -10878,7 +11050,9 @@ impl BotDriver for Survivor {
             }
             _ => ClientCore::new(welcome.seed, welcome.player_id, welcome.tick),
         });
-        self.haven = Some(*core.island().1.haven);
+        let haven = *core.island().1.haven;
+        core.outbreaks = sim_core::blight::Plan::new(welcome.seed, welcome.blight_salt, &haven);
+        self.haven = Some(haven);
         self.core = Some(core);
         self.tracks.reset(welcome.seed, welcome.player_id);
         self.greet.reset();
@@ -11081,11 +11255,13 @@ impl BotDriver for Survivor {
 
 /// An answer that cannot wait for a fight to end: running, fighting,
 /// healing and going home to defend it while it is fought over (`alarm`)
-/// are part of it. Mending what a quiet base lost can wait.
-fn urgent(goal: Goal, alarm: bool) -> bool {
+/// or to be out of the helicopter's sight (`running_in`) are part of it.
+/// Mending what a quiet base lost can wait.
+fn urgent(goal: Goal, alarm: bool, running_in: bool) -> bool {
     match goal {
         Goal::Flee | Goal::Fight | Goal::Heal => true,
         Goal::Defend => alarm,
+        Goal::GoHome => running_in,
         _ => false,
     }
 }
@@ -11192,6 +11368,16 @@ fn staunch_slot(core: &ClientCore) -> Option<usize> {
     })
 }
 
+/// Is something worn where this piece goes, or the piece itself carried?
+fn clad(core: &ClientCore, item: u16) -> bool {
+    let slot = usize::from(core.catalog.row(usize::from(item)).wear_slot);
+    let worn = slot
+        .checked_sub(1)
+        .and_then(|i| core.worn.get(i))
+        .is_some_and(|s| s.count > 0);
+    worn || core.inv.iter().any(|s| s.count > 0 && s.item == item)
+}
+
 /// The move that puts on better armour than is worn, if the pack holds
 /// some: `(pack slot, wear slot)`, by the catalog's wear slot and armour
 /// share, the best piece for each slot first.
@@ -11219,6 +11405,38 @@ fn wear_move(core: &ClientCore) -> Option<(u8, u8)> {
         }
     }
     best.map(|(from, to, _)| (from, to))
+}
+
+/// What the attack helicopter hunts a body for, first to come off: a gun on
+/// the belt, then the last piece of clothing past two (`sim_core::heli`'s
+/// `threat`). Its container, its slot and how many.
+fn off_with(core: &ClientCore, book: &Book) -> Option<(u8, u8, u16)> {
+    let gun = core.inv[..HOTBAR_SLOTS]
+        .iter()
+        .position(|s| s.count > 0 && book.page(s.item).ranged.hitscan);
+    if let Some(i) = gun {
+        return Some((CONT_SELF, i as u8, core.inv[i].count));
+    }
+    let mut worn = (0..core.worn.len())
+        .rev()
+        .filter(|&i| core.worn[i].count > 0);
+    let last = worn.next()?;
+    (worn.count() >= 2).then_some((CONT_WEAR, last as u8, core.worn[last].count))
+}
+
+/// The stack in the pack nearest to empty, of what is neither arms, tools,
+/// food nor meds.
+fn emptiest(core: &ClientCore, book: &Book) -> Option<(u8, u16)> {
+    let share = |i: usize| {
+        let s = core.inv[i];
+        let full = core.catalog.row(usize::from(s.item)).stack_max;
+        (s.count > 0 && full > 1 && book.page(s.item).class == Class::Other)
+            .then(|| u32::from(s.count) * 1000 / u32::from(full))
+    };
+    let i = (HOTBAR_SLOTS..INV_SLOTS)
+        .filter(|&i| share(i).is_some())
+        .min_by_key(|&i| share(i))?;
+    Some((i as u8, core.inv[i].count))
 }
 
 /// Out of the town's safe zone, if the body stands in it: along the
@@ -11450,10 +11668,11 @@ pub fn observe(
                 .any(|&(_, out)| out == name.as_str())
                 || memory.base.needs().iter().any(|&(i, _)| i == item)
         };
+        let clothes = |name: &Name| crate::mind::CLOTHES.contains(&name.as_str());
         let rank = |item: u16, name: &Name| {
             if TREE_TOOLS.contains(&name.as_str()) || NODE_TOOLS.contains(&name.as_str()) {
                 0
-            } else if needed(item, name) {
+            } else if needed(item, name) || clothes(name) {
                 1
             } else if arm(item) {
                 2
@@ -11493,6 +11712,10 @@ pub fn observe(
                         .iter()
                         .any(|st| st.count > 0 && st.item == def.output && st.cond > 0)
                 {
+                    continue;
+                }
+                // Nor clothes over clothes.
+                if clothes(&name) && clad(core, def.output) {
                     continue;
                 }
                 let n = s.craftable_len as usize;
@@ -11961,8 +12184,10 @@ pub fn observe(
     // view, and no trip there came to nothing a moment ago. Living there,
     // home is there too: the walk home, and its defence.
     if memory.shared {
-        // In reach of it is home, but not with a stray outside its walls.
-        let out = memory.abroad.stray_home && !memory.abroad.indoors;
+        // In reach of it is home, but not with a stray outside its walls,
+        // or the helicopter over them.
+        let about = memory.abroad.stray_home || memory.abroad.heli.is_some();
+        let out = about && !memory.abroad.indoors;
         if s.team.home.count > 0 && (out || s.team.home.nearest_m > SHARED_HOME_NEAR_M) {
             s.offer_held(Goal::GoHome, memory.home_held);
         }
@@ -15092,6 +15317,108 @@ mod tests {
         let turn = crate::external::External::observation(1, &bot.summary(&view, 1).unwrap());
         let errs = crate::external::turn_schema::errors(&turn);
         assert!(errs.is_empty(), "{errs:#?}\n{turn:#}");
+    }
+
+    /// The attack helicopter coming, and no home to run to: the gun goes in
+    /// the pack, then clothes down to two pieces, and back on once it has
+    /// gone. The mind is asked as it begins to matter. With home near it is
+    /// kept on, and its rounds on the way in turn nobody round.
+    #[test]
+    fn what_the_helicopter_hunts_for_goes_in_the_pack() {
+        use sim_core::heli::HELI_SLOT;
+        use sim_core::mob::mob_id;
+        let (mut bot, view, _) = fixture();
+        let rules = Rules::shipped().unwrap();
+        let core = bot.core.as_mut().unwrap();
+        core.catalog
+            .set(
+                4,
+                b"Revolver",
+                ItemRow {
+                    stack_max: 1,
+                    ..ItemRow::EMPTY
+                },
+            )
+            .unwrap();
+        core.inv.fill(ItemStack::EMPTY);
+        let one = |item| ItemStack {
+            item,
+            count: 1,
+            ..ItemStack::EMPTY
+        };
+        core.inv[2] = one(4);
+        (core.worn[0], core.worn[1], core.worn[3]) = (one(6), one(7), one(8));
+        bot.book.learn(&rules, &bot.core.as_ref().unwrap().catalog);
+        let me = *view.get(1).unwrap();
+        let here = [me.qx as f32 * POS_XZ_Q, me.qz as f32 * POS_XZ_Q];
+        let fly = |bot: &mut Survivor, off: f32, tick: u32| {
+            bot.tracks
+                .stand(mob_id(HELI_SLOT), [here[0] + off, 60.0, here[1]], false);
+            let core = bot.core.take().unwrap();
+            let said = bot.watch_sky(&core, here, None, false, tick);
+            bot.core = Some(core);
+            said.map(|c| c.0)
+        };
+        assert_eq!(fly(&mut bot, 420.0, 1), None);
+        assert_eq!(fly(&mut bot, 290.0, 31), Some(Cover::Bare));
+        assert!(bot.memory.heli_wake);
+        // One thing at a time, from the belt first, into the pack proper.
+        let mut off = Vec::new();
+        for k in 0..6u32 {
+            let core = bot.core.take().unwrap();
+            bot.strip(&core, 31 + k * STRIP_TICKS);
+            bot.core = Some(core);
+            let Some((buf, len)) = bot.outbox.take() else {
+                continue;
+            };
+            let Ok(protocol::ActionMsg::Move {
+                from_kind,
+                from_slot,
+                to_slot,
+                ..
+            }) = protocol::decode_action(&buf[..len])
+            else {
+                panic!("not a move");
+            };
+            off.push((from_kind, from_slot));
+            let core = bot.core.as_mut().unwrap();
+            let (from, to) = (usize::from(from_slot), usize::from(to_slot));
+            assert!(to >= HOTBAR_SLOTS);
+            core.inv[to] = if from_kind == CONT_WEAR {
+                std::mem::take(&mut core.worn[from])
+            } else {
+                std::mem::take(&mut core.inv[from])
+            };
+        }
+        assert_eq!(off, [(CONT_SELF, 2), (CONT_WEAR, 3)]);
+        // Bare, it is still the one it was after, until it has flown on.
+        assert_eq!(fly(&mut bot, 120.0, 61), Some(Cover::Bare));
+        assert_eq!(fly(&mut bot, 420.0, 91), Some(Cover::Bare));
+        assert_eq!(fly(&mut bot, 460.0, 61 + HELI_ABOUT_SECS * TICK_HZ), None);
+
+        // Home near: in, and a blow from up there is not turned round for.
+        let core = bot.core.as_mut().unwrap();
+        core.inv[2] = one(4);
+        bot.memory.home.state = HomeState::Built;
+        let core = bot.core.take().unwrap();
+        bot.tracks
+            .stand(mob_id(HELI_SLOT), [here[0] + 90.0, 60.0, here[1]], false);
+        let home = Some([here[0] - 30.0, here[1]]);
+        let said = bot.watch_sky(&core, here, home, false, 1000);
+        assert_eq!(said.map(|c| c.0), Some(Cover::Home));
+        bot.core = Some(core);
+        assert!(bot.wanted_in() && !bot.running_in());
+        assert!(bot.in_the_open(), "too near to run for it in one's armour");
+        goal(&mut bot, Goal::GoHome, 1000);
+        assert!(bot.running_in() && bot.in_the_open());
+        bot.memory.abroad.indoors = true;
+        assert!(!bot.in_the_open());
+        bot.tracks.place([here[0], 0.0, here[1]]);
+        assert!(bot.struck_from_the_sky(yaw_toward(1.0, 0.1)));
+        assert!(
+            !bot.struck_from_the_sky(yaw_toward(-1.0, 0.0)),
+            "somebody else"
+        );
     }
 
     /// A hunt goes for the pig and the wolf, never a convoy's beast or a

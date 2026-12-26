@@ -1870,6 +1870,10 @@ pub struct ClientCore {
     /// `scatter` needs it for every cell. Join-time cost, never a frame's.
     scatter_table: ScatterTable,
     haven: Haven,
+    /// This wipe's outbreaks of the Verdigris, from the welcome's salt: what
+    /// the map draws. None until whoever holds the welcome sets them
+    /// (`render::blight` keeps its own).
+    pub outbreaks: sim_core::blight::Plan,
     /// Boxed: 24 kB of fixed capacity against wasm's 1 MB shadow stack.
     slot_cache: Box<SlotCache>,
     pub catalog: ItemCatalog,
@@ -2635,6 +2639,7 @@ impl ClientCore {
             harvested: HarvestedSet::new(),
             scatter_table: ScatterTable::alpha_default(),
             haven,
+            outbreaks: sim_core::blight::Plan::default(),
             slot_cache: Box::new(SlotCache::new()),
             catalog: ItemCatalog::EMPTY,
             item_descs: Box::new(protocol::ItemDescs::EMPTY),

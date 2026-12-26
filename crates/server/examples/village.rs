@@ -20,7 +20,8 @@
 //! Each report names what the founder's next step is short of and what its
 //! box holds; the end of the run says when each crew reached each milestone,
 //! what it stood at then, the longest anyone went with nothing in the belly
-//! or the flask, and what the bodies died of.
+//! or the flask, and what the bodies died of. `--last N` prints the last N
+//! seconds of whoever dies.
 #![allow(clippy::needless_range_loop)]
 use server::agent::build::Milestone;
 use server::agent::company::Leg;
@@ -29,7 +30,8 @@ use server::agent::society::{Board, Kin, Role, Society, MAX_ALLIES};
 use server::agent_demo::{MindArgs, Source};
 use server::explorer::Survivor;
 use server::mind::{Goal, Outcome};
-use std::collections::BTreeMap;
+use sim_core::world::{Player, World};
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
 
 fn arg(name: &str, d: f64) -> f64 {
@@ -40,14 +42,39 @@ fn arg(name: &str, d: f64) -> f64 {
         .and_then(|v| v.parse().ok())
         .unwrap_or(d)
 }
+/// A body as it stands, for the line that says how it died.
+fn alive(w: &World, p: &Player, b: &Survivor) -> String {
+    use sim_core::heli::HELI_SLOT;
+    use sim_core::movement::POS_XZ_Q;
+    let at = |x: i32, z: i32| (x as f32 * POS_XZ_Q, z as f32 * POS_XZ_Q);
+    let (x, z) = at(p.body.qx, p.body.qz);
+    let sky = &w.mobs.m[HELI_SLOT];
+    let (hx, hz) = at(sky.body.qx, sky.body.qz);
+    let off = if sky.alive {
+        format!(", helicopter {:.0} m off", (hx - x).hypot(hz - z))
+    } else {
+        String::new()
+    };
+    format!(
+        "at ({x:.0},{z:.0}) hp {} worn {} threat {} fel {}% {}{off} {:?} {:?}",
+        p.hp,
+        p.worn.iter().filter(|s| s.count > 0).count(),
+        sim_core::heli::threat(&w.combat, p),
+        p.fel / 10,
+        b.goal().map_or("-", |g| g.key()),
+        b.memory().abroad.heli,
+        b.combat().mode(),
+    )
+}
+
 /// `sim_core::world::DEATH_BY_*` in words.
 const CAUSES: [&str; 15] = [
     "a player",
     "hunger",
     "thirst",
-    "a blast",
-    "a creature",
     "an arrow",
+    "a creature",
+    "a blast",
     "a round",
     "the cold",
     "a fall",
@@ -57,6 +84,18 @@ const CAUSES: [&str; 15] = [
     "spikes",
     "bleeding",
     "drowning",
+];
+/// ...and `sim_core::mob::MOB_*`, for a creature.
+const BEASTS: [&str; 9] = [
+    "a pig",
+    "a wolf",
+    "a stag",
+    "a stray",
+    "a carrier",
+    "a lurcher",
+    "a warden",
+    "the helicopter",
+    "a sentry gun",
 ];
 
 /// Units of an item in a founder's boxes, as it last knew them.
@@ -209,6 +248,7 @@ fn main() -> Result<(), String> {
     let mut reached = vec![[None::<u64>; Milestone::ALL.len()]; crews];
     let mut starved = vec![[(0u64, 0u64); 2]; bots];
     let mut fell: BTreeMap<String, u32> = BTreeMap::new();
+    let mut slain: BTreeMap<(String, String), u32> = BTreeMap::new();
     // Where falls ended, to twenty metres.
     let mut cliffs: BTreeMap<[i32; 2], u32> = BTreeMap::new();
     let mut deaths = vec![0u64; bots];
@@ -219,6 +259,8 @@ fn main() -> Result<(), String> {
     let every = (arg("--every", 30.0) * 60.0 * 30.0) as u64;
     let wall = Instant::now();
     let trace = arg("--trace", -1.0);
+    let last = arg("--last", 0.0) as usize;
+    let mut lately = vec![VecDeque::<String>::new(); bots];
     let from = (arg("--probe", -1.0) * 1800.0) as i64;
     let until = from + 30 * arg("--secs", 30.0) as i64;
     let who = arg("--who", 0.0) as usize;
@@ -282,6 +324,13 @@ fn main() -> Result<(), String> {
                 }
             }
             let p = &island.core.world.players[i];
+            if !p.dead && t % 30 == i as u64 {
+                let line = alive(&island.core.world, p, b);
+                lately[i].push_back(line);
+                if lately[i].len() > last.max(1) {
+                    lately[i].pop_front();
+                }
+            }
             for (k, bar) in [p.food, p.water].into_iter().enumerate() {
                 let (now, worst) = &mut starved[i][k];
                 *now = if bar == 0 && !p.dead { *now + 1 } else { 0 };
@@ -291,21 +340,34 @@ fn main() -> Result<(), String> {
                 deaths[i] = b.stats.deaths;
                 let how = b.core().map_or(0, |c| c.own_death_cause);
                 let by = b.core().map_or(0, |c| c.own_death_killer);
-                let how = CAUSES.get(usize::from(how)).unwrap_or(&"?");
+                let how = match sim_core::mob::slot_of_id(by).map(sim_core::mob::kind_of) {
+                    Some(kind) if how == sim_core::world::DEATH_BY_MOB => {
+                        BEASTS.get(usize::from(kind)).unwrap_or(&"a creature")
+                    }
+                    _ => CAUSES.get(usize::from(how)).unwrap_or(&"?"),
+                };
                 let doing = b.history.iter().last().map_or("-", |r| r.goal.key());
                 *fell.entry(format!("{how} ({doing})")).or_default() += 1;
+                *slain
+                    .entry((names[i].as_str().to_string(), how.to_string()))
+                    .or_default() += 1;
                 if *how == "a fall" {
                     let q = sim_core::movement::POS_XZ_Q;
                     let at = [p.body.qx, p.body.qz].map(|v| (v as f32 * q / 20.0) as i32 * 20);
                     *cliffs.entry(at).or_default() += 1;
                 }
-                if trace as i64 == i as i64 {
-                    println!(
-                        "t {:.1} min {} DIED of {how} by {by}",
-                        t as f64 / 1800.0,
-                        names[i].as_str()
-                    );
+                println!(
+                    "t {:.1} min {} DIED of {how} ({doing}), {}",
+                    t as f64 / 1800.0,
+                    names[i].as_str(),
+                    lately[i].back().map_or("", String::as_str),
+                );
+                if last > 0 {
+                    for l in &lately[i] {
+                        println!("      {l}");
+                    }
                 }
+                lately[i].clear();
             }
             let s = b.stats;
             let now = (s.goals_done, s.goals_failed, s.goals_interrupted);
@@ -718,6 +780,9 @@ fn main() -> Result<(), String> {
     let mut v: Vec<_> = cliffs.into_iter().collect();
     v.sort_by_key(|x| std::cmp::Reverse(x.1));
     println!("fell at: {v:?}");
+    let mut v: Vec<_> = slain.into_iter().collect();
+    v.sort_by_key(|x| std::cmp::Reverse(x.1));
+    println!("killed by: {v:?}");
     println!("--- goals that ended as they began: {at_once:?}");
     println!("--- goal ends");
     let mut v: Vec<_> = ends.into_iter().collect();

@@ -219,6 +219,11 @@ pub struct Beast {
     /// The hit volume a swing has to enter: a cylinder on its feet.
     pub radius_cm: u16,
     pub height_cm: u16,
+    /// Its courage: under this share of its health it runs, 0 for one that
+    /// fights to the end.
+    pub brave_pct: u8,
+    /// Its run, a share of a player's sprint.
+    pub run_pct: u16,
 }
 
 impl Beast {
@@ -229,7 +234,14 @@ impl Beast {
         bite_ticks: 0,
         radius_cm: 0,
         height_cm: 0,
+        brave_pct: 0,
+        run_pct: 100,
     };
+
+    /// A sprint leaves it behind.
+    pub fn outrun(&self) -> bool {
+        self.run_pct < 95
+    }
 }
 
 /// Every animal's entry, by fel tier and `mob::MOB_*` kind.
@@ -248,6 +260,8 @@ fn beasts(mobs: &MobContent) -> Beasts {
             bite_ticks: d.attack_ticks,
             radius_cm: d.body_r_cm.clamp(0, 1000),
             height_cm: d.body_h_cm.clamp(0, 1000),
+            brave_pct: d.brave_pct,
+            run_pct: d.run_pct,
         })
     })
 }

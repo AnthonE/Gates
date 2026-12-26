@@ -186,6 +186,8 @@ impl RouteStats {
 
 pub struct Route {
     nav: Box<Nav>,
+    /// Every leg at a run, however near its end.
+    pub rush: bool,
     path: NavPath,
     /// The goal the path was planned for, metres, and its stop distance.
     goal: Option<[f32; 2]>,
@@ -255,6 +257,7 @@ impl Route {
     pub fn new() -> Self {
         Self {
             nav: Box::new(Nav::new()),
+            rush: false,
             path: NavPath::default(),
             goal: None,
             stop_m: 0.0,
@@ -385,7 +388,7 @@ impl Route {
         tick: u32,
     ) -> Step {
         let (x, y, z) = feet(body);
-        let hurry = hurry || (goal[0] - x).hypot(goal[1] - z) > STROLL_M;
+        let hurry = hurry || self.rush || (goal[0] - x).hypot(goal[1] - z) > STROLL_M;
         let here = floors::standing(core, x, y, z);
         self.nav.down = goal_y
             .is_some_and(|gy| sim_core::lab::inside(&core.haven().marks, goal[0], gy, goal[1]));

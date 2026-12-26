@@ -161,7 +161,11 @@ impl Survivor {
         let run = notes.beat(soc.crew_no, mine.then_some((soc.me, here)), guest, tick);
         self.memory.abroad.company = self.due(core, notes, soc, &run, here, tick);
         self.watch_people(core, notes, tick);
-        if self.goal().is_none_or(|g| !urgent(g, true)) && !self.combat.engaged() {
+        if self
+            .goal()
+            .is_none_or(|g| !urgent(g, true, self.wanted_in()))
+            && !self.combat.engaged()
+        {
             self.crew_voice(core, notes, soc, &run, here, tick);
         }
     }

@@ -3407,6 +3407,11 @@ impl Builder {
         self.passage.busy()
     }
 
+    /// ...and it is at them, not on the way there from outside.
+    pub fn at_its_doors(&self) -> bool {
+        self.passage.busy() && self.passage.at < CHAIN.len()
+    }
+
     /// A walk out through the doors is under way.
     pub fn leaving(&self) -> bool {
         self.passage.way == Some(Way::Out)

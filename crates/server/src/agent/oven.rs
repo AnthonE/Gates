@@ -298,13 +298,13 @@ pub fn wants_warmth(core: &ClientCore) -> bool {
 
 /// The Verdigris stands on the ground here: a body by a fire on it does
 /// not mend (its meter rises, and past `fel_regen_max` regen stops). Read
-/// as the meter reads it (`sim_core::blight`): the heart, its creep and the
-/// hot spots, now. The wipe's outbreaks are drawn from a salt the agent is
-/// not sent, so those are not seen.
+/// as the meter reads it (`sim_core::blight`): the heart, its creep, this
+/// wipe's outbreaks and the hot spots, as they are now, which is what the
+/// map shows.
 pub fn verdigris(core: &ClientCore, haven: &Haven, x: f32, z: f32) -> bool {
     use sim_core::blight;
     let tick = core.server_tick_est().max(0.0) as u64;
-    let now = blight::now(&blight::Plan::default(), haven, tick, core.arc.fel_tier());
+    let now = blight::now(&core.outbreaks, haven, tick, core.arc.fel_tier());
     if !blight::within_reach(&now, x, z) {
         return false;
     }

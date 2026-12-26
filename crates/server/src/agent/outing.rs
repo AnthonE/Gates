@@ -2,7 +2,8 @@
 //! while a stray is about or THE SEVERED GATE has minutes to run, and out
 //! for a convoy or for something everybody was told of. The body works out
 //! what it could make and whose turn it is (`agent::convoy`, `agent::claim`);
-//! here is only when to go, off what it told the mind.
+//! here is only when to go, off what it told the mind. And out of the
+//! attack helicopter's sight ([`heli`]).
 
 use crate::agent::claim::VAULT;
 use crate::agent::convoy::Side;
@@ -18,6 +19,55 @@ const OUT_METER_PCT: u32 = 25;
 /// ...and on its crew's run, there and back in half that: what the playbook
 /// breaks off to eat at once it is under way.
 const RUN_METER_PCT: u32 = crate::mind::SCRIPTED_HOST_OUT_PCT;
+
+/// In the Verdigris, a body whose meter reads this or whose health is under
+/// that has had enough of it.
+const GREEN_OUT_PCT: u8 = 60;
+const GREEN_OUT_HP_PCT: u32 = 60;
+
+/// The attack helicopter sees a body this far off (`content/mobs.toml`,
+/// `[heli]`'s `detect_m`).
+pub const HELI_SEES_M: f32 = 130.0;
+/// It flies this many metres to a running body's one.
+const HELI_PACE: f32 = 4.0;
+/// ...and comes this much nearer while the body thinks and minds its doors.
+const HELI_SLACK_M: f32 = 60.0;
+/// A home further off than this is not run for.
+const HELI_HOME_M: f32 = 150.0;
+/// Its gun and its clothes come off with it still this far away: a move or
+/// two a second, at 22 m/s.
+const HELI_BARE_M: f32 = 300.0;
+
+/// What a body does about the attack helicopter, which hunts whoever has a
+/// gun on the belt or more than two pieces of clothing on, and which nothing
+/// it carries can hurt (`sim_core::heli`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cover {
+    /// Home and the door shut: a wall stops its rounds.
+    Home,
+    /// No home to run to: off with what it hunts for, until it has gone.
+    Bare,
+}
+
+/// Near enough to see a body by the time it has done anything about it.
+pub fn overhead(off: f32) -> bool {
+    off <= HELI_SEES_M + HELI_SLACK_M
+}
+
+/// What to do about one `off` metres away and coming nearer (`nearing`),
+/// with home `home` metres off (`None`: none to go to), or walls round this
+/// body already.
+pub fn cover(off: f32, nearing: bool, home: Option<f32>, indoors: bool) -> Option<Cover> {
+    let here = overhead(off);
+    if indoors {
+        return here.then_some(Cover::Home);
+    }
+    let due = |m: f32| here || (nearing && off <= m);
+    match home.filter(|&m| m <= HELI_HOME_M) {
+        Some(m) => due(HELI_SEES_M + HELI_SLACK_M + HELI_PACE * m).then_some(Cover::Home),
+        None => due(HELI_BARE_M).then_some(Cover::Bare),
+    }
+}
 
 /// What its crew's run (`agent::company`) asks of this body now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +88,11 @@ pub struct Abroad {
     /// A stray is about its home, or near enough to hear its hammer.
     pub stray_home: bool,
     pub stray_near: bool,
+    /// The attack helicopter is coming by and would hunt it: what it does
+    /// about that, and how far off it is, metres.
+    pub heli: Option<(Cover, u16)>,
+    /// It stands in the Verdigris.
+    pub green: bool,
     /// Walls round it.
     pub indoors: bool,
     /// THE SEVERED GATE opens within minutes.
@@ -62,6 +117,39 @@ pub fn stray(s: &Summary) -> Option<(Goal, &'static str)> {
         return None;
     }
     inside(s, "scripted: a stray at the door, staying in")
+}
+
+/// The attack helicopter about and home near: in, a guard too, and there
+/// until it has gone. What it is at indoors it goes on with.
+pub fn heli(s: &Summary) -> Option<(Goal, &'static str)> {
+    if !matches!(s.abroad.heli, Some((Cover::Home, _))) {
+        return None;
+    }
+    const WHY: &str = "scripted: the helicopter is about, staying in";
+    let at_it = |g| matches!(g, Goal::Craft(_) | Goal::Stash | Goal::Deliver);
+    let on = s
+        .current
+        .map(|c| c.goal)
+        .filter(|&g| at_it(g) && s.offers(g));
+    match on.filter(|_| s.abroad.indoors) {
+        Some(goal) => Some((goal, WHY)),
+        None => inside(s, WHY),
+    }
+}
+
+/// The Verdigris costs a body health past 45 % of its meter, and this far
+/// gone, or hurt with it, it leaves: home if there is one, and its fire
+/// stands clear of the green if there is not (`oven::out_of_verdigris`).
+pub fn green(s: &Summary) -> Option<(Goal, &'static str)> {
+    let c = &s.condition;
+    let enough = c.fel_pct >= GREEN_OUT_PCT || pct(s.hp, s.hp_max) < GREEN_OUT_HP_PCT;
+    if !s.abroad.green || !c.fel_hurting || !enough {
+        return None;
+    }
+    [Goal::GoHome, Goal::Warm, Goal::Meet]
+        .into_iter()
+        .find(|&g| s.offers(g))
+        .map(|g| (g, "scripted: out of the Verdigris"))
 }
 
 /// The Gate's last minutes: a founder and its farmers go in before the
@@ -165,6 +253,67 @@ mod tests {
             s.abroad.indoors = true;
             assert_eq!(stray(&s).map(|p| p.0), goes.then_some(Goal::Wait));
         }
+    }
+
+    /// The helicopter sends everyone home in time, a guard too; one with no
+    /// home near is told to look like nobody. Too far off to matter, neither.
+    #[test]
+    fn the_helicopter_sends_everyone_in() {
+        assert_eq!(cover(500.0, true, Some(20.0), false), None);
+        assert_eq!(cover(260.0, true, Some(20.0), false), Some(Cover::Home));
+        assert_eq!(cover(260.0, false, Some(20.0), false), None, "going away");
+        assert_eq!(cover(150.0, false, Some(20.0), false), Some(Cover::Home));
+        assert_eq!(cover(260.0, true, None, true), None, "in already, far off");
+        assert_eq!(cover(150.0, true, None, true), Some(Cover::Home));
+        assert_eq!(cover(260.0, true, None, false), Some(Cover::Bare));
+        assert_eq!(cover(260.0, true, Some(400.0), false), Some(Cover::Bare));
+        assert_eq!(cover(400.0, true, Some(400.0), false), None);
+        for role in [Role::Farmer, Role::Founder, Role::Guard, Role::Runner] {
+            let mut s = summary(role);
+            s.offer(Goal::GoHome);
+            s.offer(Goal::Stash);
+            assert_eq!(heli(&s), None);
+            s.abroad.heli = Some((Cover::Bare, 200));
+            assert_eq!(heli(&s), None, "nowhere to go");
+            s.abroad.heli = Some((Cover::Home, 200));
+            assert_eq!(heli(&s).map(|p| p.0), Some(Goal::GoHome), "{role:?}");
+            // Hurt and cold, a fire in the open is no place to be.
+            s.offer(Goal::Warm);
+            (s.hp, s.condition.cold_hurting) = (20, true);
+            assert_eq!(Scripted::default().pick(&s).0, Goal::GoHome);
+            s.withdraw(Goal::GoHome);
+            s.abroad.indoors = true;
+            assert_eq!(heli(&s).map(|p| p.0), Some(Goal::Wait));
+            s.current = Some(crate::mind::Report {
+                goal: Goal::Stash,
+                outcome: Outcome::Running,
+                gained: 0,
+                secs: 0,
+                by: crate::mind::By::Mind,
+            });
+            assert_eq!(heli(&s).map(|p| p.0), Some(Goal::Stash));
+        }
+    }
+
+    /// Out of the Verdigris once it has cost enough, and not before: a short
+    /// look round for what lies in it is worth a little of the meter.
+    #[test]
+    fn a_body_leaves_the_verdigris_before_it_kills() {
+        let mut s = summary(Role::Farmer);
+        s.offer(Goal::GoHome);
+        (s.condition.fel_pct, s.condition.fel_hurting) = (50, true);
+        assert_eq!(green(&s), None, "out of it already");
+        s.abroad.green = true;
+        assert_eq!(green(&s), None, "a while yet");
+        s.hp = 50;
+        assert_eq!(green(&s).map(|p| p.0), Some(Goal::GoHome));
+        (s.hp, s.condition.fel_pct) = (100, 60);
+        assert_eq!(green(&s).map(|p| p.0), Some(Goal::GoHome));
+        assert_eq!(Scripted::default().pick(&s).0, Goal::GoHome);
+        s.withdraw(Goal::GoHome);
+        assert_eq!(green(&s), None);
+        s.offer(Goal::Warm);
+        assert_eq!(green(&s).map(|p| p.0), Some(Goal::Warm));
     }
 
     #[test]

@@ -31,6 +31,8 @@ You can go anywhere. `go:<place>` walks to a named place; the option `walk:<bear
 
 `condition` is what your body feels past the meters. `bleeding`: nothing mends until a bandage or medkit closes it, so `heal`. `cold_hurting` (or a high `cold_pct`, with `air_c` under about 5): the cold is costing health and blocking regen; `warm` sits you by a lit fire (it puts one down), which also mends you to 80% fast, or get under your own roof, and wear warmer clothes. `wet_pct` makes the cold worse. `verdigris_pct` is the corrupted ground's sickness: walk out of it.
 
+`helicopter_hunting_near_m` is there while the attack helicopter is that near and would hunt you: it goes for anyone with a gun on the belt or more than two pieces of clothing on. Nothing you carry hurts it, and walls stop its rounds: `go_home` if home is near. Out in the open your body puts its gun and clothes in the pack by itself until it has gone.
+
 # Chat
 
 You may type chat in `say`, at most about 200 characters, and `to` picks who reads it: "global" is everyone on the island, "team" is your team wherever they are, "local" is only players within 20 m. Answer a line on the channel it came on (`heard` says which); otherwise global is the usual one. Speak when it adds something: answer someone who spoke to you, greet a newcomer, warn, bargain, boast, taunt, declare a rivalry. Otherwise leave `say` empty.

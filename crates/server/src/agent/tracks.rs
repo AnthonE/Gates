@@ -54,6 +54,8 @@ pub const SHORT_RAY_M: f32 = 32.0;
 /// perception cost whatever the crowd.
 pub const LONG_RAYS_PER_FRAME: u32 = 2;
 pub const SHORT_RAYS_PER_FRAME: u32 = 4;
+/// An animal that bit is after me still, this long.
+const BIT_TICKS: u32 = 8 * TICK_HZ;
 /// Snapshots fed per frame when catching up; the interpolation history is
 /// no deeper than this anyway.
 pub const FEED_MAX_TICKS: u32 = 16;
@@ -952,14 +954,19 @@ impl Tracks {
     }
 
     /// A body in sight now that could be after me: a player or a wolf, up,
-    /// and within `near_m`, aiming at me or closing on me. A pig grazing or
-    /// a stranger far off walking past is not.
+    /// and within `near_m`, aiming at me or closing on me; or a pig that bit
+    /// a moment ago. A pig grazing or a stranger far off walking past is not.
     pub fn pursuer_in_sight(&self, near_m: f32) -> bool {
         let Some(own) = self.own else {
             return false;
         };
+        let bit = |t: &Track| {
+            let now = self.fed.unwrap_or_default();
+            t.last_swing
+                .is_some_and(|at| now.wrapping_sub(at) < BIT_TICKS)
+        };
         self.seen().any(|t| {
-            if !t.visible || !t.active() || !t.species.threat() {
+            if !t.visible || !t.active() || !(t.species.threat() || bit(t)) {
                 return false;
             }
             let (dx, dz) = (own.pos[0] - t.pos[0], own.pos[2] - t.pos[2]);
@@ -977,6 +984,14 @@ impl Tracks {
     /// fell is gone from the snapshot the moment it drops.
     pub fn gone(&self, id: u32) -> bool {
         !self.interp.ids().any(|i| i == id)
+    }
+
+    /// Where the attack helicopter flies, while it does: the whole island
+    /// has it, and has it on the map.
+    pub fn heli(&self) -> Option<[f32; 3]> {
+        let id = mob::mob_id(sim_core::heli::HELI_SLOT);
+        let s = self.source(id).filter(|_| !self.gone(id))?;
+        Some([s.x, s.y, s.z])
     }
 
     /// Where a body in sight stands on my screen: its interpolated pose at
@@ -1678,6 +1693,12 @@ mod tests {
         assert!(one(row(wolf, 0.0, 20.0, true, 0)).pursuer_in_sight(32.0));
         assert!(!one(row(2, 0.0, 20.0, false, 0)).pursuer_in_sight(32.0));
         assert!(!one(row(pig, 0.0, 5.0, true, 0)).pursuer_in_sight(32.0));
+        let mut boar = one(row(pig, 0.0, 5.0, true, 0));
+        boar.fed = Some(400);
+        boar.rows[0].as_mut().unwrap().track.last_swing = Some(300);
+        assert!(boar.pursuer_in_sight(32.0), "it bit a moment ago");
+        boar.fed = Some(300 + BIT_TICKS);
+        assert!(!boar.pursuer_in_sight(32.0));
         let mut far = one(row(2, 0.0, 80.0, true, 0));
         assert!(!far.pursuer_in_sight(32.0), "a stranger far off");
         far.rows[0].as_mut().unwrap().track.vel = [0.0, 0.0, -SPRINT_SPEED];

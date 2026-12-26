@@ -70,6 +70,9 @@ use sim_core::{pitch_dir, yaw_dir};
 
 /// A retreat backs away this long after its last renewal.
 pub const FLEE_TICKS: u32 = 6 * TICK_HZ;
+/// ...and from an animal a sprint leaves behind: past where it notices me
+/// again.
+const OUTRUN_TICKS: u32 = 10 * TICK_HZ;
 /// A retreat routes to a point this far along its bearing, and on again
 /// from wherever it arrives.
 pub const FLEE_M: f32 = 24.0;
@@ -562,6 +565,8 @@ pub struct Odds {
     pub edge: bool,
     /// Staying is dying.
     pub losing: bool,
+    /// So is leaving: it is an animal faster than I am, and I can hurt it.
+    pub caught: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -598,6 +603,8 @@ pub struct Combat {
     temperament: Temperament,
     mode: Mode,
     retreat: Option<Retreat>,
+    /// What it runs from is slower than a sprint: it turns its back on it.
+    outrun: bool,
     foe: Option<Foe>,
     /// The last blow taken: tick and world bearing toward its source.
     hurt: Option<(u32, u16)>,
@@ -763,6 +770,7 @@ impl Combat {
             temperament,
             mode: Mode::Idle,
             retreat: None,
+            outrun: false,
             foe: None,
             hurt: None,
             fire: None,
@@ -998,6 +1006,7 @@ impl Combat {
 
     fn run(&mut self, mode: Mode, tick: u32, away: u16) {
         if self.mode != mode {
+            self.outrun = false;
             match mode {
                 Mode::Guard => self.stats.guards += 1,
                 _ => self.stats.escapes += 1,
@@ -1122,12 +1131,13 @@ impl Combat {
     }
 
     /// Run from this body: away from it, and to cover when it shoots.
-    fn flee_from(&mut self, t: &Track, ranged: bool, me: [f32; 3], tick: u32) {
+    fn flee_from(&mut self, t: &Track, ranged: bool, book: &Book, me: [f32; 3], tick: u32) {
         self.run(
             Mode::Escape,
             tick,
             yaw_toward(me[0] - t.pos[0], me[2] - t.pos[2]),
         );
+        self.outrun = matches!(t.species, Species::Beast(k) if book.beast(k).outrun());
         self.threat = Some((t.id, [t.pos[0], t.pos[2]], ranged));
         self.cover = None;
         self.cover_tried = None;
@@ -1513,13 +1523,14 @@ impl Combat {
         // all but lost.
         let out_shot = odds.ranged && d > CHARGE_M && kit.ranged.is_none();
         let stand = kit.home_ground && u32::from(kit.hp) * 3 > u32::from(kit.hp_max);
-        // Staying is dying: the sum's word, or a bred brain's.
+        // Staying is dying: the sum's word, or a bred brain's. A wolf is not
+        // got away from on foot, and one hurt enough goes first.
         let run = match self.tactic(&t, &odds, kit, others, me, d, tick) {
             Some(c) => c == TACTIC_RUN,
             None => odds.losing,
-        };
+        } && !odds.caught;
         if !stand && (self.temperament == Temperament::Passive || run || out_shot) {
-            self.flee_from(&t, odds.ranged, me, tick);
+            self.flee_from(&t, odds.ranged, kit.book, me, tick);
             return self.back_away(core, body, tracks, route, tick, true);
         }
         self.engage(id, tick, false);
@@ -1780,9 +1791,9 @@ impl Combat {
         let run = match self.tactic(&t, &odds, kit, others, me, d, tick) {
             Some(c) => c == TACTIC_RUN,
             None => odds.losing,
-        };
+        } && !odds.caught;
         if unarmed || run || (odds.ranged && d > CHARGE_M && kit.ranged.is_none()) {
-            self.flee_from(&t, odds.ranged, me, tick);
+            self.flee_from(&t, odds.ranged, kit.book, me, tick);
             return self.back_away(core, body, tracks, route, tick, true);
         }
         if !foe.commanded {
@@ -2528,7 +2539,12 @@ impl Combat {
         if !harmless && tracks.pursuer_in_sight(PURSUER_NEAR_M) {
             r.start = tick;
         }
-        if tick.wrapping_sub(r.start) >= FLEE_TICKS {
+        let enough = if self.outrun {
+            OUTRUN_TICKS
+        } else {
+            FLEE_TICKS
+        };
+        if tick.wrapping_sub(r.start) >= enough {
             let end = if self.mode == Mode::Escape {
                 End::Escaped
             } else {
@@ -2639,13 +2655,14 @@ impl Combat {
             };
         }
         let run = if weave { BTN_SPRINT } else { 0 };
-        // Escaping a shooter it has seen, it runs facing the way it goes
-        // (sprint is forward only; distance is what spoils the aim). From a
-        // body swinging at me it backs off facing it, at a walk: a back
-        // turned on a pursuer as fast as me is only hit. A guard walks
-        // backwards, eyes out for whoever struck.
+        // Escaping a shooter it has seen, or an animal a sprint leaves
+        // behind, it runs facing the way it goes (sprint is forward only;
+        // distance is what spoils the aim). From a body swinging at me it
+        // backs off facing it, at a walk: a back turned on a pursuer as fast
+        // as me is only hit. A guard walks backwards, eyes out for whoever
+        // struck.
         let shot_at = self.threat.is_some_and(|(_, _, ranged)| ranged);
-        let look = if weave && shot_at && self.mode == Mode::Escape {
+        let look = if weave && (shot_at || self.outrun) && self.mode == Mode::Escape {
             Look::Heading(travel)
         } else {
             Look::Heading(r.away.wrapping_add(1 << 15))
@@ -3099,8 +3116,8 @@ pub fn tactics_features(
     x
 }
 
-/// The sum, on the wiki's numbers: blows to kill each way, reaches, and
-/// what makes the fight clearly mine or clearly lost.
+/// The sum, on the wiki's numbers: blows to win each way, reaches, and what
+/// makes the fight clearly mine or clearly lost.
 pub fn odds(t: &Track, kit: &Kit, others: u32) -> Odds {
     let book = kit.book;
     let hp0 = match t.species {
@@ -3113,6 +3130,13 @@ pub fn odds(t: &Track, kit: &Kit, others: u32) -> Odds {
     } else {
         hp0.saturating_sub(t.dealt).max(1)
     };
+    // An animal is beaten once it turns and runs, which most do well short
+    // of dead: a pig under three quarters of its health.
+    let brave = match t.species {
+        Species::Beast(k) if !t.wounded => hp0 * u32::from(book.beast(k).brave_pct),
+        _ => 0,
+    };
+    let beaten = left.min((left * 100).saturating_sub(brave) / 100 + 1);
     let mine_page = kit.melee.map_or(&Page::EMPTY, |(_, item)| book.page(item));
     // A level swing from the eye crosses a standing body's head band: at
     // melee range between two people, a blow is a head blow.
@@ -3181,7 +3205,7 @@ pub fn odds(t: &Track, kit: &Kit, others: u32) -> Odds {
         their_reach(t, book)
     };
     let hits = |hp: u32, dmg: u32| if dmg == 0 { u32::MAX } else { hp.div_ceil(dmg) };
-    let mine = hits(left, my_damage);
+    let mine = hits(beaten, my_damage);
     let my_hp = u32::from(kit.hp).max(1);
     let theirs = hits(my_hp, their_damage);
     let armed = their_damage > 0;
@@ -3211,6 +3235,7 @@ pub fn odds(t: &Track, kit: &Kit, others: u32) -> Odds {
         ranged,
         edge,
         losing,
+        caught: my_damage > 0 && matches!(t.species, Species::Beast(k) if !book.beast(k).outrun()),
     }
 }
 
@@ -3317,6 +3342,87 @@ mod tests {
             odds(&player(Some(rock)), &none, 0).losing,
             "nothing to swing"
         );
+    }
+
+    /// An animal is beaten once it turns and runs: two blows of a bat turn a
+    /// pig, so a body bitten down to a third of its health stands and wins;
+    /// in a wipe's first days a wolf breaks off too. A pig is run from at a
+    /// sprint, a wolf is not.
+    #[test]
+    fn an_animal_is_beaten_when_it_runs() {
+        use sim_core::mob::{MOB_PIG, MOB_WOLF};
+        let mut book = book();
+        let bat = wire("Bat");
+        let blows = |book: &Book, kind: u8, dealt: u32, hp: u16| {
+            let kit = Kit {
+                book,
+                melee: Some((0, bat)),
+                ranged: None,
+                rounds: 0,
+                loaded: None,
+                hp,
+                hp_max: 100,
+                on_target: true,
+                settled: true,
+                lead_ticks: 4,
+                lane_free: true,
+                raided: None,
+                home_ground: false,
+                town: Town::NONE,
+            };
+            let beast = Track {
+                species: Species::Beast(kind),
+                dealt,
+                ..player(None)
+            };
+            let o = odds(&beast, &kit, 0);
+            (o.mine, o.losing)
+        };
+        assert_eq!(blows(&book, MOB_PIG, 0, 35), (2, false));
+        assert_eq!(blows(&book, MOB_PIG, 20, 35), (1, false));
+        assert_eq!(blows(&book, MOB_PIG, 0, 10), (2, true), "one bite left");
+        assert_eq!(blows(&book, MOB_WOLF, 0, 100).0, 8, "to the death");
+        assert!(book.beast(MOB_PIG).outrun() && !book.beast(MOB_WOLF).outrun());
+        book.set_tier(0);
+        assert_eq!(blows(&book, MOB_PIG, 0, 35), (2, false));
+        assert_eq!(blows(&book, MOB_WOLF, 0, 100).0, 3);
+    }
+
+    /// Bitten by a wolf and all but done for, a body with a bat stands and
+    /// swings it: a walk backwards from something faster only gets it bitten
+    /// from there. A pig it runs from.
+    #[test]
+    fn nobody_backs_away_from_a_wolf() {
+        use sim_core::mob::{MOB_PIG, MOB_WOLF};
+        let book = book();
+        let of = |kind: u8, melee: Option<(u8, u16)>| {
+            let kit = Kit {
+                book: &book,
+                melee,
+                ranged: None,
+                rounds: 0,
+                loaded: None,
+                hp: 10,
+                hp_max: 100,
+                on_target: true,
+                settled: true,
+                lead_ticks: 4,
+                lane_free: true,
+                raided: None,
+                home_ground: false,
+                town: Town::NONE,
+            };
+            let beast = Track {
+                species: Species::Beast(kind),
+                ..player(None)
+            };
+            let o = odds(&beast, &kit, 0);
+            (o.losing, o.caught)
+        };
+        let bat = Some((0, wire("Bat")));
+        assert_eq!(of(MOB_WOLF, bat), (true, true));
+        assert_eq!(of(MOB_WOLF, None), (true, false), "nothing to swing");
+        assert_eq!(of(MOB_PIG, bat), (true, false));
     }
 
     /// A raider swinging beside my base while it is being struck is an
