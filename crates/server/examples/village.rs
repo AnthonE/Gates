@@ -194,7 +194,10 @@ fn main() -> Result<(), String> {
     // tallies
     let mut time: Vec<BTreeMap<String, u64>> = vec![BTreeMap::new(); bots];
     let mut ends: BTreeMap<(String, String), u32> = BTreeMap::new();
-    let mut last_len: Vec<Option<(Goal, u32, u32)>> = vec![None; bots];
+    // Goals that ended as they began: how many of each, and each body's run
+    // of them now.
+    let mut at_once: BTreeMap<String, u32> = BTreeMap::new();
+    let mut spin = vec![0u32; bots];
     let mut done: Vec<(u64, u64, u64)> = vec![(0, 0, 0); bots];
     // When each crew's founder first stood at each milestone, and how long
     // each body has been, and was at the worst, out of food or water.
@@ -283,6 +286,43 @@ fn main() -> Result<(), String> {
                     *ends
                         .entry((r.goal.key().to_string(), why.clone()))
                         .or_default() += 1;
+                    // One that ended as it began, again and again, is a body
+                    // that spins: what it had on it says why.
+                    spin[i] = if r.secs == 0 && r.outcome != Outcome::Running {
+                        *at_once.entry(r.goal.key().to_string()).or_default() += 1;
+                        spin[i] + 1
+                    } else {
+                        0
+                    };
+                    if spin[i] == 5 && b.core().is_some() {
+                        let core = b.core().unwrap();
+                        let name = |item: u16| {
+                            String::from_utf8_lossy(core.catalog.name(usize::from(item)))
+                                .into_owned()
+                        };
+                        let bill: Vec<_> = b
+                            .builder()
+                            .survey()
+                            .bill()
+                            .iter()
+                            .map(|r| (name(r.0), r.1))
+                            .collect();
+                        let stacks = |s: &[sim_core::gather::ItemStack]| -> Vec<_> {
+                            s.iter()
+                                .filter(|s| s.count > 0)
+                                .map(|s| (name(s.item), s.count))
+                                .collect()
+                        };
+                        println!(
+                            "t {:.1} min {} SPINS on {:?} {why}: bill {bill:?}, pack {:?}, boxes {:?}, upkeep {:?}",
+                            t as f64 / 1800.0,
+                            names[i].as_str(),
+                            r.goal,
+                            stacks(&core.inv),
+                            stacks(b.ledger().slots()),
+                            b.home().upkeep(),
+                        );
+                    }
                     if trace as i64 == i as i64 {
                         let p = &island.core.world.players[i];
                         println!(
@@ -298,7 +338,6 @@ fn main() -> Result<(), String> {
                         );
                     }
                 }
-                last_len[i] = None;
             }
         }
         if (t + 1) % 900 == 0 {
@@ -644,6 +683,7 @@ fn main() -> Result<(), String> {
     let mut v: Vec<_> = cliffs.into_iter().collect();
     v.sort_by_key(|x| std::cmp::Reverse(x.1));
     println!("fell at: {v:?}");
+    println!("--- goals that ended as they began: {at_once:?}");
     println!("--- goal ends");
     let mut v: Vec<_> = ends.into_iter().collect();
     v.sort_by_key(|x| std::cmp::Reverse(x.1));

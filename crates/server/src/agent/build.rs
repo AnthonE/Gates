@@ -79,7 +79,8 @@ pub enum Milestone {
     /// Wooden doors on both doorways, a key lock on each when it lives
     /// alone, a sleeping bag and a box inside.
     Doors,
-    /// The floor over the cupboard, its walls and the roof, in twig: a roof before the long stone grind, as a player puts one on.
+    /// The floor over the cupboard, its walls and the roof, in twig: a roof
+    /// before the long stone grind, as a player puts one on.
     Upstairs,
     /// The ground floor graded to stone.
     Stone,
@@ -1515,10 +1516,12 @@ fn for_crown(core: &ClientCore, stored: &Ledger, bill: &mut Bill) {
     let mut asked = [(0u16, 0u32); sim_core::limits::MAX_WORK_INPUTS];
     let n = crate::agent::gate::work_needs(w, &mut asked);
     for &(item, left) in &asked[..n] {
-        let boxed = stored.units(item);
-        if boxed > 0 {
-            bill.add(item, left.min(boxed.saturating_add(count(core, item))));
-        }
+        // What is out of them already stays out, or the next visit puts it
+        // back and the one after takes it.
+        bill.add(
+            item,
+            left.min(stored.units(item).saturating_add(count(core, item))),
+        );
     }
 }
 
@@ -1598,6 +1601,9 @@ struct Bill {
 
 impl Bill {
     fn add(&mut self, item: u16, units: u32) {
+        if units == 0 {
+            return;
+        }
         if let Some(r) = self.rows[..self.n].iter_mut().find(|r| r.0 == item) {
             r.1 = r.1.saturating_add(units);
         } else if self.n < BILL_ROWS {
@@ -3625,11 +3631,11 @@ impl Builder {
         }
         // Junk in the box for what a stall sells of that.
         if let Some((junk, price)) = crate::agent::gate::junk_for(core, &needs[..n]) {
+            // The junk it carries is spoken for as much as the box's: put
+            // away, it was taken out again a second later.
             let (carried, boxed) = (count(core, junk), stored.units(junk));
-            if carried < price && boxed > 0 {
-                bill.add(junk, price.min(carried.saturating_add(boxed)));
-                take_out = true;
-            }
+            bill.add(junk, price.min(carried.saturating_add(boxed)));
+            take_out |= carried < price && boxed > 0;
         }
         let hearth = self.plan.is_some() && self.hearth_stands(core, &plan);
         self.survey = Survey {
@@ -3666,7 +3672,10 @@ impl Builder {
             };
             let boxed = stored.units(item);
             let on_it = self.held(core, item).saturating_sub(boxed);
-            if on_it < want && boxed > 0 {
+            // A thing that stacks (arrows, rounds) goes back in the box the
+            // moment nothing asks for it.
+            let loose = core.catalog.row(usize::from(item)).stack_max > 1;
+            if (on_it < want && boxed > 0) || (loose && on_it > 0) {
                 bill.add(item, want.min(on_it + boxed));
             }
         }
@@ -3935,6 +3944,8 @@ impl Builder {
         // A grade whose piece was given up never comes.
         let shut = stands.or(self.given_up);
         let tables = core.recipes_have >= core.recipes.recipe_count && catalog_complete(core);
+        let benchless = (0..OPS).any(|j| puts_down(spec(j).op, BENCH_ITEM) && self.given_up.has(j))
+            && self.stations(core).tier == 0;
         for i in (0..OPS).filter(|&i| !shut.has(i)) {
             let s = spec(i);
             if matches!(s.op, Op::Grade(_)) && place_of(&s).is_some_and(|p| self.given_up.has(p)) {
@@ -3950,9 +3961,6 @@ impl Builder {
             // Gear this server has no recipe for never comes; nor what is
             // made from a blueprint whose learning was given up.
             // Nor a blueprint, its bench given up.
-            let benchless = (0..OPS)
-                .any(|j| puts_down(spec(j).op, BENCH_ITEM) && self.given_up.has(j))
-                && self.stations(core).tier == 0;
             if benchless && matches!(s.op, Op::Learn(_)) {
                 self.given_up.add(i);
             }

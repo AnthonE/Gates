@@ -85,6 +85,11 @@ const FAR_SAME_M: f32 = 4.0 * FAR_CELL_M;
 /// A body this far from where the coarse map found no way looks again.
 const FAR_MOVED_M: f32 = 4.0 * FAR_CELL_M;
 
+/// A body the grid finds no step from (stood in the crook of two walls,
+/// where every cell about it is one of theirs) backs off to the first that is
+/// not, this long a walk at the most.
+const BACK_OFF_TICKS: u32 = 2 * TICK_HZ;
+
 /// What the trip in hand is for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum TripFor {
@@ -231,6 +236,9 @@ pub struct Route {
     far_from_m: f32,
     /// Where the body stood when the search in hand began.
     far_at: [f32; 2],
+    /// Backing off out of a corner ([`BACK_OFF_TICKS`]): to where, and since
+    /// when.
+    back_off: Option<([f32; 2], u32)>,
     /// The last [`Step::Blocked`]: why, the plan in hand then, and when
     /// ([`Route::blocked_by`]).
     blocked: Option<(&'static str, Option<Plan>, u32)>,
@@ -279,6 +287,7 @@ impl Route {
             far_used: 0,
             far_from_m: 0.0,
             far_at: [0.0; 2],
+            back_off: None,
             blocked: None,
             stats: RouteStats::default(),
         }
@@ -301,6 +310,7 @@ impl Route {
         self.far.clear();
         self.far_for = None;
         self.far_tries = 0;
+        self.back_off = None;
         self.blocked = None;
     }
 
@@ -856,6 +866,19 @@ impl Route {
             return step;
         }
 
+        if let Some((to, at)) = self.back_off {
+            let there = (x.floor(), z.floor()) == (to[0].floor(), to[1].floor());
+            if deck.is_none() && !there && tick.wrapping_sub(at) < BACK_OFF_TICKS {
+                self.last = None;
+                return Step::Walk {
+                    yaw: yaw_toward(to[0] - x, to[1] - z),
+                    sprint: false,
+                    jump: false,
+                };
+            }
+            self.back_off = None;
+        }
+
         let mut next = nav::waypoint(&mut self.path, body.qx, body.qz);
         self.walked |= next.is_some();
         // A path that ran out short of the goal was a leg of it (the goal
@@ -892,6 +915,17 @@ impl Route {
                     self.path.clear();
                     self.last = Some(Plan::NoWay);
                     self.planned_at = Some(tick);
+                    if deck.is_none() && self.nav.expanded - before <= 1 {
+                        if let Some(to) = self.open_ground(core, body, goal) {
+                            self.back_off = Some((to, tick));
+                            self.last = None;
+                            return Step::Walk {
+                                yaw: yaw_toward(to[0] - x, to[1] - z),
+                                sprint: false,
+                                jump: false,
+                            };
+                        }
+                    }
                     return self.block("plan_no_way", tick);
                 }
                 plan => {
@@ -944,6 +978,53 @@ impl Route {
             sprint: hurry,
             jump: self.unstick == Unstick::Jump,
         }
+    }
+
+    /// Ground near by the grid can plan from, the shortest walk to any: walked
+    /// out here with the step the body is predicted by, eight ways.
+    fn open_ground(
+        &mut self,
+        core: &mut ClientCore,
+        body: &EntityState,
+        goal: [f32; 2],
+    ) -> Option<[f32; 2]> {
+        let from = feet(body);
+        let home = (from.0.floor(), from.2.floor());
+        let ahead = yaw_toward(goal[0] - from.0, goal[1] - from.2);
+        const EIGHTH: u16 = 1 << 13;
+        let mut best: Option<(u32, [f32; 2])> = None;
+        for k in 0..8u16 {
+            let mut b = sim_core::movement::Body {
+                qx: body.qx,
+                qy: body.qy,
+                qz: body.qz,
+                qvy: 0,
+                grounded: true,
+            };
+            let frame = sim_core::input::InputFrame {
+                yaw: ahead.wrapping_add(k * EIGHTH),
+                move_z: 127,
+                ..Default::default()
+            };
+            let most = best.map_or(BACK_OFF_TICKS, |b| b.0);
+            let nav = &mut self.nav;
+            let mut cell = home;
+            let found = core.with_ground(|g| {
+                (0..most).find_map(|n| {
+                    sim_core::movement::step(g.seed, g.haven, g.cols, g.occ, &mut b, &frame);
+                    let (x, y, z) = b.at_m();
+                    let now = (x.floor(), z.floor());
+                    let was = std::mem::replace(&mut cell, now);
+                    let stands = was != now
+                        && now != home
+                        && (y - from.1).abs() <= 1.0
+                        && nav.standable(g, from, x, z);
+                    stands.then_some((n, [now.0 + 0.5, now.1 + 0.5]))
+                })
+            });
+            best = found.or(best);
+        }
+        best.map(|b| b.1)
     }
 
     /// Judge the progress window; escalate a stall. True when the ladder
@@ -1405,6 +1486,61 @@ mod tests {
         let ((blind, far), (eyes, near)) = (run(false), run(true));
         assert!(blind > 0 && eyes == 0, "{blind} fell without, {eyes} with");
         assert!(near > 0.9 * far, "{near} m of {far}");
+    }
+
+    /// The crook of THE GATE's wall: every cell about a body in it is the
+    /// wall's, and a founder there failed 38,000 goals in a day. It backs off
+    /// a step and walks home.
+    #[test]
+    fn a_body_in_the_crook_of_a_wall_backs_off_and_goes_home() {
+        use sim_core::input::{InputFrame, BTN_SPRINT};
+        let seed = 20260731;
+        let haven = terrain::haven(seed);
+        let goal = [1705.0, 2151.0];
+        for (sx, sz) in [
+            (1809.0, 2079.0),
+            (1809.4, 2079.4),
+            (1808.6, 2078.6),
+            (1809.4, 2078.6),
+            (1808.6, 2079.4),
+        ] {
+            let mut core = ClientCore::new(seed, 1, 0);
+            let mut body = sim_core::movement::Body::at(seed, &haven, sx, sz);
+            let mut route = Route::new();
+            let mut last = Step::Wait;
+            for tick in 0..90 * TICK_HZ {
+                route.begin_tick();
+                let me = EntityState {
+                    id: 1,
+                    qx: body.qx,
+                    qy: body.qy,
+                    qz: body.qz,
+                    grounded: body.grounded,
+                    ..EntityState::default()
+                };
+                let mut frame = InputFrame::default();
+                last = route.to(&mut core, &me, goal, 1.8, false, tick);
+                if let Step::Walk { yaw, jump, sprint } = last {
+                    frame.yaw = yaw;
+                    frame.move_z = 127;
+                    frame.buttons =
+                        if jump { BTN_JUMP } else { 0 } | if sprint { BTN_SPRINT } else { 0 };
+                }
+                if matches!(last, Step::Blocked | Step::Arrived) {
+                    break;
+                }
+                core.with_ground(|g| {
+                    sim_core::movement::step(g.seed, g.haven, g.cols, g.occ, &mut body, &frame)
+                });
+            }
+            assert_eq!(
+                last,
+                Step::Arrived,
+                "from ({sx}, {sz}): {:?} at {:?}",
+                route.blocked,
+                body.at_m()
+            );
+        }
     }
 
     /// A founder with a load of wood stood at the post of THE GATE's gap

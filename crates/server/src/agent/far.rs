@@ -12,7 +12,8 @@
 //! across: a cell open where its middle is not a face (`face::steep`, the
 //! metre grid's own test), a step between two open where the ground
 //! between them is no steeper than one, and a body on a face sliding down
-//! it as the metre grid lets it. It finds the way round; the route walks it on
+//! it as the metre grid lets it. What fills a cell's middle (a town's wall)
+//! makes it a dear one. It finds the way round; the route walks it on
 //! the metre grid a waypoint at a time. Pieces, rocks and crags are the
 //! metre grid's to see: a waypoint it cannot get to is marked
 //! ([`Far::bar`]) and the way is found again round it.
@@ -61,6 +62,9 @@ const COST_STRAIGHT: u32 = 10;
 const COST_DIAG: u32 = 14;
 const COST_WATER: u32 = 30;
 const COST_CLIMB_PER_M: u32 = 2;
+/// A cell with something in its middle: a town's wall is gone round to its
+/// gap, a tree is no matter. Never shut: a gap can be narrower than a cell.
+const COST_FILLED: u32 = 12 * COST_STRAIGHT;
 /// A way that ends short of the goal is kept only if it ends this much
 /// closer (heuristic units: tenths of a cell).
 const MIN_GAIN: u32 = 3 * COST_STRAIGHT;
@@ -74,6 +78,9 @@ const F_FACE: u8 = 16;
 /// Reached by sliding down a face (or the start): downhill is open from
 /// here, face or not.
 const F_SLIDE: u8 = 32;
+/// Whether something stands in the cell's middle is known, and it does.
+const F_LOOKED: u8 = 64;
+const F_FILLED: u8 = 128;
 const PARENT_NONE: u8 = 8;
 const DIRS: [(i32, i32); 8] = [
     (1, 0),
@@ -315,6 +322,9 @@ impl Far {
                 if yb <= LAND_MIN_H {
                     cost += COST_WATER;
                 }
+                if self.filled(gr, ni) {
+                    cost += COST_FILLED;
+                }
                 if yb > ya {
                     cost += (yb - ya) as u32 * COST_CLIMB_PER_M;
                 }
@@ -333,6 +343,18 @@ impl Far {
                 self.push(key(cost + nh, nh, ni));
             }
         }
+    }
+
+    /// Whether something stands in the middle of the cell: a wall of a town
+    /// or a ruin, a trunk.
+    fn filled(&mut self, gr: &mut Ground, i: usize) -> bool {
+        if self.flags[i] & F_LOOKED == 0 {
+            let [x, z] = self.centre_of(i);
+            let y = self.height(gr, i);
+            let filled = gr.occ.blocks(gr.seed, x, z, y);
+            self.flags[i] |= F_LOOKED | if filled { F_FILLED } else { 0 };
+        }
+        self.flags[i] & F_FILLED != 0
     }
 
     /// The next waypoint, metres, if the way has one left.
