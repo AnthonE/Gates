@@ -565,7 +565,7 @@ fn column(island: &server::lockstep::Island, t: u64) {
 struct Visitor {
     here: bool,
     trail: std::collections::VecDeque<sim_core::movement::Body>,
-    was: (usize, bool, u32),
+    was: (usize, bool, u32, bool),
 }
 
 impl Visitor {
@@ -623,11 +623,12 @@ impl Visitor {
             };
             island.core.push_action(slot, act);
         }
-        let now = (on, run.guest().is_some(), load);
+        let asked = island.core.teams.view(id, tick, |_| (0, 0, 0)).invite != 0;
+        let now = (on, run.guest().is_some(), load, asked);
         if now != self.was {
             self.was = now;
             println!(
-                "person {:.1} min: team of {on}, guest {}, carries {load}",
+                "person {:.1} min: team of {on}, guest {}, carries {load}, invited {asked}",
                 tick as f64 / 1800.0,
                 run.guest().is_some(),
             );

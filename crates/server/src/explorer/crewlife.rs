@@ -24,6 +24,8 @@ const STAND_M: f32 = 2.5;
 /// Somebody this near is asked along; and anybody in earshot is heard.
 const ASK_M: f32 = 15.0;
 const HEAR_M: f32 = 20.0;
+/// A loot run that ends this near a place has been through it.
+const LOOTED_M: f32 = 45.0;
 /// A guard gives its warning from this near, metres.
 const WARN_M: f32 = 16.0;
 /// Stands for the others no longer than this at a time.
@@ -50,6 +52,8 @@ pub(super) struct CrewLife {
     pack: Option<(u32, Pack)>,
     /// What it is handing whoever came along, since when.
     sharing: Option<(u16, u32, u32)>,
+    /// The run whose place it has thought of the crates of.
+    knows: Option<u32>,
     /// Standing for the others since.
     held: Option<u32>,
     /// Who the founder has asked onto the team for this run.
@@ -114,21 +118,18 @@ fn place_name(core: &ClientCore, place: u16) -> Option<&'static str> {
 }
 
 /// Where crew `crew` goes next from `home`: the nearest landmark that keeps
-/// crates, not one of its last two or one its founder has emptied while
-/// there is another.
-fn bound(
-    core: &ClientCore,
-    notes: &Notes,
-    crew: u8,
-    home: [f32; 2],
-    bare: impl Fn([f32; 2]) -> bool,
-) -> Option<Bound> {
+/// crates, one nobody of the village has lately been through, and not one
+/// of its last two, while there is another.
+fn bound(core: &ClientCore, notes: &Notes, crew: u8, home: [f32; 2], tick: u32) -> Option<Bound> {
     loot::places(core.haven())
         .filter(|&(place, at)| landmark(core.haven(), place).is_some() && off(at, home) <= RUN_M)
         .min_by(|a, b| {
-            let key = |p: &(u16, [f32; 2])| (notes.been(crew, p.0) || bare(p.1), off(p.1, home));
+            let key = |p: &(u16, [f32; 2])| {
+                let bare = notes.looted(p.0, tick, loot::EMPTY_TICKS);
+                (bare, notes.been(crew, p.0), off(p.1, home))
+            };
             let (a, b) = (key(a), key(b));
-            a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+            (a.0, a.1).cmp(&(b.0, b.1)).then(a.2.total_cmp(&b.2))
         })
         .map(|(place, at)| Bound { place, at })
 }
@@ -230,8 +231,7 @@ impl Survivor {
         if !notes.may_call(crew, tick) {
             return;
         }
-        let bare = |at| self.loot.bare(at, tick);
-        if let Some(to) = bound(core, notes, crew, home, bare) {
+        if let Some(to) = bound(core, notes, crew, home, tick) {
             let door = crate::agent::shop::toward_gate(core, home, MEET_M);
             notes.call(crew, to, door, tick);
             self.life.invited = 0;
@@ -296,6 +296,44 @@ impl Survivor {
         }
     }
 
+    /// At the place the crew shares out its crates, a player's way: they
+    /// stand where they always stand there, and each goes to its own. What
+    /// is in them, or gone from them, it finds there.
+    pub(super) fn know_place(&mut self, core: &mut ClientCore, tick: u32) {
+        let Some((soc, board)) = self.village() else {
+            return;
+        };
+        let run = board.notes().run(soc.crew_no);
+        if run.leg() != Leg::There || !run.going(soc.me) || self.life.knows == run.called {
+            return;
+        }
+        self.life.knows = run.called;
+        let gate_open = core.arc.gate_open();
+        let (mine, of) = run.turn(soc.me);
+        let (seed, island) = core.island();
+        let k = usize::from(run.to.place).checked_sub(1 + island.haven.minor.len());
+        let Some(mark) = k.and_then(|k| island.haven.marks.get(k)) else {
+            return;
+        };
+        let crates = (0..)
+            .map_while(|k| sim_core::landmark::anchor(mark, k))
+            .skip(mine)
+            .step_by(of);
+        for (x, z, ..) in crates {
+            let (cx, cz) = ((x / CELL_SIZE) as i32, (z / CELL_SIZE) as i32);
+            let slot = island.cache.slot(seed, island.table, island.haven, cx, cz);
+            if let Some(prize) = Prize::of(slot.occupant, gate_open) {
+                self.loot.saw(Spot {
+                    cx: cx as u16,
+                    cz: cz as u16,
+                    slot,
+                    prize,
+                    seen: tick,
+                });
+            }
+        }
+    }
+
     /// A loot run while the crew is at the place is a look round it.
     pub(super) fn crew_place(&self) -> Option<(u16, [f32; 2])> {
         let (soc, board) = self.village()?;
@@ -317,6 +355,13 @@ impl Survivor {
         if goal == Goal::Loot {
             if run.leg() == Leg::There && run.going(soc.me) {
                 notes.spent(soc.crew_no, soc.me);
+            }
+            // The village hears of a place somebody has been through.
+            let here = self.tracks.own().map(|o| [o.pos[0], o.pos[2]]);
+            if let (Some(here), Some(haven)) = (here, &self.haven) {
+                loot::places(haven)
+                    .filter(|&(_, at)| off(at, here) <= LOOTED_M)
+                    .for_each(|(place, _)| notes.loot(place, tick));
             }
         } else if !soc.founder() && (shared || matches!(outcome, Outcome::Failed(_))) {
             self.life.quit = run.called;
@@ -461,7 +506,10 @@ impl Survivor {
         let guest = run.guest();
         let done = guest.is_some_and(|g| self.life.invited == g.id || core.team().has(g.id));
         if done || run.leg() != Leg::Rally {
-            self.end_goal(tick, Outcome::Done);
+            // The invite goes out before the goal that sent it is let go.
+            if self.outbox.is_none() || run.leg() != Leg::Rally {
+                self.end_goal(tick, Outcome::Done);
+            }
             return Intent::IDLE;
         }
         let there = guest.and_then(|g| Some((g.id, self.sighted(core, g.id)?)));
@@ -479,7 +527,6 @@ impl Survivor {
                     |b: &mut [u8]| protocol::encode_action_team(protocol::TEAM_OP_INVITE, id, b);
                 if id != 0 && self.queue(invite) {
                     self.life.invited = id;
-                    self.end_goal(tick, Outcome::Done);
                 }
                 Intent::IDLE
             }

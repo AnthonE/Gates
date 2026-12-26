@@ -58,6 +58,8 @@ const FRESH_TICKS: u32 = 4 * TICK_HZ;
 const GONE_TICKS: u32 = 60 * TICK_HZ;
 /// One run a person in this long.
 pub const GUEST_AGAIN_TICKS: u32 = 60 * MINUTE;
+/// Places kept count of (`loot::places`).
+const PLACES: usize = 64;
 /// People kept count of.
 pub const PEOPLE_MAX: usize = 64;
 /// Two blows this close together are one fight.
@@ -218,6 +220,15 @@ impl Run {
 
     pub fn spent(&self, me: u8) -> bool {
         self.state.spent & bit(me) != 0
+    }
+
+    /// Body `me`'s place among those who set out, and how many they were.
+    pub fn turn(&self, me: u8) -> (usize, usize) {
+        let before = self.state.going & (bit(me) - 1);
+        (
+            before.count_ones() as usize,
+            self.state.going.count_ones().max(1) as usize,
+        )
     }
 
     /// Crewmates come to the meeting place, or out on the run.
@@ -516,6 +527,8 @@ pub struct Notes {
     told: AtomicU32,
     taunted: AtomicU32,
     gate: AtomicU32,
+    /// When one of them last came from a loot run at each place.
+    looted: [AtomicU32; PLACES],
     people: [Row; PEOPLE_MAX],
 }
 
@@ -534,6 +547,7 @@ impl Notes {
             told: AtomicU32::new(0),
             taunted: AtomicU32::new(0),
             gate: AtomicU32::new(0),
+            looted: [const { AtomicU32::new(0) }; PLACES],
             people: [const { Row::new() }; PEOPLE_MAX],
         }
     }
@@ -563,7 +577,10 @@ impl Notes {
         for c in &self.crews {
             c.clear();
         }
-        for w in [&self.told, &self.taunted, &self.gate] {
+        for w in [&self.told, &self.taunted, &self.gate]
+            .into_iter()
+            .chain(&self.looted)
+        {
             w.store(0, SeqCst);
         }
         for r in &self.people {
@@ -622,6 +639,18 @@ impl Notes {
         let been = self.crew(crew).been.load(SeqCst);
         let place = place.wrapping_add(1);
         been as u16 == place || (been >> 16) as u16 == place
+    }
+
+    /// Whether one of the village went through `place` less than `within` ago.
+    pub fn looted(&self, place: u16, tick: u32, within: u32) -> bool {
+        let w = self.looted.get(usize::from(place));
+        lately(w.and_then(when), tick, within)
+    }
+
+    pub fn loot(&self, place: u16, tick: u32) {
+        if let Some(w) = self.looted.get(usize::from(place)) {
+            w.store(stamp(tick), SeqCst);
+        }
     }
 
     pub fn call(&self, crew: u8, to: Bound, home: [f32; 2], tick: u32) {
@@ -987,6 +1016,7 @@ mod tests {
         stand(&n, &[2, 3, 5], 5.0, t, 10);
         assert_eq!(n.run(0).leg(), Leg::Out);
         assert!(n.run(0).going(5) && !n.run(0).going(0));
+        assert_eq!([2, 3, 5].map(|me| n.run(0).turn(me).0), [0, 1, 2]);
 
         let n = called();
         let t = stand(&n, &[2, 3], 5.0, 100, 100);

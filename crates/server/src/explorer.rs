@@ -9473,6 +9473,7 @@ impl Survivor {
             self.memory.travels = self.mind.kind() == SourceKind::External;
             self.look_up(core, body);
             self.look_abroad(core, body, tick);
+            self.know_place(core, tick);
             self.look_crew(core, body, tick);
             let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
             let fire = self.device_near(core, Work::Cook, x, z);
