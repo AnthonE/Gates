@@ -102,6 +102,10 @@ pub const MARK_ROWS: usize = 16;
 /// How long a blow on me, my team or my base is held against whoever
 /// struck it: until then a bare player is no newcomer ([`Track::bare`]).
 pub const GRUDGE_TICKS: u32 = 3 * 60 * TICK_HZ;
+/// How long whoever has killed a person, by the feed, is no newcomer either:
+/// a body that strips to be let be, then strikes first, has that from one of
+/// us and not from everyone in turn.
+pub const KILLER_TICKS: u32 = 30 * 60 * TICK_HZ;
 /// How long whoever struck home is somebody a society may raid back.
 pub const FEUD_TICKS: u32 = 24 * 60 * 60 * TICK_HZ;
 /// Nothing runs or falls faster: a larger difference between two poses is a
@@ -220,8 +224,9 @@ pub struct Track {
     pub wounded: bool,
     pub dead: bool,
     pub sleeping: bool,
-    /// Nothing worn, nothing dangerous in hand and no blow held against
-    /// them ([`Tracks::grudge`]): a newcomer, as far as the eyes can tell.
+    /// Nothing worn, nothing dangerous in hand, no blow held against them
+    /// ([`Tracks::grudge`]) and nobody dead by them lately
+    /// ([`Tracks::on_kill`]): a newcomer, as far as anyone can tell.
     /// Nobody but a kill-on-sight body starts on one.
     pub bare: bool,
     /// Crouched (wire v83): a lower eye and a shorter body to hit.
@@ -389,6 +394,7 @@ pub struct Tracks {
     /// Who struck me, my team or my base. Kept through my own death: the
     /// blow that did it counts.
     grudges: Marks,
+    killers: Marks,
     /// Who struck my team's base, for a day ([`FEUD_TICKS`]).
     feuds: Marks,
     pub stats: TrackStats,
@@ -417,6 +423,7 @@ impl Tracks {
             friends: [0; FRIEND_SLOTS],
             guests: Default::default(),
             grudges: Marks::default(),
+            killers: Marks::default(),
             feuds: Marks::default(),
             stats: TrackStats::default(),
         }
@@ -432,6 +439,7 @@ impl Tracks {
         self.friends = [0; FRIEND_SLOTS];
         self.guests = Default::default();
         self.grudges = Marks::default();
+        self.killers = Marks::default();
         self.feuds = Marks::default();
         self.forget();
     }
@@ -685,6 +693,7 @@ impl Tracks {
                 t.sleeping = s.sleeping;
                 t.bare = t.species == Species::Player
                     && !self.grudges.fresh(t.id, tick, GRUDGE_TICKS)
+                    && !self.killers.fresh(t.id, tick, KILLER_TICKS)
                     && core.worn_of(t.id).items == WornLook::NONE.items
                     && harmless(&core.catalog, t.held);
                 t.crouched = s.crouched;
@@ -871,6 +880,23 @@ impl Tracks {
         }
         self.grudges.mark(id, tick);
         if let Some(r) = self.rows.iter_mut().flatten().find(|r| r.track.id == id) {
+            r.track.bare = false;
+        }
+    }
+
+    /// The feed says `killer` killed a person, here or across the island.
+    pub fn on_kill(&mut self, killer: u32, victim: u32, tick: u32) {
+        let person = |id| id != 0 && Species::of(id) == Species::Player;
+        if killer == victim || killer == self.me || !person(killer) || !person(victim) {
+            return;
+        }
+        self.killers.mark(killer, tick);
+        if let Some(r) = self
+            .rows
+            .iter_mut()
+            .flatten()
+            .find(|r| r.track.id == killer)
+        {
             r.track.bare = false;
         }
     }
@@ -1553,6 +1579,28 @@ mod tests {
         }
         assert!(!held(&t, 2, 40));
         assert!(held(&t, 100, 40) && held(&t, 99 + MARK_ROWS as u32, 40));
+    }
+
+    /// Who has killed a person is no newcomer for half an hour, whatever
+    /// they wear; who died by their own hand or killed a beast still is.
+    #[test]
+    fn who_has_killed_is_no_newcomer() {
+        let known = |t: &Tracks, id, tick| t.killers.fresh(id, tick, KILLER_TICKS);
+        let mut t = Tracks::new();
+        t.reset(1, 1);
+        for (killer, victim) in [
+            (1, 5),
+            (6, 6),
+            (0, 6),
+            (7, mob::mob_id(0)),
+            (mob::mob_id(0), 7),
+        ] {
+            t.on_kill(killer, victim, 10);
+            assert!(!known(&t, killer, 10), "{killer} and {victim}");
+        }
+        t.on_kill(8, 9, 10);
+        assert!(known(&t, 8, 9 + KILLER_TICKS) && !known(&t, 9, 10));
+        assert!(!known(&t, 8, 10 + KILLER_TICKS));
     }
 
     /// An agent sees through no authored wall: a lab's partition, and the
