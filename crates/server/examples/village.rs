@@ -616,7 +616,7 @@ impl Visitor {
                 .push_chat(slot, protocol::ChatMsg { channel, text });
         }
         let on = island.core.teams.team_of(id).len();
-        if on == 0 && tick % 60 == 0 && island.core.wants_action(slot) {
+        if on == 0 && tick.is_multiple_of(60) && island.core.wants_action(slot) {
             let act = protocol::ActionMsg::Team {
                 op: protocol::TEAM_OP_ACCEPT,
                 target: island.seats[0].id,

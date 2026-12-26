@@ -15,6 +15,9 @@ const GUARD_OUT_HP_PCT: u32 = 60;
 /// The least food and water it goes out on: a quarter of an hour, which is
 /// the longest of these, takes an eighth of a whole body's water.
 const OUT_METER_PCT: u32 = 25;
+/// ...and on its crew's run, there and back in half that: what the playbook
+/// breaks off to eat at once it is under way.
+const RUN_METER_PCT: u32 = crate::mind::SCRIPTED_HOST_OUT_PCT;
 
 /// What its crew's run (`agent::company`) asks of this body now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,7 +116,8 @@ pub fn out(s: &Summary) -> Option<(Goal, &'static str)> {
     } else {
         s.current.is_some_and(|c| c.goal == goal)
     };
-    (s.offers(goal) && (going || least >= OUT_METER_PCT)).then_some((goal, why))
+    let enough = if run { RUN_METER_PCT } else { OUT_METER_PCT };
+    (s.offers(goal) && (going || least >= enough)).then_some((goal, why))
 }
 
 /// It is out for one now.
@@ -234,7 +238,8 @@ mod tests {
         assert_eq!(out(&s).map(|p| p.0), Some(Goal::GroupRun));
         s.abroad.company = Some(Due::Loot);
         assert_eq!(out(&s).map(|p| p.0), Some(Goal::Loot));
-        (s.food, s.bushes) = (20, Sighting::default());
+        (s.food, s.bushes) = (18, Sighting::default());
+        assert_eq!(out(&s).map(|p| p.0), Some(Goal::Loot));
         s.bushes.add(5.0, 0);
         assert_eq!(Scripted::default().pick(&s).0, Goal::Forage, "hungry first");
         s.last = Some(crate::mind::Report {

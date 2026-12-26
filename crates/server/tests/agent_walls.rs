@@ -8993,3 +8993,77 @@ fn a_person_goes_along_on_a_run_and_has_a_share_of_it() {
     assert_eq!(carries, 1000, "{}", h.explain());
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
+
+/// The founder's part of a run: whoever said yes is walked up to and asked
+/// onto the team, has its last place while the run is on, and is seen off it
+/// once it is over.
+#[test]
+fn a_founder_brings_a_guest_in_and_sees_them_off() {
+    use server::agent::company::Bound;
+    let at = common::clearing(3);
+    let mind = Mind::inline(Prefer(&[Goal::GroupRun], None), MindConfig::default()).unwrap();
+    let opts = in_a_crew(0);
+    let notes = opts.society.unwrap().board.unwrap().notes();
+    let mut h = Harness::with_opts(false, at, mind, opts);
+    h.with_stranger();
+    (h.puppet_id, h.puppet_slot) = (STRANGER, STRANGER_SLOT);
+    let start = feet(&h);
+    let by = [start[0] + 12.0, start[1]];
+    let stand = |h: &mut Harness, secs: u32| {
+        for _ in 0..secs * TICK_HZ {
+            h.puppet_at(by[0], by[1], 0, Default::default(), false);
+            h.step();
+        }
+    };
+    let to = Bound {
+        place: 1,
+        at: [start[0], start[1] - 300.0],
+    };
+    stand(&mut h, 3);
+    notes.call(0, to, start, h.tick);
+    stand(&mut h, 5);
+    let on = |h: &Harness| h.shard.teams.team_of(STRANGER).len();
+    assert!(notes.yes(0, STRANGER, 77, by, h.tick));
+    stand(&mut h, 15);
+    let ask = ActionMsg::Team {
+        op: protocol::TEAM_OP_ACCEPT,
+        target: ID,
+    };
+    h.puppet_act(ask);
+    stand(&mut h, 3);
+    assert_eq!(on(&h), 2, "{}", h.explain());
+    // The run still on, they stay; nobody else came, and it is called off.
+    stand(&mut h, 60);
+    assert_eq!(on(&h), 2, "{:?}", notes.run(0));
+    stand(
+        &mut h,
+        server::agent::company::RALLY_OFF_TICKS / TICK_HZ - 60,
+    );
+    assert_eq!(on(&h), 0, "{:?} {}", notes.run(0), h.explain());
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// A person who strikes one of the crew is remembered for it: no run takes
+/// them, whoever they ask.
+#[test]
+fn a_person_who_strikes_a_guard_is_off_its_crews_runs() {
+    let (mut h, home, board) = a_talking_guard();
+    let notes = board.notes();
+    h.with_stranger();
+    (h.puppet_id, h.puppet_slot) = (STRANGER, STRANGER_SLOT);
+    let bat = common::stack(&common::content(), "item.bat");
+    h.puppet_at(home[0], home[1] - 6.0, 0, bat, false);
+    h.step();
+    let key = server::agent::company::who(h.bot.core().unwrap(), STRANGER);
+    assert!(notes.welcome(key, h.tick));
+    // From behind it is nobody's blow until the guard has turned to see.
+    for _ in 0..30 * TICK_HZ {
+        h.puppet_step(bat);
+        h.step();
+        if !notes.welcome(key, h.tick) {
+            break;
+        }
+    }
+    assert!(!notes.welcome(key, h.tick), "{:?}", notes.recall(key));
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}

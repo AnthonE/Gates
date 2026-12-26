@@ -5397,6 +5397,27 @@ mod tests {
     /// Heard lines reach an external source labelled the way a player's
     /// chat log labels them, the ring keeps the newest, and none of it is
     /// in the observation.
+    /// Whoever came along on a crew's run is on its team for that and gives
+    /// it no orders, nor its doors a code; a teammate does.
+    #[test]
+    fn a_guest_on_the_team_gives_no_orders() {
+        for (guest, taken) in [(0, true), (7, false)] {
+            let mut s = Summary::EMPTY;
+            s.team.mates = 1;
+            s.abroad.guest = guest;
+            let line = |text| HeardLine {
+                from: 7,
+                ..heard(protocol::Channel::Team, text, false)
+            };
+            s.heard.push(line("follow me"));
+            s.heard.push(line("the code is 1234"));
+            let mut mind = Scripted::default();
+            mind.hear(&s);
+            assert_eq!(mind.standing.is_some(), taken);
+            assert_eq!(mind.code.is_some(), taken);
+        }
+    }
+
     #[test]
     fn heard_lines_are_labelled_capped_and_kept_out_of_the_observation() {
         let line = |from: u32, text: &str| HeardLine {

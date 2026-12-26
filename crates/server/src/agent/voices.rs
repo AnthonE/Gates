@@ -304,4 +304,66 @@ mod tests {
         assert_eq!(both.own(Cue::Greet).len(), 2);
         assert_eq!(both.own(Cue::Bye), ["D."]);
     }
+
+    /// What the villages say, and the plain lines: every cue, and never a
+    /// word of what the island keeps to itself (docs/WORLD.md §11).
+    /// `ops/test_personas.py` holds the files to the same.
+    #[test]
+    fn the_villages_have_a_line_for_everything_and_keep_the_islands_secret() {
+        const UNSAID: [&str; 31] = [
+            "si",
+            "ai",
+            "agi",
+            "artificial",
+            "intelligence",
+            "machine",
+            "machines",
+            "simulation",
+            "simulated",
+            "resurrect",
+            "resurrection",
+            "pilot",
+            "pilots",
+            "mecha",
+            "gundam",
+            "colony",
+            "space",
+            "orbit",
+            "alignment",
+            "earth",
+            "underground",
+            "underneath",
+            "beneath",
+            "below",
+            "buried",
+            "bunker",
+            "factory",
+            "experiment",
+            "research",
+            "facepunch",
+            "secret",
+        ];
+        let kept = |l: &str| {
+            let mut words = l.split(|c: char| !c.is_ascii_alphanumeric());
+            words.all(|w| !UNSAID.contains(&w.to_ascii_lowercase().as_str()))
+        };
+        assert!(!kept("What is beneath the Ziggurat?") && kept("Hands empty, please."));
+        for cue in Cue::ALL {
+            assert!(cue.plain().is_none_or(kept), "{cue:?}");
+        }
+        for crew in ["millers", "thatchers"] {
+            let file = format!(
+                "{}/../../ops/personas/{crew}.toml",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let cast = crate::character::Cast::load(std::path::Path::new(&file)).unwrap();
+            let lines = cast.for_body("X-2", None, true).lines;
+            for cue in Cue::ALL {
+                assert!(!lines.own(cue).is_empty(), "{crew} {cue:?}");
+                for l in lines.own(cue) {
+                    assert!(kept(l), "{crew}: {l}");
+                }
+            }
+        }
+    }
 }

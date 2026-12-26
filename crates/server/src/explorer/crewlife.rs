@@ -33,6 +33,8 @@ const HOLD_TICKS: u32 = 45 * TICK_HZ;
 /// A share is handed over within this long, to someone this near.
 const SHARE_TICKS: u32 = 45 * TICK_HZ;
 const SHARE_M: f32 = 25.0;
+/// A walk to the meeting place that found no way is tried again after this.
+const LOST_TICKS: u32 = 20 * TICK_HZ;
 /// Somebody on the team who is none of theirs is let go after this.
 const ODD_TICKS: u32 = 60 * TICK_HZ;
 /// The founder comes back to the door for a guest from this near.
@@ -54,6 +56,8 @@ pub(super) struct CrewLife {
     sharing: Option<(u16, u32, u32)>,
     /// The run whose place it has thought of the crates of.
     knows: Option<u32>,
+    /// It found no way to the meeting place.
+    lost: Option<u32>,
     /// Standing for the others since.
     held: Option<u32>,
     /// Who the founder has asked onto the team for this run.
@@ -248,7 +252,11 @@ impl Survivor {
         here: [f32; 2],
         tick: u32,
     ) -> Option<Due> {
-        if !run.on() || self.life.quit == run.called {
+        let lost = self
+            .life
+            .lost
+            .is_some_and(|at| tick.wrapping_sub(at) < LOST_TICKS);
+        if !run.on() || self.life.quit == run.called || (lost && run.leg() == Leg::Rally) {
             return None;
         }
         if soc.founder() {
@@ -363,6 +371,9 @@ impl Survivor {
                     .filter(|&(_, at)| off(at, here) <= LOOTED_M)
                     .for_each(|(place, _)| notes.loot(place, tick));
             }
+        } else if run.leg() == Leg::Rally && matches!(outcome, Outcome::Failed(_)) {
+            // No way there from here: from somewhere else, in a while.
+            self.life.lost = Some(tick);
         } else if !soc.founder() && (shared || matches!(outcome, Outcome::Failed(_))) {
             self.life.quit = run.called;
             self.memory.abroad.company = None;
@@ -826,6 +837,15 @@ impl Survivor {
     /// that waits for the convoys, at the beasts; and who has had their
     /// hello from a crewmate.
     fn watch_people(&mut self, core: &ClientCore, notes: &Notes, tick: u32) {
+        // A first blow is felt before its swing is seen, and one from behind
+        // before the eyes are round: whose it was, a moment later.
+        if let (Some((when, away)), Some(own)) = (self.last_hurt, self.tracks.own()) {
+            if tick.wrapping_sub(when) <= TICK_HZ {
+                let toward = away.wrapping_add(1 << 15);
+                let by = combat::striker(&self.tracks, &self.book, own.pos, toward, tick);
+                self.struck_by(core, by.unwrap_or(0), tick);
+            }
+        }
         let foe = self
             .combat
             .foe()
