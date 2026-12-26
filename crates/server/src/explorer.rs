@@ -2760,7 +2760,9 @@ impl Survivor {
         }
         self.reload(core, tick, calm && !self.combat.engaged());
         self.route.rush = self.running_in();
-        if self.in_the_open() {
+        if self.combat.mode() == Mode::Engage {
+            self.rearm(core, tick);
+        } else if self.in_the_open() {
             self.strip(core, tick);
         } else if !self.rearm(core, tick) {
             self.dress(core, tick, calm && !self.combat.engaged());
@@ -4367,10 +4369,14 @@ impl Survivor {
     /// first of all and whoever is about. True while one is on its way.
     fn rearm(&mut self, core: &ClientCore, tick: u32) -> bool {
         const NONE: u16 = sim_core::gather::NO_ITEM;
-        // The slot taken, or the gun gone from the pack: no longer owed.
         let pack = |item: u16| {
             (HOTBAR_SLOTS..INV_SLOTS).find(|&i| core.inv[i].count > 0 && core.inv[i].item == item)
         };
+        // What it is about to put down stands on the belt meanwhile.
+        let placing = matches!(
+            self.goal(),
+            Some(Goal::Bag | Goal::AddBox | Goal::Warm | Goal::Cook | Goal::KeepShop)
+        );
         let due = self
             .dressed_at
             .is_none_or(|at| tick.wrapping_sub(at) >= STRIP_TICKS);
@@ -4379,10 +4385,15 @@ impl Survivor {
             if item == NONE {
                 continue;
             }
-            let Some(from) = pack(item).filter(|_| core.inv[slot].count == 0) else {
+            // Gone from the pack: no longer owed. Its slot taken meanwhile,
+            // the whole stack there changes places with it.
+            let Some(from) = pack(item) else {
                 self.belt_was[slot] = NONE;
                 continue;
             };
+            if placing && core.inv[slot].count > 0 {
+                continue;
+            }
             let ready = due
                 && !self.wrapping(tick)
                 && self.awaiting.is_none()
@@ -15629,6 +15640,17 @@ mod tests {
             assert_ne!(did, Err(0));
         }
         assert!(rounds(&bot));
+        // The gun's slot was taken: it changes places back, whole stacks.
+        let at = |k: u32| 1000 + k * STRIP_TICKS;
+        let taken = bot.core.as_ref().unwrap().inv[2].item;
+        assert_ne!(taken, 4);
+        bot.goal = None;
+        let back = moved(&mut bot, |b, c| assert!(b.rearm(c, at(0))));
+        assert_eq!(back.unwrap().unwrap().1, (CONT_SELF, 2));
+        let core = bot.core.as_ref().unwrap();
+        assert_eq!(core.inv[2].item, 4);
+        assert!(core.inv[HOTBAR_SLOTS..].iter().any(|s| s.item == taken));
+        assert_eq!(moved(&mut bot, |b, c| assert!(!b.rearm(c, at(1)))), None);
     }
 
     /// A suit is not asked for over the tunic it fills, nor a tunic made

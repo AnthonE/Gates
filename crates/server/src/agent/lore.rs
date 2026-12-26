@@ -713,7 +713,8 @@ fn on_first_flight(zig: &Ziggurat, x: f32, feet: f32, z: f32) -> bool {
     }
     let (lx, lz) = sim_core::kit::to_local(&zig.placed(), x, z);
     let up = feet - zig.floor_y;
-    lx.abs() <= 3.5 && (-39.5..=-32.0).contains(&lz) && up > 0.4 && up < 6.0
+    // Above the first tread, which the route does walk.
+    lx.abs() <= 3.5 && (-39.5..=-32.0).contains(&lz) && up > 0.6 && up < 6.0
 }
 
 /// Straight to `to`, within `stop`; `None` once there.
@@ -1153,6 +1154,7 @@ impl ExitJob {
             self.out = None;
             if !up || !descend {
                 self.down = None;
+                self.progress = Progress::default();
                 return None;
             }
             // Off the crown by the top of its stairs, and off a ledge no

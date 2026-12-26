@@ -133,6 +133,8 @@ pub const NO_HARM_TICKS: u32 = 20 * TICK_HZ;
 pub const SHUN_MAX: usize = 4;
 /// A wolf closing inside this is already attacking.
 pub const WOLF_ALARM_M: f32 = 10.0;
+/// ...and standing this near past its bite's reach, it is at me already.
+const BITTEN_SLACK_M: f32 = 1.5;
 /// A player with a swung weapon out, facing me and stepping in on me from
 /// within this past its reach, is already attacking once it has kept at
 /// it this long: about the time it takes to tell someone coming at me
@@ -1125,7 +1127,20 @@ impl Combat {
                 let fired = self.under_fire();
                 self.back_away(core, body, tracks, route, tick, fired)
             }
-            Mode::Escape => self.back_away(core, body, tracks, route, tick, true),
+            Mode::Escape => {
+                // What has caught up with me is turned on, not backed away
+                // from a bite at a time.
+                let caught = |id: &u32| {
+                    tracks.get(*id).is_some_and(|t| {
+                        let odds = odds(t, kit, crowd(tracks, t.id, me, tick));
+                        odds.caught && on_me(t, me, flat(me, t.pos), odds.their_reach, tick)
+                    })
+                };
+                if let Some(id) = self.attacker(tracks, kit, me, tick).filter(caught) {
+                    return self.answer(core, body, tracks, route, kit, id, tick);
+                }
+                self.back_away(core, body, tracks, route, tick, true)
+            }
             Mode::Engage => self.fight(core, body, tracks, route, kit, tick),
         }
     }
@@ -1527,7 +1542,7 @@ impl Combat {
         // not got away from on foot, and one hurt enough goes first.
         let run = match self.tactic(&t, &odds, kit, others, me, d, tick) {
             Some(c) => c == TACTIC_RUN,
-            None => odds.losing && !(odds.caught && on_me(&t, me, d, tick)),
+            None => odds.losing && !(odds.caught && on_me(&t, me, d, odds.their_reach, tick)),
         };
         if !stand && (self.temperament == Temperament::Passive || run || out_shot) {
             self.flee_from(&t, odds.ranged, kit.book, me, tick);
@@ -1790,7 +1805,7 @@ impl Combat {
         let unarmed = kit.melee.is_none() && kit.ranged.is_none();
         let run = match self.tactic(&t, &odds, kit, others, me, d, tick) {
             Some(c) => c == TACTIC_RUN,
-            None => odds.losing && !(odds.caught && on_me(&t, me, d, tick)),
+            None => odds.losing && !(odds.caught && on_me(&t, me, d, odds.their_reach, tick)),
         };
         if unarmed || run || (odds.ranged && d > CHARGE_M && kit.ranged.is_none()) {
             self.flee_from(&t, odds.ranged, kit.book, me, tick);
@@ -3116,10 +3131,13 @@ pub fn tactics_features(
     x
 }
 
-/// It bit a moment ago, or is coming in: the fight is here, wanted or not.
-fn on_me(t: &Track, me: [f32; 3], d: f32, tick: u32) -> bool {
+/// It bit a moment ago, is coming in, or stands where its bite lands: the
+/// fight is here, wanted or not.
+fn on_me(t: &Track, me: [f32; 3], d: f32, reach: f32, tick: u32) -> bool {
     let bit = |at: u32| tick.wrapping_sub(at) < ALARM_TICKS;
-    t.last_swing.is_some_and(bit) || (d < WOLF_ALARM_M && closing(t, me, d))
+    t.last_swing.is_some_and(bit)
+        || d <= reach + BITTEN_SLACK_M
+        || (d < WOLF_ALARM_M && closing(t, me, d))
 }
 
 /// The sum, on the wiki's numbers: blows to win each way, reaches, and what
@@ -3392,6 +3410,40 @@ mod tests {
         book.set_tier(0);
         assert_eq!(blows(&book, MOB_PIG, 0, 35), (2, false));
         assert_eq!(blows(&book, MOB_WOLF, 0, 100).0, 3);
+    }
+
+    /// Backing off from a wolf that has caught it up, a body turns on it; from
+    /// one still well off, unaware or not yet come, it goes on. The wolf
+    /// stands still to bite, so it is not its coming on that says so.
+    #[test]
+    fn a_wolf_that_catches_up_is_turned_on() {
+        use sim_core::mob::mob_id;
+        let book = book();
+        let kit = Kit {
+            hp: 45,
+            ..spear_kit(&book, Town::NONE)
+        };
+        let mut core = ClientCore::new(20260731, 1, 0);
+        let mut route = Route::new();
+        let body = EntityState {
+            id: 1,
+            ..EntityState::default()
+        };
+        let wolf = mob_id(0);
+        for (off, turns) in [(1.6, true), (25.0, false)] {
+            let mut combat = Combat::new(Temperament::Defensive);
+            let mut tracks = Tracks::new();
+            tracks.place([0.0; 3]);
+            tracks.stand(wolf, [0.0, 0.0, off], true);
+            // A second one about: the sum says the fight is lost.
+            tracks.stand(mob_id(2), [6.0, 0.0, 20.0], true);
+            combat.flee(8, yaw_toward(0.0, -1.0));
+            combat.on_hurt(9, yaw_toward(0.0, -1.0));
+            assert_eq!(combat.mode(), Mode::Escape);
+            combat.assess(&mut core, &body, &tracks, &mut route, &kit, 10);
+            let engaged = combat.mode() == Mode::Engage;
+            assert_eq!(engaged, turns, "{off} m off");
+        }
     }
 
     /// Bitten by a wolf and all but done for, a body with a bat stands and

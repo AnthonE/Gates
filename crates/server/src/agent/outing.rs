@@ -136,10 +136,14 @@ pub fn heli(s: &Summary) -> Option<(Goal, &'static str)> {
         .current
         .map(|c| c.goal)
         .filter(|&g| at_it(g) && s.offers(g));
-    let goal = if s.abroad.sheltered {
+    let goal = if !s.abroad.sheltered {
+        Some(Goal::GoHome).filter(|&g| s.offers(g))
+    } else if s.abroad.indoors {
         on.or(Some(Goal::Wait))
     } else {
-        Some(Goal::GoHome).filter(|&g| s.offers(g))
+        // A card room or a lab: nowhere to sit it out, and out of its sight
+        // whatever it is at in there.
+        None
     };
     goal.map(|g| (g, "scripted: the helicopter is about, staying in"))
 }
@@ -307,6 +311,9 @@ mod tests {
             assert_eq!(heli(&s), None, "on its plot, and no roof on it");
             s.abroad.sheltered = true;
             assert_eq!(heli(&s).map(|p| p.0), Some(Goal::Wait));
+            s.abroad.indoors = false;
+            assert_eq!(heli(&s), None, "in a card room");
+            s.abroad.indoors = true;
             s.current = Some(crate::mind::Report {
                 goal: Goal::Stash,
                 outcome: Outcome::Running,
