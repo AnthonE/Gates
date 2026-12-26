@@ -713,8 +713,8 @@ fn on_first_flight(zig: &Ziggurat, x: f32, feet: f32, z: f32) -> bool {
     }
     let (lx, lz) = sim_core::kit::to_local(&zig.placed(), x, z);
     let up = feet - zig.floor_y;
-    // Above the first tread, which the route does walk.
-    lx.abs() <= 3.5 && (-39.5..=-32.0).contains(&lz) && up > 0.6 && up < 6.0
+    // Above the first treads, which the route does walk across.
+    lx.abs() <= 3.5 && (-39.5..=-32.0).contains(&lz) && up > 1.55 && up < 6.0
 }
 
 /// Straight to `to`, within `stop`; `None` once there.

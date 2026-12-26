@@ -4606,13 +4606,9 @@ impl Scripted {
         }
         // Survive now. The fight reflex answers blows on its own; the
         // policy only calls a retreat once staying would be the end.
-        // From a wolf at its heels there is no going: the reflex stands.
         let threat = s.players.count > 0 || s.animals.count > 0;
-        let mauled = s.threats().first().is_some_and(|t| {
-            t.arms == Arms::Teeth && matches!(t.range, Range::Close | Range::Near)
-        });
         let hp = pct(s.hp, s.hp_max);
-        if s.hits > 0 && threat && !mauled && hp < k.flee_hp_pct && s.offers(Goal::Flee) {
+        if s.hits > 0 && threat && hp < k.flee_hp_pct && s.offers(Goal::Flee) {
             return (Goal::Flee, "scripted: badly hurt with a body in view");
         }
         // One it remembers killing it is here: a lesser wound is enough to
@@ -7232,14 +7228,13 @@ mod tests {
 
     /// Cold and with the cloth for it, a body makes itself something to wear
     /// before it sits by any fire, but not in front of trouble; a crewmate
-    /// with its bag down dresses whatever the weather. A wolf at its heels is
-    /// stood up to, not run from.
+    /// with its bag down dresses whatever the weather.
     #[test]
-    fn the_playbook_dresses_and_stands_up_to_wolves() {
+    fn a_bare_body_makes_itself_something_to_wear() {
         let mut scripted = Scripted::default();
         let mut s = settled_body();
         let gloves = name(CLOTHES[1]);
-        for g in [Goal::Explore, Goal::Warm, Goal::Craft(gloves), Goal::Flee] {
+        for g in [Goal::Explore, Goal::Warm, Goal::Craft(gloves)] {
             s.offer(g);
         }
         (s.craftable[0], s.craftable_len) = (gloves, 1);
@@ -7247,11 +7242,6 @@ mod tests {
         assert_eq!(scripted.pick(&s).0, Goal::Craft(gloves));
         s.threats_len = 1;
         assert_ne!(scripted.pick(&s).0, Goal::Craft(gloves));
-        (s.hp, s.hits) = (20, 1);
-        s.animals.add(3.0, 0);
-        assert_eq!(scripted.pick(&s).0, Goal::Flee);
-        s.threats[0].arms = Arms::Teeth;
-        assert_ne!(scripted.pick(&s).0, Goal::Flee);
         // Its cloth is its base's, unless it is somebody else's base.
         let mut s = settled_body();
         s.offer(Goal::Craft(gloves));
