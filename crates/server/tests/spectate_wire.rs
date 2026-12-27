@@ -172,8 +172,10 @@ async fn a_watcher_sees_what_the_agent_sees() {
                 ours.insert(t, e);
             }
             let common = ours.keys().filter(|t| theirs.contains_key(t)).count();
+            // The names come a batch a tick, for the last second or so.
             if walked > 150
                 && common > 40
+                && watcher.core.catalog == agent.core.catalog
                 && watcher.core.inv == agent.core.inv
                 && watcher.core.hp == agent.core.hp
             {
@@ -224,14 +226,17 @@ async fn a_watcher_sees_what_the_agent_sees() {
     let n = protocol::encode_chat(b"hello, watchers", protocol::Channel::Global, &mut b).unwrap();
     agent.send_action(&b[..n]).expect("the agent speaks");
     let (mut heard, mut echoed) = (None, None);
+    // The agent's own line, not the house's greeting seven seconds after a
+    // join, which a busy machine can reach first.
+    let own = |c: &mut client_core::core::ClientCore| c.pop_chat().filter(|(who, _, _)| *who == id);
     tokio::time::timeout(Duration::from_secs(10), async {
         while heard.is_none() || echoed.is_none() {
             frame(&mut [&mut agent, &mut watcher]).await;
             if echoed.is_none() {
-                echoed = agent.core.pop_chat();
+                echoed = own(&mut agent.core);
             }
             if heard.is_none() {
-                heard = watcher.core.pop_chat();
+                heard = own(&mut watcher.core);
             }
         }
     })

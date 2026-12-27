@@ -35,7 +35,7 @@ use sim_core::build::BUILD_CELL_M;
 use sim_core::input::{InputFrame, BTN_PRIMARY, BTN_SPRINT};
 use sim_core::limits::{DATAGRAM_BUDGET_BYTES, MAX_BUILD_LEVELS, MAX_INPUT_FRAMES, TICK_HZ};
 use sim_core::movement::POS_XZ_Q;
-use sim_core::ranged::{REFUSE_RL_BUSY, REFUSE_RL_EMPTY};
+use sim_core::ranged::{REFUSE_RL_BUSY, REFUSE_RL_EMPTY, REFUSE_RL_FULL};
 use sim_core::rng::Pcg32;
 use sim_core::terrain::Haven;
 use sim_core::world::Command;
@@ -84,7 +84,11 @@ pub struct BotReport {
     /// reload lane in `run_bot` for why the first ask after a dry click
     /// cannot succeed.
     pub reloads_busy: u64,
-    /// Asks refused for a reason that is neither dry nor busy.
+    /// Asks that found a full magazine, once one had been filled. A bot
+    /// changes slot every tick and each slot's gun keeps its own rounds, so
+    /// the gun in hand when the ask lands need not be the one that clicked.
+    pub reloads_full: u64,
+    /// Asks refused for a reason that is none of those.
     pub reloads_refused: u64,
 
     // ---- what this client actually cost the wire (NOW.md §0q item 4) -----
@@ -240,8 +244,10 @@ struct EventTally {
     /// side computed: a partial fill off a nearly empty pack is the case
     /// that makes them differ, and it is the one worth counting.
     rounds_loaded: AtomicU64,
-    /// Reloads refused for a reason that is neither dry nor busy — full,
-    /// wrong hand, no rounds. The lane stops asking on these.
+    /// Reloads that met a gun already filled ([`BotReport::reloads_full`]).
+    reloads_full: AtomicU64,
+    /// Reloads refused for any other reason — wrong hand, no rounds, or full
+    /// before anything was ever filled. The lane stops asking on these.
     reloads_refused: AtomicU64,
     /// Where hearths stand, `(cx, cz, level)`, off the event lane — the
     /// join's `DeploySync` and every `DeployPlaced` since — so an owner never
@@ -391,6 +397,7 @@ impl EventTally {
             let c = match *reason as u32 {
                 REFUSE_RL_EMPTY => &self.dry_clicks,
                 REFUSE_RL_BUSY => &self.reloads_busy,
+                REFUSE_RL_FULL if self.reloads.load(Ordering::Relaxed) > 0 => &self.reloads_full,
                 _ => &self.reloads_refused,
             };
             c.fetch_add(1, Ordering::Relaxed);
@@ -1367,7 +1374,10 @@ async fn run_bot_inner(
                 let busy = tally.reloads_busy.load(Ordering::Relaxed);
                 let asks = tally.dry_clicks.load(Ordering::Relaxed) + busy;
                 let fills = tally.reloads.load(Ordering::Relaxed);
-                let answered = busy + fills + tally.reloads_refused.load(Ordering::Relaxed);
+                let answered = busy
+                    + fills
+                    + tally.reloads_full.load(Ordering::Relaxed)
+                    + tally.reloads_refused.load(Ordering::Relaxed);
                 if fills > fills_seen {
                     fills_seen = fills;
                     asks_answered = asks;
@@ -1712,6 +1722,7 @@ async fn run_bot_inner(
     report.reloads_confirmed = tally.reloads.load(Ordering::Relaxed);
     report.rounds_loaded = tally.rounds_loaded.load(Ordering::Relaxed);
     report.reloads_busy = tally.reloads_busy.load(Ordering::Relaxed);
+    report.reloads_full = tally.reloads_full.load(Ordering::Relaxed);
     report.reloads_refused = tally.reloads_refused.load(Ordering::Relaxed);
     Ok(report)
 }

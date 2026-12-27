@@ -123,15 +123,16 @@ impl PaceLead {
 }
 
 /// How long the accept loop will keep draining the save ring after a
-/// shutdown is signalled, waiting for the sim thread's final flush: 200
-/// tries × 5 ms = 1 s.
+/// shutdown is signalled, waiting for the sim thread's final flush: 1,600
+/// tries × 5 ms = 8 s, inside the 10 of `bin/shard.rs`'s `SHUTDOWN_WAIT`.
 ///
 /// A backstop and not the mechanism. The real exit is `save_rx` being
 /// *abandoned* — the sim thread dropping its producer, which is exact — and
 /// this only bounds the case where the sim thread is wedged rather than
-/// finishing. A shutdown that takes a second is a shutdown; one that hangs
-/// forever is a deploy that never completes.
-const SHUTDOWN_DRAIN_TRIES: u32 = 200;
+/// finishing. The flush puts the standings, the achievements and the side
+/// files on disk before the first player's record, so a second is not enough
+/// on a busy disk; one that hangs forever is a deploy that never completes.
+const SHUTDOWN_DRAIN_TRIES: u32 = 1_600;
 
 /// UDP socket buffer we ask the OS for, both directions
 /// (`NETCODE.md` §2.2). quinn's README is explicit that its one socket

@@ -707,6 +707,14 @@ fn rotation_keeps_the_directory_inside_its_bound() {
             limits.max_bytes
         );
     }
+    // The newest segment outlives the pruning only while it is small, and how
+    // the writer cut the last 500 rows up is up to the machine. Twenty more
+    // end the log in a segment that always is.
+    let total = total + 20;
+    for t in total - 20..total {
+        tap.offer(row(t, 500 + (t % 7) as u32, 7), &stats);
+    }
+    wait_written(&log, total);
     close(tap, &mut log);
     assert_eq!(
         ShardStats::get(&stats.trust_ring_drops),
