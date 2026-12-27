@@ -400,6 +400,70 @@ pub fn client_endpoint(server: &str, cert_hash: Option<&str>) -> Result<Endpoint
     }
 }
 
+/// How often one join is dialled before its failure is shown.
+#[cfg(feature = "native")]
+const DIAL_TRIES: u32 = 4;
+
+/// Dial `url`, and again if the transport under both ends hung up before the
+/// shard heard a word of ours ([`transport_hung_up`]). `redials` counts the
+/// extra tries, so a gate can tell a busy box from a shard that seats nobody.
+///
+/// `wtransport` reads a peer's first control frame in a branch of a `select!`
+/// that starts over whenever another branch fires. A frame that arrives in two
+/// packets with anything between them (a lost packet does it, or a busy
+/// machine) is then read from its middle: a healthy join is closed as
+/// malformed (261, 263), or waits for settings already eaten until the shard's
+/// handshake deadline ends it with an empty goodbye. About one join in a
+/// thousand at 1 to 3% loss.
+#[cfg(feature = "native")]
+pub async fn dial(
+    endpoint: &Endpoint<Client>,
+    url: &str,
+    redials: &mut u32,
+) -> Result<wtransport::Connection, String> {
+    let mut gap = std::time::Duration::from_millis(40);
+    for left in (0..DIAL_TRIES).rev() {
+        match endpoint.connect(url).await {
+            Ok(connection) => return Ok(connection),
+            Err(e) if left > 0 && transport_hung_up(&e) => {
+                *redials += 1;
+                tokio::time::sleep(gap).await;
+                gap *= 2;
+            }
+            Err(e) => return Err(format!("connect: {e}")),
+        }
+    }
+    unreachable!("the last try returns")
+}
+
+/// Did the transport hang up, rather than the shard answer?
+#[cfg(feature = "native")]
+fn transport_hung_up(e: &wtransport::error::ConnectingError) -> bool {
+    use wtransport::error::{ConnectingError, ConnectionError};
+    match e {
+        ConnectingError::ConnectionError(ConnectionError::ApplicationClosed(close)) => {
+            closed_by_transport(close.code().into_inner(), close.reason())
+        }
+        // The same hang-up before the keys are confirmed, when QUIC may only
+        // say that the application closed. The library shows its words alone.
+        ConnectingError::ConnectionError(ConnectionError::ConnectionClosed(close)) => {
+            close.to_string()
+                == wtransport::quinn::TransportErrorCode::APPLICATION_ERROR.to_string()
+        }
+        // This end's library lost its place in the shard's frame the same way.
+        ConnectingError::ConnectionError(ConnectionError::LocalH3Error(_)) => true,
+        _ => false,
+    }
+}
+
+/// A refusal of ours is a small code (`protocol::REFUSE_*`) with its text
+/// beside it, and it is an answer: never dialled again. The transport's own
+/// codes are HTTP/3's, from 0x100, and a join that hung ends as 0 with no text.
+#[cfg(feature = "native")]
+fn closed_by_transport(code: u64, reason: &[u8]) -> bool {
+    (0x0100..=0x01ff).contains(&code) || (code == 0 && reason.is_empty())
+}
+
 /// What the session hands a renderer each frame. Deliberately small: the
 /// renderer reads the core, it does not own it.
 pub struct Frame {
@@ -658,10 +722,7 @@ impl Session {
             return Err(format!("{server:?} is not a server address (host:port)").into());
         }
         let url = format!("https://{server}");
-        let connection = endpoint
-            .connect(&url)
-            .await
-            .map_err(|e| format!("connect: {e}"))?;
+        let connection = dial(endpoint, &url, &mut 0).await?;
 
         let opening = connection
             .open_bi()
@@ -1458,6 +1519,32 @@ impl Session {
 mod tests {
     use super::is_loopback_host;
     use crate::net::{drain_datagram, drain_lane};
+
+    /// The shard's own refusals are answers and are shown at once: dialling
+    /// one again would only ask a full shard, or a ban, a second time.
+    #[cfg(feature = "native")]
+    #[test]
+    fn only_the_transport_hanging_up_is_dialled_again() {
+        let mut answers = 0;
+        for code in 0..=u8::MAX {
+            if let Some(text) = protocol::refuse_text(code) {
+                answers += 1;
+                assert!(
+                    !super::closed_by_transport(code.into(), text.as_bytes()),
+                    "REFUSE code {code} is the shard answering"
+                );
+            }
+        }
+        assert!(
+            answers > protocol::REFUSE_ADMIN as u32,
+            "every code was read"
+        );
+        // What the library says when it reads a split frame from its middle.
+        assert!(super::closed_by_transport(0x105, b""), "FRAME_UNEXPECTED");
+        assert!(super::closed_by_transport(0x107, b""), "EXCESSIVE_LOAD");
+        // What the shard's handshake deadline leaves of a join that hung.
+        assert!(super::closed_by_transport(0, b""));
+    }
 
     #[test]
     fn event_observer_receives_accepted_bytes_in_order_and_preserves_hud_state() {

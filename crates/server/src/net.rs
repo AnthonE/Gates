@@ -6425,7 +6425,13 @@ mod tests {
             ADMIT_PER_PREFIX as usize,
             "one /24, one allowance"
         );
-        let next: std::net::IpAddr = "198.51.100.250".parse().unwrap();
+        // An address that shares no source bucket with one held: the table's
+        // key is random, so a fixed one would share now and then.
+        let next = (1..=u8::MAX)
+            .rev()
+            .map(|h| std::net::IpAddr::from([198, 51, 100, h]))
+            .find(|ip| gate.held[gate.bucket(*ip)].load(Ordering::Relaxed) == 0)
+            .unwrap();
         assert!(SourceGate::take(&gate, next).is_none());
         assert_eq!(
             gate.held[gate.bucket(next)].load(Ordering::Relaxed),

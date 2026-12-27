@@ -409,18 +409,9 @@ async fn test_bots_raid_over_the_wire() {
     let mut reports = Vec::with_capacity(RAIDERS);
     for (i, t) in tasks.into_iter().enumerate() {
         let report = t.await.expect("bot task join").unwrap_or_else(|e| {
-            // **The shard's own side of the same moment.** A dial that dies
-            // as `connection closed by peer: 261` (H3_FRAME_UNEXPECTED, and
-            // an empty reason, so not one of our `REFUSE_*` answers — those
-            // are 0..=5 and always carry `refuse_text`) was seen once in a
-            // gate run on 2026-08-30 and never reproduced in ~60 loaded runs
-            // here. It is a DIFFERENT mechanism from the selection race this
-            // suite was just fixed for, it is not diagnosed, and guessing it
-            // into `is_load_shed` would widen a predicate whose own gate
-            // says a widened range is how a refusal starts being retried.
-            // What is cheap is making the next one readable in the log
-            // instead of costing a pass: these three separate "our admission
-            // gate turned it away" from "the H3 layer under both ends did".
+            // The shard's own side of the same moment: these three separate
+            // "our admission gate turned it away" from "the H3 layer under
+            // both ends did", which `client::dial` dials again.
             let st = &handle.stats;
             panic!(
                 "raider {i} failed: {e} (shard: handshake_errors {}, \

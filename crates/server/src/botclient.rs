@@ -44,15 +44,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use wtransport::endpoint::endpoint_side::Client;
-use wtransport::error::{ConnectingError, ConnectionError};
 use wtransport::{Connection, Endpoint};
 
 #[derive(Debug, Default)]
 pub struct BotReport {
     pub player_id: u32,
     pub welcome: Option<Welcome>,
-    /// Times the peer's HTTP/3 layer shed this bot's connect before the
-    /// shard ever answered, and we dialled again. Reported rather than
+    /// Times the transport hung up on this bot's connect before the shard
+    /// ever answered, and we dialled again (`client::dial`). Reported rather than
     /// swallowed: a retry that nothing counts turns a real capacity
     /// regression into a slower green run (`bot_smoke` asserts a ceiling).
     pub connect_sheds: u32,
@@ -596,14 +595,6 @@ async fn haven_of(seed: u64) -> Result<Arc<Haven>, String> {
     .map_err(|e| format!("haven: {e}"))
 }
 
-/// `H3_EXCESSIVE_LOAD` — the HTTP/3 code a peer sends when it is shedding
-/// load rather than answering (RFC 9114 §8.1, `wtransport_proto`'s
-/// `H3_EXCESSIVE_LOAD`).
-const H3_EXCESSIVE_LOAD: u64 = 0x0107;
-
-/// How many times a dial may be shed before the bot gives up.
-const CONNECT_TRIES: u32 = 4;
-
 /// Wall-clock headroom the walk gets over its nominal length before the
 /// backstop fires, as a multiple. Plumbing bound, `DECISIONS.md` §open row.
 ///
@@ -703,64 +694,6 @@ pub fn walk_ticks(duration: Duration) -> u64 {
     let nanos = duration.as_nanos();
     let per_tick = 1_000_000_000u128 / TICK_HZ as u128;
     ((nanos / per_tick) as u64).max(1)
-}
-
-/// Is this failure the box saying "not now", rather than the shard saying no?
-///
-/// The distinction is the whole point and it is exact, not a heuristic.
-/// **Our** refusals are `REFUSE_VERSION..=REFUSE_WIPE`, 0..=13, closed with
-/// the refusal text beside them (`net.rs`) — those are ANSWERS and are
-/// returned on the first try, because retrying one would let a suite sleep
-/// through a version gate that had begun rejecting everybody. `0x107` is
-/// emitted by the transport beneath both ends' application code and means
-/// only that the peer was too busy to start a session.
-fn is_load_shed(e: &ConnectingError) -> bool {
-    match e {
-        ConnectingError::ConnectionError(ConnectionError::ApplicationClosed(close)) => {
-            code_is_load_shed(close.code().into_inner())
-        }
-        _ => false,
-    }
-}
-
-/// The decidable half, split out so it can be gated.
-///
-/// `wtransport`'s `ApplicationClose::new` is `pub(crate)`, so a test cannot
-/// build the error value — but the DISCRIMINATION is what can go wrong, and
-/// it is a predicate over a `u64`. Widening this by one digit is how a
-/// refusal starts being retried, so it is checked directly.
-fn code_is_load_shed(code: u64) -> bool {
-    code == H3_EXCESSIVE_LOAD
-}
-
-/// Dial, retrying only a transport-level shed, with a widening gap.
-///
-/// Why this exists: `test_bot_smoke_50` opens fifty QUIC connections in a
-/// burst, and on 2026-08-28 bot 24 of 50 was shed with `0x107` on a box that
-/// was simultaneously running a release build. The suite went red, then green
-/// on a re-run with no change, and the loop runner stopped itself — correctly
-/// — because an oracle that flips is not an oracle. The burst is a timing
-/// assertion made by the transport rather than by us, which is the same class
-/// as the clock rule in `CLAUDE.md`: assert on observable state, never on the
-/// box being fast enough.
-async fn connect_retrying_a_shed(
-    endpoint: &Endpoint<Client>,
-    url: &str,
-    sheds: &mut u32,
-) -> Result<Connection, String> {
-    let mut gap = Duration::from_millis(40);
-    for attempt in 1..=CONNECT_TRIES {
-        match endpoint.connect(url).await {
-            Ok(c) => return Ok(c),
-            Err(e) if attempt < CONNECT_TRIES && is_load_shed(&e) => {
-                *sheds += 1;
-                tokio::time::sleep(gap).await;
-                gap *= 2;
-            }
-            Err(e) => return Err(format!("connect: {e}")),
-        }
-    }
-    unreachable!("the loop returns on the last attempt")
 }
 
 /// Connect, handshake, then walk for `duration`. Any transport failure is
@@ -973,8 +906,8 @@ enum Dial<'a> {
 }
 
 impl Dial<'_> {
-    /// Connect and handshake. The connect retries a transport shed exactly
-    /// as before; the handshake is the one `net::client_handshake_as` runs
+    /// Connect and handshake. The connect is the game's own (`client::dial`);
+    /// the handshake is the one `net::client_handshake_as` runs
     /// for every session in this repo.
     async fn join(
         &self,
@@ -995,7 +928,7 @@ impl Dial<'_> {
             Dial::GuestAgent { server, .. } => format!("https://{server}"),
             Dial::Agent { server, .. } => format!("https://{server}"),
         };
-        let connection = connect_retrying_a_shed(endpoint, &url, connect_sheds).await?;
+        let connection = client::dial(endpoint, &url, connect_sheds).await?;
         let opening = connection
             .open_bi()
             .await
@@ -1953,28 +1886,6 @@ mod tests {
         assert_eq!(seen.0, cap);
         drop(tx);
         assert!(drain_driver_events(&mut rx, &mut seen).is_err());
-    }
-
-    /// The one property that must not drift: a shed is retried, an ANSWER is
-    /// not. Proven over both sets rather than the happy case, because the
-    /// failure mode is a predicate widened until it swallows a refusal — and
-    /// a suite that retried `REFUSE_VERSION` would sleep through a version
-    /// gate that had begun rejecting everybody, then pass.
-    #[test]
-    fn a_refusal_is_an_answer_and_only_a_shed_is_retried() {
-        for code in protocol::REFUSE_VERSION..=protocol::REFUSE_ADMIN {
-            assert!(
-                !code_is_load_shed(u64::from(code)),
-                "REFUSE code {code} is the shard answering — it must never be retried"
-            );
-        }
-        assert!(code_is_load_shed(H3_EXCESSIVE_LOAD), "0x107 is the shed");
-        // Its neighbours are other HTTP/3 errors and are not about load:
-        // 0x106 is FRAME_ERROR, 0x108 is ID_ERROR. A predicate widened to a
-        // range would take these too.
-        assert!(!code_is_load_shed(0x0106));
-        assert!(!code_is_load_shed(0x0108));
-        assert!(!code_is_load_shed(0));
     }
 
     /// A walk is a count of ticks, and the count is what a suite asserts on.
