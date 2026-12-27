@@ -568,8 +568,10 @@ fn encode_raid(cmd: &Command, buf: &mut [u8]) -> Option<Result<usize, WireError>
 const BASE_STAND_M: f32 = 0.5;
 
 /// How near its spot for the next op an owner must be to take it, metres:
-/// the stand radius and the snapshot's lag behind a walking body.
-const BASE_ON_SPOT_M: f32 = 1.0;
+/// the stand radius and some of the snapshot's lag behind a walking body. Under
+/// the 0.8 m from the inner door's spot to its doorway (`bots::INNER_STAND_M`),
+/// or an owner whose packets were held up hangs that door in its own face.
+const BASE_ON_SPOT_M: f32 = 0.7;
 
 /// The longest a base owner waits to be standing in its core with nobody
 /// else on the plot before it builds anyway (five seconds of ticks). A walk
