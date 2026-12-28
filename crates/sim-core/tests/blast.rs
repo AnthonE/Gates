@@ -478,17 +478,12 @@ fn a_dud_drops_the_satchel_at_the_wall() {
     );
 }
 
-/// **A rocket opens the wall it strikes** (guns v1): fired from a launcher,
-/// it flies as an arrow does, and where it stops on a wall it blows up —
-/// one blast impact, and the struck wall takes the round's whole structure
-/// however far its anchor is from the face the rocket met (plus the direct
-/// hit's chip).
-#[test]
-fn a_rocket_takes_its_whole_structure_off_the_wall_it_strikes() {
+const LAUNCHER: u16 = 30;
+const ROCKET: u16 = 31;
+
+/// The launcher in the raider's slot 2 and two rockets in slot 3.
+fn arm_launcher(w: &mut World) {
     use sim_core::combat::{AmmoDef, Gun, RangedDef, RoundBlast, NO_MAG};
-    const LAUNCHER: u16 = 30;
-    const ROCKET: u16 = 31;
-    let (mut w, cx, cz) = raid_world();
     w.combat.ranged[LAUNCHER as usize] = RangedDef {
         damage: 60,
         ammo: [ROCKET, NO_ITEM16, NO_ITEM16, NO_ITEM16],
@@ -517,12 +512,6 @@ fn a_rocket_takes_its_whole_structure_off_the_wall_it_strikes() {
         },
         ..Default::default()
     };
-    let before = piece_hp(&w, cx, cz, 0, LOC_EDGE_XLO).unwrap();
-    // Eight metres out on the wall's low side, facing it (+X), the rocket
-    // and the launcher in hand.
-    let (x, z) = cell_center(cx, cz);
-    let wall_x = cx as f32 * BUILD_CELL_M;
-    w.players[0].body = Body::at(SEED, hv(SEED), wall_x - 8.0, z);
     w.players[0].inv[2] = ItemStack {
         item: LAUNCHER,
         count: 1,
@@ -537,6 +526,23 @@ fn a_rocket_takes_its_whole_structure_off_the_wall_it_strikes() {
         skin: 0,
         ..ItemStack::EMPTY
     };
+}
+
+/// **A rocket opens the wall it strikes** (guns v1): fired from a launcher,
+/// it flies as an arrow does, and where it stops on a wall it blows up —
+/// one blast impact, and the struck wall takes the round's whole structure
+/// however far its anchor is from the face the rocket met (plus the direct
+/// hit's chip).
+#[test]
+fn a_rocket_takes_its_whole_structure_off_the_wall_it_strikes() {
+    let (mut w, cx, cz) = raid_world();
+    arm_launcher(&mut w);
+    let before = piece_hp(&w, cx, cz, 0, LOC_EDGE_XLO).unwrap();
+    // Eight metres out on the wall's low side, facing it (+X), the rocket
+    // and the launcher in hand.
+    let (x, z) = cell_center(cx, cz);
+    let wall_x = cx as f32 * BUILD_CELL_M;
+    w.players[0].body = Body::at(SEED, hv(SEED), wall_x - 8.0, z);
     let _ = x;
     // Level, at eye height: the wall stands three metres over its floor.
     let pitch = 128u8;
@@ -576,6 +582,63 @@ fn a_rocket_takes_its_whole_structure_off_the_wall_it_strikes() {
         (125..=130).contains(&took),
         "the struck wall takes the rocket's 125 and the direct hit's chip: took {took}"
     );
+}
+
+/// A floor hit by a rocket takes its whole structure whatever lies there: a
+/// bag takes the blast's share and saves the floor nothing.
+#[test]
+fn a_bag_on_a_floor_does_not_take_the_rocket_for_it() {
+    let took = |bag: bool| {
+        let (mut w, cx, cz) = raid_world();
+        arm_launcher(&mut w);
+        if bag {
+            w.deploy.defs[3].placement = sim_core::deploy::PLACE_ANY;
+            w.deploy.defs[3].hp = 1000;
+            w.players[0].inv[4] = ItemStack {
+                item: 5,
+                count: 1,
+                ..ItemStack::EMPTY
+            };
+            w.tick(&[Command::PlaceDeploy {
+                id: RAIDER,
+                row: 3,
+                cx,
+                cz,
+                level: 0,
+                loc: LOC_PLANE,
+                pose: sim_core::footprint::Pose::CENTRE,
+            }]);
+            assert_eq!(w.deploys.len(), 1, "the bag did not place");
+        }
+        let before = piece_hp(&w, cx, cz, 0, LOC_PLANE).unwrap();
+        for t in 0..60u16 {
+            w.tick(&[Command::Input {
+                id: RAIDER,
+                frame: sim_core::input::InputFrame {
+                    seq: 1000 + t,
+                    sel: 2,
+                    yaw: 16_384,
+                    pitch: 0,
+                    buttons: if t < 3 {
+                        sim_core::input::BTN_PRIMARY
+                    } else {
+                        0
+                    },
+                    ..sim_core::input::InputFrame::default()
+                },
+                favour: 0,
+            }]);
+        }
+        if bag {
+            let hp = w.deploys.entries()[0].hp;
+            assert!(hp < 1000, "the bag took none of it");
+        }
+        before - piece_hp(&w, cx, cz, 0, LOC_PLANE).unwrap_or(0)
+    };
+    for bag in [false, true] {
+        let took = took(bag);
+        assert!((125..=130).contains(&took), "bag {bag}: took {took}");
+    }
 }
 
 const NO_ITEM16: u16 = sim_core::gather::NO_ITEM;

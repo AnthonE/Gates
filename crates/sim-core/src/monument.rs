@@ -235,7 +235,7 @@ pub const DOORS: [CardDoor; CARD_DOORS] = [
 
 /// The crates: local (x, y, z) and occupant. Each x and z ≡ 4 (mod 8), so
 /// each is a scatter-cell centre and no two share a cell.
-pub const CRATES: [(f32, f32, f32, Occupant); 8] = [
+pub const CRATES: [(f32, f32, f32, Occupant); 9] = [
     // Entry hall.
     (-4.0, 0.0, 20.0, Occupant::CacheSlot),
     (4.0, 0.0, 28.0, Occupant::CrateSlot),
@@ -248,7 +248,16 @@ pub const CRATES: [(f32, f32, f32, Occupant); 8] = [
     // Sanctum.
     (-12.0, 15.0, -4.0, Occupant::EliteCrate),
     (-12.0, 15.0, 4.0, Occupant::EliteCrate),
+    // The sealed vault (`ARC.md` act III), out on the first terrace's west
+    // ledge (x −32..−26, y 5), up the front stairs and round the corner:
+    // its door faces [`VAULT_FACE`], off the ledge, with the ledge's width
+    // in front of it and a body's way past behind.
+    (-28.0, 5.0, 4.0, Occupant::Vault),
 ];
+
+/// Where the vault's door faces, a bearing byte in the kit's frame
+/// (`landmark::vault_face`'s convention): local −X, out over the west face.
+pub const VAULT_FACE: u8 = 192;
 
 const _: () = {
     assert!(kit::well_formed(&PARTS));
@@ -299,6 +308,18 @@ pub fn open_bits(until: &[u64; CARD_DOORS], tick: u64) -> u32 {
     bits
 }
 
+/// Whether a body at (`x`, `wz`) with its feet at `feet` stands on the
+/// crown: the top terrace, its broken blocks and the air over them. **One
+/// function for both sides**: who a finale on it takes (`works.rs`).
+pub fn on_crown(z: &Ziggurat, x: f32, feet: f32, wz: f32) -> bool {
+    if !near(z, x, wz, 12.0) {
+        return false;
+    }
+    let (lx, lz) = kit::to_local(&z.placed(), x, wz);
+    let up = feet - z.floor_y;
+    crate::fmath::fabs(lx) <= 8.0 && crate::fmath::fabs(lz) <= 8.0 && (24.0..=32.0).contains(&up)
+}
+
 /// Whether the ziggurat's boxes stop a volume.
 #[allow(clippy::too_many_arguments)]
 pub fn blocks(z: &Ziggurat, doors: u32, x: f32, wz: f32, feet: f32, r: f32, h: f32) -> bool {
@@ -317,6 +338,16 @@ pub fn ground(z: &Ziggurat, doors: u32, x: f32, wz: f32, feet: f32, r: f32) -> f
     }
     let (lx, lz) = kit::to_local(&z.placed(), x, wz);
     kit::ground_local(&PARTS, z.floor_y, doors, lx, lz, feet, r)
+}
+
+/// The lowest ziggurat underside at or over `head` above a disc of radius
+/// `r` at (`x`, `wz`) — `kit::ceiling_local`'s footprint.
+pub fn ceiling(z: &Ziggurat, doors: u32, x: f32, wz: f32, head: f32, r: f32) -> f32 {
+    if !near(z, x, wz, 39.0 + r) {
+        return kit::NO_CEILING;
+    }
+    let (lx, lz) = kit::to_local(&z.placed(), x, wz);
+    kit::ceiling_local(&PARTS, z.floor_y, doors, lx, lz, head, r)
 }
 
 /// Whether stone overhead keeps the rain off a body here.
@@ -347,7 +378,12 @@ pub fn covers(z: &Ziggurat, x: f32, wz: f32, pad: f32) -> bool {
 pub fn crate_world(z: &Ziggurat, k: usize) -> Option<(f32, f32, f32, u8, Occupant)> {
     let &(x, y, lz, occ) = CRATES.get(k)?;
     let (wx, wz) = kit::to_world(&z.placed(), x, lz);
-    let yaw = kit::yaw_byte(z.rot).wrapping_add((k as u8).wrapping_mul(64));
+    let turn = if occ == Occupant::Vault {
+        VAULT_FACE
+    } else {
+        (k as u8).wrapping_mul(64)
+    };
+    let yaw = kit::yaw_byte(z.rot).wrapping_add(turn);
     Some((wx, z.floor_y + y, wz, yaw, occ))
 }
 
@@ -445,6 +481,7 @@ pub fn dump(w: &mut impl core::fmt::Write) -> core::fmt::Result {
             Occupant::GreenCrate => "crate_green",
             Occupant::BlueCrate => "crate_blue",
             Occupant::EliteCrate => "crate_elite",
+            Occupant::Vault => "vault",
             _ => "crate",
         };
         anchors[n] = (kind, x, y, z);

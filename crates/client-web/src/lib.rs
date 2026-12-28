@@ -12,7 +12,43 @@
 //! and 14-day rules are WebTransport spec rules, written for browsers.
 #![cfg(target_arch = "wasm32")]
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::Ordering::Relaxed;
+
+use client::render::web::LIVE_BYTES;
 use wasm_bindgen::prelude::*;
+
+/// The module's allocator: std's, counting what is in use, so the heap line
+/// (`client::render::web::heap_report`) can tell a heap that is full from one
+/// that once was.
+struct Counted;
+
+// SAFETY: every call goes to `System` exactly as it came.
+unsafe impl GlobalAlloc for Counted {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        LIVE_BYTES.fetch_add(layout.size(), Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        LIVE_BYTES.fetch_add(layout.size(), Relaxed);
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+        LIVE_BYTES.fetch_sub(layout.size(), Relaxed);
+        unsafe { System.dealloc(at, layout) }
+    }
+
+    unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        LIVE_BYTES.fetch_sub(layout.size(), Relaxed);
+        LIVE_BYTES.fetch_add(size, Relaxed);
+        unsafe { System.realloc(at, layout, size) }
+    }
+}
+
+#[global_allocator]
+static ALLOC: Counted = Counted;
 
 /// One joined session, handed to the page until [`Gates::play`] gives it to
 /// the renderer.
@@ -353,6 +389,7 @@ fn build(
     let canvas = canvas.to_string();
     let seed = session.welcome.seed;
     let mut app = App::new();
+    app.set_error_handler(client::render::on_error);
     // Before `AssetPlugin`, which keeps a default source already
     // registered: Bevy's own wasm reader panics on a download that breaks
     // mid-body, this one retries it (`render/asset_fetch.rs`).
@@ -450,6 +487,7 @@ fn build(
         session,
         sel: 0,
         light: false,
+        stance: Default::default(),
         farm_sent: None,
     });
 

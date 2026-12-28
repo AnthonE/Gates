@@ -40,7 +40,7 @@ hp = 150
 
 [[deployable]]
 id = "item.box_large"
-archetype = "box"
+archetype = "box_large"
 placement = "foundation"
 matter = "wood"
 hp = 300
@@ -53,6 +53,15 @@ archetype = "barricade"
 placement = "any"
 matter = "wood"
 hp = 350
+
+# A ladder, five metres (`deploy::LADDER_H_M`): climbed rather than walked
+# into, stood in anyone's claim and taken away by anyone.
+[[deployable]]
+id = "item.ladder_wood"
+archetype = "ladder"
+placement = "any"
+matter = "wood"
+hp = 50
 
 # Rust's barbed barricade (their hp, 400) and floor spikes (100). The barbed
 # one is the barricade's wall with wire through it; the spikes are walked
@@ -217,6 +226,24 @@ archetype = "window_bars"
 placement = "window"
 matter = "metal"
 hp = 500
+
+# Two leaves for a wall frame, at the single doors' hp: what shuts a frame
+# until the garage door can be made.
+[[deployable]]
+id = "item.double_door_wood"
+archetype = "double_door"
+placement = "wall_frame"
+matter = "wood"
+material = "wood"
+hp = 200
+
+[[deployable]]
+id = "item.double_door_metal"
+archetype = "double_door"
+placement = "wall_frame"
+matter = "metal"
+material = "metal"
+hp = 250
 
 [[deployable]]
 id = "item.garage_door"

@@ -16,7 +16,8 @@
 //! **What it keeps of the shard's loop**: the once-a-minute standings pass
 //! (minutes played, every base recounted, the boards rebuilt), because
 //! THE ISLAND is read off it. What it leaves: saves, the wipe clock, admin,
-//! chat and voice — a bench island has nobody to hear them.
+//! voice, and chat unless it is asked for ([`Island::said`]): a bench island
+//! has nobody to hear them.
 //!
 //! **A run is a function of its inputs.** The clock is synthetic, the salts
 //! are the seed's, the minds answer inline: the same fleet on the same seed
@@ -60,6 +61,9 @@ pub struct Island {
     pub ticks: u64,
     /// Every seat's every tick, when asked (`--ticks`, `ticks.rs`).
     pub tape: Option<crate::ticks::TickLog>,
+    /// What the bodies say, when asked to talk at all: the seat and the line,
+    /// for the caller to take.
+    pub said: Option<Vec<(usize, protocol::ChatMsg)>>,
 }
 
 impl Island {
@@ -108,6 +112,7 @@ impl Island {
             t0,
             ticks: 0,
             tape: None,
+            said: None,
         })
     }
 
@@ -118,7 +123,10 @@ impl Island {
         if slot >= MAX_PLAYERS {
             return Err(format!("a lockstep island seats at most {MAX_PLAYERS}"));
         }
-        let id = 1 + slot as u32 + (self.variant % 1_000_000) as u32 * MAX_PLAYERS as u32;
+        // An id as the shard mints one: the client reads the slot back out of
+        // it, and a slot past its table has no nametag and is no agent, so a
+        // crew on every other variant never knew its own.
+        let id = protocol::player_id(1 + (self.variant % 100_000) as u32, slot);
         let pk = PlayerKey::new(key.as_bytes()).ok_or("a wallet key is 0x and hex")?;
         self.core
             .connect_as(slot, id, Some(pk), None)
@@ -172,6 +180,14 @@ impl Island {
                         self.core.push_action(slot, msg);
                         sent = Some(msg);
                     }
+                }
+            }
+            if let Some(said) = self.said.as_mut() {
+                if let Some(msg) =
+                    (s.bot.say(&mut act)).and_then(|len| protocol::decode_chat(&act[..len]).ok())
+                {
+                    self.core.push_chat(slot, msg);
+                    said.push((slot, msg));
                 }
             }
             if let Some(tape) = self.tape.as_mut() {

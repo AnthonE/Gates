@@ -42,6 +42,15 @@ pub use crate::worldcont::LOOT_REACH_DY_M;
 /// read as a floor in the way.
 pub const LIFT_M: f32 = 0.3;
 
+/// How near the island's stone a walk's line may pass, metres: inside the
+/// margin a flight stops at ([`ARROW_R_M`]) by more than quantizing where it
+/// stopped can move it (half a `POS_XZ_Q` an axis), or what lies at a wall
+/// it hit reads as in the wall. Wide enough yet that no tap steps over the
+/// thinnest box (0.15 m).
+const STONE_R_M: f32 = ARROW_R_M * 0.5;
+const _: () = assert!(ARROW_R_M - STONE_R_M > POS_XZ_Q * 0.75);
+const _: () = assert!(0.15 + 2.0 * STONE_R_M > ARROW_STEP_MM as f32 / MM_PER_M);
+
 /// Most taps one walk takes. Planar reach is 5 m and the storey rule 2.5 m,
 /// so a walk is under 6 m: 36 taps at `ARROW_STEP_MM`.
 const HAND_SAMPLES: usize = 48;
@@ -112,8 +121,9 @@ fn walk(
         // doors as they stand now (`doors`, `monument::open_bits`): a shut
         // one stops a hand, an open one is a doorway a bag can lie in.
         let feet = y - STEP_UP;
-        if crate::monument::blocks(&haven.ziggurat, doors, x, z, feet, ARROW_R_M, STEP_UP)
-            || (marks && crate::landmark::blocks(&haven.marks, x, z, feet, ARROW_R_M, STEP_UP))
+        if crate::monument::blocks(&haven.ziggurat, doors, x, z, feet, STONE_R_M, STEP_UP)
+            || (marks && crate::landmark::blocks(&haven.marks, x, z, feet, STONE_R_M, STEP_UP))
+            || (marks && crate::lab::blocks(&haven.marks, doors, x, z, feet, STONE_R_M, STEP_UP))
         {
             return false;
         }
@@ -254,9 +264,22 @@ impl Target {
     /// it as inside the stone. Aimed just above that top instead.
     pub fn stuck_in(haven: &Haven, doors: u32, q: (i32, i32, i32), dir: [i8; 3]) -> Self {
         let mut t = Self::stuck(q, dir);
-        let top = crate::monument::ground(&haven.ziggurat, doors, t.x, t.z, t.base_y, 0.0).max(
-            crate::landmark::ground(&haven.marks, t.x, t.z, t.base_y, 0.0),
-        );
+        let top = crate::monument::ground(&haven.ziggurat, doors, t.x, t.z, t.base_y, 0.0)
+            .max(crate::landmark::ground(
+                &haven.marks,
+                t.x,
+                t.z,
+                t.base_y,
+                0.0,
+            ))
+            .max(crate::lab::ground(
+                &haven.marks,
+                doors,
+                t.x,
+                t.z,
+                t.base_y,
+                0.0,
+            ));
         if top > t.base_y {
             t.base_y = top;
             // Above the top, not on it: the walk's last sample can land an
@@ -303,7 +326,11 @@ impl Target {
             x,
             z,
             base_y: crate::deploy::body_base_y(seed, haven, cols, rec, arch),
-            mid: crate::deploy::solid_vol(arch).map_or(LIFT_M, |(_, h, _)| h * 0.5),
+            mid: match crate::deploy::solid_vol(arch) {
+                Some((_, h, _)) => h * 0.5,
+                None if arch == crate::deploy::ARCH_LADDER => crate::deploy::LADDER_HAND_M,
+                None => LIFT_M,
+            },
             storey: true,
         }
     }

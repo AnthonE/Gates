@@ -79,16 +79,17 @@ pub use crate::look::{pitch_u8, yaw_u16};
 // the accumulated scroll, the sound queue, whether a panel has the pointer,
 // and where a swing goes. The two locals are the pointer's edge memory — see
 // the cursor block.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn gather(
     mut net: NonSendMut<Net>,
     mut look: ResMut<Look>,
     mut cursor: Query<&mut CursorOptions, With<PrimaryWindow>>,
     // Paired with the zoom because this system is at Bevy's sixteen.
-    (settings, zoom, bite): (
+    (settings, zoom, bite, crown): (
         Res<super::settings::Settings>,
         Option<Res<super::viewmodel::DrawZoom>>,
         Option<Res<super::verbs::Bite>>,
+        Option<Res<super::crown::Crown>>,
     ),
     aimed: Option<Res<super::verbs::Aimed>>,
     screen: Option<Res<State<super::Screen>>>,
@@ -287,7 +288,10 @@ pub fn gather(
             }
         }
     }
-    if panel_open {
+    // Whoever the crown took looks where they like and does nothing else: the
+    // body they left on the pad stands there until the island ends.
+    let taken = crown.is_some_and(|c| c.ride().is_some());
+    if panel_open || taken {
         // The input frame still goes out — the sim needs one every tick and
         // a client that stopped sending would be a client standing still for
         // a different reason. It goes out EMPTY of movement and buttons,
@@ -302,6 +306,7 @@ pub fn gather(
         // **And the crouch, as it was when the panel opened** (v83): a player
         // looting a box from behind cover stays down, and Ctrl inside the
         // inventory is its "grab one" modifier, not a stance.
+        net.stance.run = false;
         let sel = net.sel;
         let lit = if net.light { BTN_LIGHT } else { 0 };
         let crouch = net.session.core.buttons() & BTN_CROUCH;
@@ -336,11 +341,22 @@ pub fn gather(
     if binds.pressed(Action::Left, &keys, &mouse) {
         right -= 1;
     }
+    // **Auto-run**: forward and sprint, held down by its key until that key,
+    // forward or back is pressed, or anything takes the legs.
+    let running = net.stance.run(
+        binds.just_pressed(Action::AutoRun, &keys, &mouse),
+        binds.just_pressed(Action::Forward, &keys, &mouse)
+            || binds.just_pressed(Action::Back, &keys, &mouse),
+    );
+    if running {
+        fwd = 1;
+    }
     // The door keypad types with letters (`S` is its SET), so the body
     // stands still while it is up rather than stepping back on every code.
     if pad.as_ref().is_some_and(|p| p.0.is_open()) {
         fwd = 0;
         right = 0;
+        net.stance.run = false;
     }
     // **The probe drives here or it does not drive at all.** A capture run
     // with a verb pass hands its intent in through the same two axes and
@@ -359,7 +375,7 @@ pub fn gather(
     };
 
     let mut buttons = probe.map_or(0u8, |i| i.buttons);
-    if binds.pressed(Action::Sprint, &keys, &mouse) {
+    if binds.pressed(Action::Sprint, &keys, &mouse) || net.stance.run {
         buttons |= BTN_SPRINT;
     }
     if binds.pressed(Action::Jump, &keys, &mouse) {
@@ -374,7 +390,16 @@ pub fn gather(
     // forward — closes the tab, and no page can stop it
     // (`client-web/web/app.js` guards the close; `Z` is the key that never
     // asks it).
-    if binds.pressed(Action::Crouch, &keys, &mouse) {
+    //
+    // Held, or a toggle by the setting. In the water the key is a dive
+    // (`movement::step`), and a dive is always held.
+    let swimming = sim_core::movement::swimming_at(net.session.core.predict.position()[1]);
+    if net.stance.crouch(
+        settings.crouch_toggle,
+        swimming,
+        binds.just_pressed(Action::Crouch, &keys, &mouse),
+        binds.pressed(Action::Crouch, &keys, &mouse),
+    ) {
         buttons |= BTN_CROUCH;
     }
     // Hotbar 1–6. `set_input` clamps into range, so an out-of-range key
@@ -496,8 +521,15 @@ pub fn gather(
     // sim reads `BTN_AIM` only as "walk, do not sprint" for a weapon that
     // does not draw, which is the reference's own cost of aiming, and the
     // narrowed view is this side's (`viewmodel::animate`, `ADS_ZOOM`).
+    //
+    // **A spear is wound up to throw the same way** (Rust's): held, the
+    // windup runs and a click throws it rather than swinging
+    // (`ranged::hurl`), and the body walks as a drawn bow does. Not from the
+    // water: a swimmer's spear only swings (`hurl` refuses it there), so an
+    // aim held would hide from the arm a swing the sim takes.
     let draws = crate::ui::hold::draw_in_hand(&core.catalog, &core.inv, sel).is_some()
-        || crate::ui::hold::sights_in_hand(&core.catalog, &core.inv, sel);
+        || crate::ui::hold::sights_in_hand(&core.catalog, &core.inv, sel)
+        || (crate::ui::hold::hurl_in_hand(&core.catalog, &core.inv, sel) && !swimming);
     if draws && !downed && !holstered && locked && mouse.pressed(MouseButton::Right) {
         buttons |= BTN_AIM;
         buttons &= !BTN_SPRINT;
@@ -574,6 +606,7 @@ pub fn gather(
     }
     if downed {
         buttons &= !(BTN_SPRINT | BTN_JUMP);
+        net.stance = Default::default();
     }
 
     net.session.core.set_input(
@@ -610,6 +643,7 @@ pub fn place_eye(
     mut eye: ResMut<Eye>,
     mut look: ResMut<Look>,
     time: Res<Time>,
+    crown: Option<Res<super::crown::Crown>>,
     // The false→true edge, logged once. A wait with no observable is a wait
     // nobody can tell from a hang, and this one gates the whole world.
     mut announced: Local<bool>,
@@ -664,7 +698,9 @@ pub fn place_eye(
     let base = base - (base - super::SEAT_EYE_M) * eye.seat;
     let height = base - (base - super::wounded::CRAWL_EYE_M) * eye.down;
     eye.height = height;
-    eye.pos = Vec3::new(x, y + height, z);
+    // Whoever the crown took goes up with it.
+    let ride = crown.and_then(|c| c.ride()).unwrap_or(0.0);
+    eye.pos = Vec3::new(x, y + height + ride, z);
     // **A spectator looks where the watched body looks** (wire v73): the
     // body's angles come off the interpolated wire record, not off a mouse,
     // and they are written into `Look` so every reader of the body's

@@ -14,6 +14,7 @@
 use crate::bits::{BitReader, BitWriter, WireError};
 use crate::chat::{read_text, write_text, Channel, ChatText};
 use crate::loc_max;
+use crate::pins::PinSet;
 use crate::{
     expect_zero_padding, BUILD_CELL_BITS, BUILD_LEVEL_BITS, BUILD_LOC_BITS, DEPLOY_ROW_BITS,
     DMG_BAND_BITS, KIND_BITS, KIND_EVENT, PIECE_ROW_BITS, PLATE_BIAS, PLATE_BITS, POS_XZ_BITS,
@@ -28,7 +29,7 @@ use sim_core::collide::{Part, PART_BITS};
 use sim_core::combat::{ARMOR_MAX_PCT, HURT_SECTORS, WEAR_NONE};
 use sim_core::craft::{CraftContent, CraftJob, RecipeDef, CLASS_MAX, CLASS_OTHER, STATION_MAX};
 use sim_core::deploy::{
-    BagAnchor, DeployContent, DeployDef, DeployRec, ARCH_LIGHT, BAG_CAP, MATTER_MAX, PLACE_FRAME,
+    BagAnchor, DeployContent, DeployDef, DeployRec, ARCH_MAX, BAG_CAP, MATTER_MAX, PLACE_FRAME,
 };
 use sim_core::frame::Frame;
 use sim_core::gather::ItemStack;
@@ -675,7 +676,32 @@ const SUB_WIRE: u32 = 111;
 /// draws `(agent, crew of <of's name>)`. To every session as it moves, and
 /// to a joiner for each agent there.
 const SUB_CREW: u32 = 112;
-const SUB_MAX: u32 = SUB_CREW;
+/// A player healed another standing (wire v157, `sim_core::world::
+/// EV_HEALED`): who healed whom, and with what — a syringe, or a bandage
+/// as its wrap landed. To its two players only: the one healed and the
+/// healer. See `EventMsg::Healed`.
+const SUB_HEALED: u32 = 113;
+/// A teammate's whole set of map marks (wire v157, `ActionMsg::Pins`): whose,
+/// and the set (`pins::PinSet`), empty when they took them all down.
+/// Team-only: relayed by the shard to the sender's team and nobody else,
+/// never the spectator mirror. See `EventMsg::TeamPins`.
+const SUB_TEAM_PINS: u32 = 114;
+/// A teammate gave the receiver one of their sleeping bags (wire v157,
+/// `sim_core::world::EV_BAG_GIVEN`): who. Own-fact to the receiver; the
+/// bag itself arrives on their own-bag list (`SUB_BAGS`). See
+/// `EventMsg::BagGiven`.
+const SUB_BAG_GIVEN: u32 = 115;
+/// One slot of the island's announced things (wire v159,
+/// `sim_core::beacon`): a supply plane, called or not, and what it drops.
+/// Broadcast as a slot changes, and to a joiner for each in use. See
+/// `EventMsg::Beacon`.
+const SUB_BEACON: u32 = 116;
+const BEACON_INDEX_BITS: u32 = 2;
+const _: () = assert!(sim_core::limits::MAX_BEACONS <= 1 << BEACON_INDEX_BITS);
+/// Whose ground you stand on (own-fact, wire v159): a claim of a crew you
+/// are on, and one you are not. Sent when it moves. See `EventMsg::Claim`.
+const SUB_CLAIM: u32 = 117;
+const SUB_MAX: u32 = SUB_CLAIM;
 /// Widths of a wire's ports (`sim_core::power::ports`).
 const WIRE_PORT_OUT_BITS: u32 = 2;
 const WIRE_PORT_IN_BITS: u32 = 1;
@@ -1078,10 +1104,11 @@ const N_INPUTS_BITS: u32 = 3;
 const PIECE_SYNC_COUNT_BITS: u32 = 6;
 const PIECE_DEFS_TOTAL_BITS: u32 = 7;
 const PIECE_DEFS_COUNT_BITS: u32 = 3;
-/// The table's repair percent on `SUB_PIECE_DEFS` (wire v102). Content
-/// validates `repair_cost_pct` to 1..=100 and an unbaked table is 0, which
-/// crosses as itself; seven bits hold 100, so 101..=127 are forgeable and
-/// both ends refuse them.
+/// The table's repair percent on `SUB_PIECE_DEFS` (wire v102), and the item
+/// repair percent on `SUB_RECIPES` (v157). Content validates
+/// `repair_cost_pct` and `item_repair_cost_pct` to 1..=100 and an unbaked
+/// table is 0, which crosses as itself; seven bits hold 100, so 101..=127
+/// are forgeable and both ends refuse them.
 const REPAIR_PCT_BITS: u32 = 7;
 const REPAIR_PCT_MAX: u16 = 100;
 const _: () = assert!(REPAIR_PCT_MAX < (1 << REPAIR_PCT_BITS));
@@ -1175,8 +1202,9 @@ const DEPLOY_DEFS_COUNT_BITS: u32 = 4;
 /// values are now forgeable, so the decoder range-checks the field — the
 /// same shape `PLACEMENT_BITS` took one version earlier, and for the same
 /// reason: a width with slack is a width that has to be policed.
-/// Widened 4 → 5 in wire v97 for `ARCH_BARRICADE` = 16.
-const ARCH_BITS: u32 = 5;
+/// Widened 4 → 5 in wire v97 for `ARCH_BARRICADE` = 16, and 5 → 6 in v159
+/// for `ARCH_DOUBLE_DOOR` = 32.
+const ARCH_BITS: u32 = 6;
 /// Widened 2 → 3 in wire v28: `PLACE_DOOR` is the fifth placement class
 /// (lock v1) and two bits held exactly four. Three of the eight values
 /// are now forgeable, so the decoder range-checks the field, which two
@@ -1393,6 +1421,19 @@ pub struct ItemRow {
     /// card (Rust's DAMAGE) and decides nothing with it. Full width, the
     /// sim's own `u16`.
     pub damage: u16,
+    /// A melee weapon that is thrown (v157, `combat::HurlDef`, the spear):
+    /// the ticks the right mouse must be held before a click throws it, 0
+    /// for anything that is not thrown. The client holds `BTN_AIM` for it
+    /// as for a bow (`render::input`) and takes no swing while it is held.
+    pub hurl_ticks: u8,
+    /// What refills it (v159, `craft::ChargeDef`): the item index + 1, 0 for
+    /// anything that takes no charge. Its condition is its charge then, and
+    /// the item card's Repair spends one of these.
+    pub charged_by: u8,
+    /// A grenade (v159, `combat::CombatContent::held_lob`): it is the left
+    /// button that is held those ticks, and it goes when they are up. A
+    /// loose stack of one with a `cond` is live ([`Self::live`]).
+    pub lob: bool,
     /// How a gun handles (v126, `combat::Gun`), for the client to kick its
     /// own view on the shot it fires and to draw it the instant the trigger
     /// breaks rather than a round trip later. `None` on all but firearms.
@@ -1550,6 +1591,8 @@ const CATALOG_ROW_MAX_BITS: usize = (NAME_LEN_BITS as usize + 8 * MAX_ITEM_NAME_
     + 3
     + ITEM_CLASS_BITS as usize
     + 16
+    + 8
+    + 1
     + 1
     + GUN_ROW_BITS
     + 1
@@ -1583,6 +1626,9 @@ impl ItemRow {
         pour: false,
         class: CLASS_OTHER,
         damage: 0,
+        hurl_ticks: 0,
+        charged_by: 0,
+        lob: false,
         gun: None,
         attach: None,
     };
@@ -1590,6 +1636,23 @@ impl ItemRow {
     /// Does a right mouse draw this item before it looses?
     pub fn draws(&self) -> bool {
         self.draw_ticks > 0
+    }
+
+    /// Is this thrown: a melee weapon the right mouse winds up, or a
+    /// grenade the left does ([`Self::lob`])?
+    pub fn hurls(&self) -> bool {
+        self.hurl_ticks > 0
+    }
+
+    /// The item that refills this one, if one does.
+    pub fn charge_cell(&self) -> Option<u16> {
+        self.charged_by.checked_sub(1).map(u16::from)
+    }
+
+    /// Is a loose stack of this carrying `cond` a grenade with its fuse
+    /// burning (`GroundItemRec::lit`)?
+    pub fn live(&self, cond: u16) -> bool {
+        self.lob && cond != 0
     }
 
     /// Does the eat verb accept this item? `ConsumableDef::is_food`'s rule
@@ -1625,8 +1688,10 @@ impl ItemRow {
             // A nock is the cadence of a weapon that draws; on anything
             // else it is a number nothing reads.
             && (self.nock_ticks == 0 || self.draw_ticks > 0)
+            && (!self.lob || (self.hurl_ticks > 0 && self.cond_max == 0))
             && u32::from(self.oven) < 1 << OVEN_ROLE_BITS
             && self.class <= CLASS_MAX
+            && self.charged_by as usize <= MAX_ITEM_DEFS
             && self.gun.is_none_or(|g| g.coherent())
             && self.attach.is_none_or(|m| m.coherent())
     }
@@ -1937,6 +2002,15 @@ impl Default for SkinCatalog {
 /// so equality is well-defined (the goldens compare decoded values).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EventMsg {
+    /// Announced slot `index` as it stands, or `None` when it is over
+    /// (`SUB_BEACON`). `cold` is an idle coffer's
+    /// (`sim_core::beacon::coffer_cold`): the tick it can next be forced, 0
+    /// for now and for every other slot.
+    Beacon {
+        index: u8,
+        beacon: Option<WireBeacon>,
+        cold: u32,
+    },
     /// The world's stored sky and clock (`SUB_ENV`). `fade_end` crosses as
     /// the low 32 bits of the tick, the snapshot header's own width.
     Env(sim_core::weather::Env),
@@ -2096,10 +2170,14 @@ pub enum EventMsg {
     /// Recipe rows `first..first+count` of a `total`-row table — the
     /// craft menu's data, dripped like the item catalog. Rows decode to
     /// the same `RecipeDef` the sim runs (craft time crosses as ticks).
+    /// `repair_pct` is `CraftContent::repair_pct` (v157), on every batch
+    /// like `PieceDefs`' price: the item card quotes a bench repair with it
+    /// (`craft::repair_cost`).
     Recipes {
         total: u8,
         first: u8,
         count: u8,
+        repair_pct: u16,
         rows: [RecipeDef; RECIPE_BATCH],
     },
     /// Research rows `first..first+count` of a `total`-row table — the
@@ -2409,6 +2487,10 @@ pub enum EventMsg {
     /// protection returns (`sim_core::combat::HOSTILE_TICKS` after your last
     /// attack on a player), or 0 when you are not.
     Hostile { until: u32 },
+    /// Whose ground your body stands on (`Deploys::claim_at`): `yours` in a
+    /// claim you are crew of, `blocked` in one you are not. Both where they
+    /// overlap, and then nothing may be built.
+    Claim { yours: bool, blocked: bool },
     /// Town sentry `sentry` (its roster id, `sim_core::sentry`) locked on
     /// to player `target`: it fires `lock_ms` later.
     SentryLock { sentry: u32, target: u32 },
@@ -2449,6 +2531,9 @@ pub enum EventMsg {
         /// and to what per cent.
         boost_knob: u8,
         boost_pct: u16,
+        /// Ticks between the convoys that feed it (wire v159), 0 for none
+        /// (`sim_core::convoy::next_out`).
+        convoy_every: u32,
     },
     /// Work `index` now (wire v95): `sim_core::works::WORK_*`, its tank, the
     /// first `n` quota lines so far, the receiver's share (basis points of a
@@ -2568,6 +2653,10 @@ pub enum EventMsg {
     Crew { id: u32, of: u32 },
     /// The receiver's team (v108) — see [`TeamView`].
     Team(TeamView),
+    /// Teammate `from`'s whole set of map marks (v157), which replaces the
+    /// one they sent before; an empty set takes theirs off your map. Never
+    /// from nobody or an animal, and both ends refuse one.
+    TeamPins { from: u32, pins: PinSet },
     /// A vending machine's offers as the receiver sees them (v118) — see
     /// [`ShopView`].
     Shop(ShopView),
@@ -2782,6 +2871,17 @@ pub enum EventMsg {
     /// with. Own-fact, `Wounded`'s audience. The failed roll arrives as
     /// `Death`, exactly as the blow would have.
     Recovered { chance_pm: u16, hp: u16 },
+    /// Player `by` healed player `to`, standing, with `item` (v157): a
+    /// syringe, or a bandage as its wrap landed. Sent to those two only:
+    /// the one healed reads who healed them, the healer whom they healed.
+    /// A downed body helped up hears `Recovered` and not this. Never from
+    /// or to nobody or an animal, never a player on themself, and both
+    /// ends refuse one.
+    Healed { by: u32, to: u32, item: u16 },
+    /// Player `by` gave you one of their sleeping bags (v157, Rust's assign
+    /// bag). Own-fact to the receiver; the bag rides `Bags`. Never from
+    /// nobody or an animal, and both ends refuse one.
+    BagGiven { by: u32 },
     /// A death backpack landed at a world position — broadcast, because a
     /// bag on the ground is a world fact like a placement. What is inside
     /// is deliberately absent: v0 has no container UI, the take is
@@ -3288,6 +3388,12 @@ pub fn encode_event_catalog(
         w.write(row.class as u32, ITEM_CLASS_BITS)?;
         // The damage a hit does (v131), full width.
         w.write(row.damage as u32, 16)?;
+        // The throw's windup (v157): ticks in a byte, the draw's posture.
+        w.write(row.hurl_ticks as u32, 8)?;
+        // What refills it (v159), an item + 1.
+        w.write(row.charged_by as u32, 8)?;
+        // Whether it is a grenade (v159).
+        w.write_bit(row.lob)?;
         // A gun's handling (v126), behind a presence bit.
         w.write_bit(row.gun.is_some())?;
         if let Some(g) = row.gun {
@@ -3479,10 +3585,15 @@ pub fn encode_event_recipes(
         return Err(WireError::Range);
     }
     let count = RECIPE_BATCH.min(total - first);
+    if cc.repair_pct > REPAIR_PCT_MAX {
+        return Err(WireError::Range);
+    }
     let mut w = begin(buf, SUB_RECIPES)?;
     w.write(total as u32, RECIPE_TOTAL_BITS)?;
     w.write(first as u32, RECIPE_TOTAL_BITS)?;
     w.write(count as u32, RECIPE_COUNT_BITS)?;
+    // The item repair price (v157), the piece drip's width and ceiling.
+    w.write(cc.repair_pct as u32, REPAIR_PCT_BITS)?;
     for def in cc.recipes[first..first + count].iter() {
         if def.ticks == 0
             || def.ticks >= (1 << RECIPE_TICKS_BITS)
@@ -4071,7 +4182,7 @@ pub fn encode_event_deploy_defs(
     // content can bake.
     w.write(heat_radius_cm as u32, 16)?;
     for def in dc.defs[first..first + count].iter() {
-        if def.arch > ARCH_LIGHT || def.placement > PLACE_FRAME || def.hp == 0 {
+        if def.arch > ARCH_MAX || def.placement > PLACE_FRAME || def.hp == 0 {
             return Err(WireError::Range);
         }
         if def.n_costs as usize > MAX_DEPLOY_COSTS || def.matter > MATTER_MAX {
@@ -4171,8 +4282,8 @@ pub fn encode_event_removed(
 /// The feed ack: `rows` are the hearth's live stock rows, aligned to the
 /// baked upkeep-material list, each `(item, units, bill)` — `bill` is what
 /// a day charges in that material for everything the hearth covers
-/// (`sim_core::upkeep::bill`, per day since wire v89). Empty is legal (a hearth with no
-/// priced materials cannot exist, but the width allows the message shape).
+/// (`sim_core::upkeep::bill`, per day since wire v89). Empty takes the reading
+/// back: that hearth is no longer the client's.
 pub fn encode_event_stock(
     cx: u16,
     cz: u16,
@@ -4603,13 +4714,14 @@ pub fn encode_event_vend_refused(code: u8, offer: u8, buf: &mut [u8]) -> Result<
     Ok(w.finish())
 }
 
-/// The card doors open now.
+/// The doors open now: the card doors, and the lab's (wire v158,
+/// `sim_core::lab::DOOR_BITS`).
 pub fn encode_event_card_doors(bits: u8, buf: &mut [u8]) -> Result<usize, WireError> {
-    if bits as u32 >= 1 << sim_core::monument::CARD_DOORS {
+    if bits as u32 >= 1 << sim_core::lab::DOOR_BITS {
         return Err(WireError::Range);
     }
     let mut w = begin(buf, SUB_CARD_DOORS)?;
-    w.write(bits as u32, sim_core::monument::CARD_DOORS as u32)?;
+    w.write(bits as u32, sim_core::lab::DOOR_BITS as u32)?;
     Ok(w.finish())
 }
 
@@ -4617,6 +4729,14 @@ pub fn encode_event_card_doors(bits: u8, buf: &mut [u8]) -> Result<usize, WireEr
 pub fn encode_event_hostile(until: u32, buf: &mut [u8]) -> Result<usize, WireError> {
     let mut w = begin(buf, SUB_HOSTILE)?;
     w.write(until, 32)?;
+    Ok(w.finish())
+}
+
+/// Whose ground the receiver stands on — see `EventMsg::Claim`.
+pub fn encode_event_claim(yours: bool, blocked: bool, buf: &mut [u8]) -> Result<usize, WireError> {
+    let mut w = begin(buf, SUB_CLAIM)?;
+    w.write_bit(yours)?;
+    w.write_bit(blocked)?;
     Ok(w.finish())
 }
 
@@ -4805,6 +4925,7 @@ pub fn encode_event_work_def(
     w.write(d.opens_at as u32, 32)?;
     w.write(d.fallback_at as u32, 32)?;
     w.write(d.countdown as u32, 32)?;
+    w.write(d.ends as u32, 1)?;
     w.write(d.floor as u32, 6)?;
     w.write(d.ceiling as u32, 6)?;
     w.write(d.fuel as u32, 16)?;
@@ -4839,6 +4960,15 @@ pub fn encode_event_work_def(
         }
         w.write(e.knob as u32, BOOST_KNOB_BITS)?;
         w.write(e.pct as u32, BOOST_PCT_BITS)?;
+    }
+    let every = if k == wc.convoy_work as usize && wc.convoy_carriers > 0 {
+        u32::try_from(wc.convoy_every).map_err(|_| WireError::Range)?
+    } else {
+        0
+    };
+    w.write((every > 0) as u32, 1)?;
+    if every > 0 {
+        w.write(every, 32)?;
     }
     Ok(w.finish())
 }
@@ -5161,12 +5291,14 @@ pub const BAG_KIND_PACK: u8 = 0;
 /// body, butchered like a carcass. Its "species" is `MOB_KINDS`, one past
 /// the animals.
 pub const BAG_KIND_BODY: u8 = 1 + sim_core::mob::MOB_KINDS as u8;
-/// The width of [`WireBag::kind`]. A pack, one kind per species and the
-/// body; the patterns past that are forgeable and refused. Three bits
-/// since v110.
-const BAG_KIND_BITS: u32 = 3;
+/// An opened crate the island was told about (`backpack::SUPPLY_OWNER`,
+/// v159): anyone's, take-only, and no animal.
+pub const BAG_KIND_CRATE: u8 = BAG_KIND_BODY + 1;
+/// The width of [`WireBag::kind`]: a pack, one kind per species, the body
+/// and the crate.
+const BAG_KIND_BITS: u32 = 4;
 const _: () = assert!(
-    (BAG_KIND_BODY as u32) < (1 << BAG_KIND_BITS),
+    (BAG_KIND_CRATE as u32) < (1 << BAG_KIND_BITS),
     "a new species no longer fits BAG_KIND_BITS — widen it, bump PROTO_VER \
      and regenerate the goldens in this same commit (CLAUDE.md wall 6)"
 );
@@ -5181,6 +5313,8 @@ impl WireBag {
             qz: b.qz,
             kind: if b.owner == sim_core::backpack::CORPSE_OWNER {
                 BAG_KIND_BODY
+            } else if b.owner == sim_core::backpack::SUPPLY_OWNER {
+                BAG_KIND_CRATE
             } else {
                 sim_core::mob::slot_of_id(b.owner)
                     .map_or(BAG_KIND_PACK, |slot| 1 + sim_core::mob::kind_of(slot))
@@ -5189,14 +5323,64 @@ impl WireBag {
     }
 
     /// The species of the animal this bag is the carcass of, if any —
-    /// `MOB_KINDS` for a player's corpse ([`Self::is_body`]).
+    /// `MOB_KINDS` for a player's corpse ([`Self::is_body`]). A pack and a
+    /// crate are nobody's body.
     pub fn species(&self) -> Option<u8> {
-        self.kind.checked_sub(1)
+        self.kind.checked_sub(1).filter(|_| !self.is_crate())
+    }
+
+    /// A supply crate ([`BAG_KIND_CRATE`]).
+    pub fn is_crate(&self) -> bool {
+        self.kind == BAG_KIND_CRATE
     }
 
     /// A player's corpse ([`BAG_KIND_BODY`]).
     pub fn is_body(&self) -> bool {
         self.kind == BAG_KIND_BODY
+    }
+}
+
+/// One of the island's announced things (`sim_core::beacon::Beacon`), its
+/// ticks the low 32 bits the snapshot header carries and its bag only
+/// whether there is one. Everything a client draws of it is a closed form of
+/// this and the tick ([`WireBeacon::beacon`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WireBeacon {
+    pub at: u32,
+    pub opens_at: u32,
+    pub qx: i32,
+    pub qy: i32,
+    pub qz: i32,
+    pub yaw: u8,
+    pub open: bool,
+}
+
+impl WireBeacon {
+    /// The sim's record narrowed, or `None` for an empty slot or a coffer at
+    /// rest.
+    pub fn of(b: &sim_core::beacon::Beacon) -> Option<Self> {
+        b.told().then_some(Self {
+            at: b.at as u32,
+            opens_at: b.opens_at as u32,
+            qx: b.qx,
+            qy: b.qy,
+            qz: b.qz,
+            yaw: b.yaw,
+            open: b.bag != 0,
+        })
+    }
+
+    /// The record the flight's closed forms take.
+    pub fn beacon(&self) -> sim_core::beacon::Beacon {
+        sim_core::beacon::Beacon {
+            at: self.at as u64,
+            opens_at: self.opens_at as u64,
+            qx: self.qx,
+            qy: self.qy,
+            qz: self.qz,
+            yaw: self.yaw,
+            bag: self.open as u32,
+        }
     }
 }
 
@@ -5647,7 +5831,7 @@ fn write_bag(w: &mut BitWriter, b: &WireBag) -> Result<(), WireError> {
     w.write(b.qx as u32, POS_XZ_BITS)?;
     w.write((b.qy + POS_Y_BIAS) as u32, POS_Y_BITS)?;
     w.write(b.qz as u32, POS_XZ_BITS)?;
-    if b.kind > BAG_KIND_BODY {
+    if b.kind > BAG_KIND_CRATE {
         return Err(WireError::Range);
     }
     w.write(b.kind as u32, BAG_KIND_BITS)?;
@@ -5662,9 +5846,6 @@ fn read_bag(r: &mut BitReader) -> Result<WireBag, WireError> {
         qz: r.read(POS_XZ_BITS)? as i32,
         kind: r.read(BAG_KIND_BITS)? as u8,
     };
-    if b.kind > BAG_KIND_BODY {
-        return Err(WireError::Malformed);
-    }
     Ok(b)
 }
 
@@ -5743,11 +5924,11 @@ pub fn encode_event_lodged_sync(
 ///    container, and the client would have to invent a rule for them.
 /// 3. A slot index past **that kind's** container. This is tighter than
 ///    the move action's bound, which checks every slot against `INV_SLOTS`
-///    even for a twelve-slot box, and the asymmetry is deliberate: on the
+///    even for a seven-slot wear, and the asymmetry is deliberate: on the
 ///    action lane a tight check would make an over-wide slot a *frame*
 ///    error, and a frame error ends the session — the disconnect the whole
 ///    verb exists to avoid — so the sim answers it with a refusal event
-///    instead. Here the server is the author. A box slot 17 leaving this
+///    instead. Here the server is the author. A wear slot 17 leaving this
 ///    encoder is not a forged client, it is us, and the honest response is
 ///    `Range` into `encode_range_errors` rather than a slot the client
 ///    stores somewhere no reader will ever look at again.
@@ -6186,6 +6367,38 @@ pub fn encode_event_env(env: &sim_core::weather::Env, buf: &mut [u8]) -> Result<
     Ok(w.finish())
 }
 
+/// Announced slot `index` — see `EventMsg::Beacon`; `cold` crosses only with
+/// an empty one. Refuses a record the decoder would refuse.
+pub fn encode_event_beacon(
+    index: u8,
+    beacon: Option<&WireBeacon>,
+    cold: u32,
+    buf: &mut [u8],
+) -> Result<usize, WireError> {
+    if index as usize >= sim_core::limits::MAX_BEACONS || beacon.is_some_and(|b| !b.beacon().sane())
+    {
+        return Err(WireError::Range);
+    }
+    let mut w = begin(buf, SUB_BEACON)?;
+    w.write(index as u32, BEACON_INDEX_BITS)?;
+    w.write_bit(beacon.is_some())?;
+    if let Some(b) = beacon {
+        w.write(b.at, 32)?;
+        w.write(b.opens_at, 32)?;
+        w.write(b.qx as u32, POS_XZ_BITS)?;
+        w.write((b.qy + POS_Y_BIAS) as u32, POS_Y_BITS)?;
+        w.write(b.qz as u32, POS_XZ_BITS)?;
+        w.write(b.yaw as u32, 8)?;
+        w.write_bit(b.open)?;
+    } else {
+        w.write_bit(cold != 0)?;
+        if cold != 0 {
+            w.write(cold, 32)?;
+        }
+    }
+    Ok(w.finish())
+}
+
 /// The owner's wet, cold, heat and air — see `EventMsg::Exposure`.
 pub fn encode_event_exposure(
     x: &sim_core::exposure::Readout,
@@ -6216,6 +6429,38 @@ pub fn encode_event_exposure(
     for m in x.brew_min {
         w.write(m as u32, 8)?;
     }
+    Ok(w.finish())
+}
+
+/// A player id a heal or a bag can name: somebody, and not an animal.
+fn is_player_id(id: u32) -> bool {
+    id != 0 && id & sim_core::limits::MOB_ID_TAG == 0
+}
+
+/// Player `by` healed player `to` with `item` — see `EventMsg::Healed`.
+pub fn encode_event_healed(
+    by: u32,
+    to: u32,
+    item: u16,
+    buf: &mut [u8],
+) -> Result<usize, WireError> {
+    if !is_player_id(by) || !is_player_id(to) || by == to {
+        return Err(WireError::Range);
+    }
+    let mut w = begin(buf, SUB_HEALED)?;
+    w.write(by, 32)?;
+    w.write(to, 32)?;
+    w.write(item as u32, 16)?;
+    Ok(w.finish())
+}
+
+/// Player `by` gave the receiver a sleeping bag — see `EventMsg::BagGiven`.
+pub fn encode_event_bag_given(by: u32, buf: &mut [u8]) -> Result<usize, WireError> {
+    if !is_player_id(by) {
+        return Err(WireError::Range);
+    }
+    let mut w = begin(buf, SUB_BAG_GIVEN)?;
+    w.write(by, 32)?;
     Ok(w.finish())
 }
 
@@ -6405,6 +6650,21 @@ impl TeamView {
         }
         Ok(v)
     }
+}
+
+/// Teammate `from`'s map marks — see `EventMsg::TeamPins`.
+pub fn encode_event_team_pins(
+    from: u32,
+    pins: &PinSet,
+    buf: &mut [u8],
+) -> Result<usize, WireError> {
+    if from == 0 || from & sim_core::limits::MOB_ID_TAG != 0 {
+        return Err(WireError::Range);
+    }
+    let mut w = begin(buf, SUB_TEAM_PINS)?;
+    w.write(from, 32)?;
+    pins.write(&mut w)?;
+    Ok(w.finish())
 }
 
 /// The receiver's team — see [`TeamView`].
@@ -7033,6 +7293,9 @@ pub fn decode_event(buf: &[u8]) -> Result<EventMsg, WireError> {
                     pour: r.read_bit()?,
                     class: r.read(ITEM_CLASS_BITS)? as u8,
                     damage: r.read(16)? as u16,
+                    hurl_ticks: r.read(8)? as u8,
+                    charged_by: r.read(8)? as u8,
+                    lob: r.read_bit()?,
                     gun: if r.read_bit()? {
                         let rate_ticks = r.read(8)? as u8;
                         let reload_ticks = r.read(GUN_RELOAD_BITS)? as u16;
@@ -7167,7 +7430,13 @@ pub fn decode_event(buf: &[u8]) -> Result<EventMsg, WireError> {
             let total = r.read(RECIPE_TOTAL_BITS)? as usize;
             let first = r.read(RECIPE_TOTAL_BITS)? as usize;
             let count = r.read(RECIPE_COUNT_BITS)? as usize;
-            if total > MAX_RECIPES || count == 0 || count > RECIPE_BATCH || first + count > total {
+            let repair_pct = r.read(REPAIR_PCT_BITS)? as u16;
+            if total > MAX_RECIPES
+                || count == 0
+                || count > RECIPE_BATCH
+                || first + count > total
+                || repair_pct > REPAIR_PCT_MAX
+            {
                 return Err(WireError::Malformed);
             }
             let mut rows = [RecipeDef::INERT; RECIPE_BATCH];
@@ -7207,6 +7476,7 @@ pub fn decode_event(buf: &[u8]) -> Result<EventMsg, WireError> {
                 total: total as u8,
                 first: first as u8,
                 count: count as u8,
+                repair_pct,
                 rows,
             }
         }
@@ -7508,7 +7778,7 @@ pub fn decode_event(buf: &[u8]) -> Result<EventMsg, WireError> {
                 let matter = r.read(MATTER_BITS)? as u8;
                 let item = r.read(16)? as u16;
                 let n_costs = r.read(DEPLOY_COSTS_BITS)? as u8;
-                if arch > ARCH_LIGHT
+                if arch > ARCH_MAX
                     || placement > PLACE_FRAME
                     || hp == 0
                     || n_costs as usize > MAX_DEPLOY_COSTS
@@ -7784,9 +8054,13 @@ pub fn decode_event(buf: &[u8]) -> Result<EventMsg, WireError> {
             EventMsg::VendRefused { code, offer }
         }
         SUB_CARD_DOORS => EventMsg::CardDoors {
-            bits: r.read(sim_core::monument::CARD_DOORS as u32)? as u8,
+            bits: r.read(sim_core::lab::DOOR_BITS as u32)? as u8,
         },
         SUB_HOSTILE => EventMsg::Hostile { until: r.read(32)? },
+        SUB_CLAIM => EventMsg::Claim {
+            yours: r.read_bit()?,
+            blocked: r.read_bit()?,
+        },
         SUB_SENTRY_LOCK => {
             let k = r.read(SENTRY_BITS)? as usize;
             let slot = if k < sim_core::sentry::SENTRIES {
@@ -7853,6 +8127,7 @@ pub fn decode_event(buf: &[u8]) -> Result<EventMsg, WireError> {
                 opens_at: r.read(32)? as u64,
                 fallback_at: r.read(32)? as u64,
                 countdown: r.read(32)? as u64,
+                ends: r.read(1)? == 1,
                 floor: r.read(6)? as u8,
                 ceiling: r.read(6)? as u8,
                 fuel: r.read(16)? as u16,
@@ -7905,6 +8180,7 @@ pub fn decode_event(buf: &[u8]) -> Result<EventMsg, WireError> {
             } else {
                 (NO_BOOST, 100)
             };
+            let convoy_every = if r.read(1)? == 1 { r.read(32)? } else { 0 };
             EventMsg::WorkDef {
                 total,
                 index,
@@ -7917,6 +8193,7 @@ pub fn decode_event(buf: &[u8]) -> Result<EventMsg, WireError> {
                 ceiling_len: lens[2],
                 boost_knob,
                 boost_pct,
+                convoy_every,
             }
         }
         SUB_WORK_STATE => {
@@ -8303,7 +8580,33 @@ pub fn decode_event(buf: &[u8]) -> Result<EventMsg, WireError> {
             }
             EventMsg::Crew { id, of }
         }
+        SUB_HEALED => {
+            let by = r.read(32)?;
+            let to = r.read(32)?;
+            let item = r.read(16)? as u16;
+            if !is_player_id(by) || !is_player_id(to) || by == to {
+                return Err(WireError::Malformed);
+            }
+            EventMsg::Healed { by, to, item }
+        }
+        SUB_BAG_GIVEN => {
+            let by = r.read(32)?;
+            if !is_player_id(by) {
+                return Err(WireError::Malformed);
+            }
+            EventMsg::BagGiven { by }
+        }
         SUB_TEAM => EventMsg::Team(TeamView::read(&mut r)?),
+        SUB_TEAM_PINS => {
+            let from = r.read(32)?;
+            if from == 0 || from & sim_core::limits::MOB_ID_TAG != 0 {
+                return Err(WireError::Malformed);
+            }
+            EventMsg::TeamPins {
+                from,
+                pins: PinSet::read(&mut r)?,
+            }
+        }
         SUB_SHOP => {
             let mut view = ShopView {
                 key: r.read(32)?,
@@ -8759,6 +9062,41 @@ pub fn decode_event(buf: &[u8]) -> Result<EventMsg, WireError> {
             }
             EventMsg::Env(env)
         }
+        SUB_BEACON => {
+            let index = r.read(BEACON_INDEX_BITS)? as u8;
+            let mut cold = 0;
+            let beacon = if r.read_bit()? {
+                let b = WireBeacon {
+                    at: r.read(32)?,
+                    opens_at: r.read(32)?,
+                    qx: r.read(POS_XZ_BITS)? as i32,
+                    qy: r.read(POS_Y_BITS)? as i32 - POS_Y_BIAS,
+                    qz: r.read(POS_XZ_BITS)? as i32,
+                    yaw: r.read(8)? as u8,
+                    open: r.read_bit()?,
+                };
+                if b.at == 0 || !b.beacon().sane() {
+                    return Err(WireError::Malformed);
+                }
+                Some(b)
+            } else {
+                if r.read_bit()? {
+                    cold = r.read(32)?;
+                    if cold == 0 {
+                        return Err(WireError::Malformed);
+                    }
+                }
+                None
+            };
+            if index as usize >= sim_core::limits::MAX_BEACONS {
+                return Err(WireError::Malformed);
+            }
+            EventMsg::Beacon {
+                index,
+                beacon,
+                cold,
+            }
+        }
         SUB_ASSIST => {
             let helper = r.read(32)?;
             let target = r.read(32)?;
@@ -8912,10 +9250,14 @@ mod tests {
             b.owner = mob_id(slot);
             assert_eq!(WireBag::of(&b).species(), Some(kind_of(slot)));
         }
+        b.owner = sim_core::backpack::SUPPLY_OWNER;
+        assert!(WireBag::of(&b).is_crate());
+        assert_eq!(WireBag::of(&b).species(), None);
     }
     use sim_core::combat::{WEAR_BODY, WEAR_HEAD};
+    use sim_core::inventory::CONT_WEAR;
     use sim_core::inventory::{CONT_BAG, CONT_BOX};
-    use sim_core::limits::BOX_SLOTS;
+    use sim_core::limits::{BOX_SLOTS, WEAR_SLOTS};
 
     #[test]
     fn gather_and_slot_change_round_trip() {
@@ -9589,6 +9931,11 @@ mod tests {
                 class: CLASS_MAX - (i as u8 % (CLASS_MAX + 1)),
                 // The damage (v131) at the width's corner, distinct per row.
                 damage: u16::MAX - 5 * i as u16,
+                // The throw's windup (v157) at the byte's corner.
+                hurl_ticks: u8::MAX - 7 * i as u8,
+                // The charge (v159) at the item index's corner.
+                charged_by: MAX_ITEM_DEFS as u8 - i as u8,
+                lob: i % 4 == 2,
                 gun: None,
                 attach: None,
             };
@@ -9736,9 +10083,11 @@ mod tests {
                 total,
                 first,
                 count,
+                repair_pct,
                 rows,
             } => {
                 assert_eq!((total, first, count), (3, 0, 3));
+                assert_eq!(repair_pct, cc.repair_pct, "the price rides along");
                 assert_eq!(rows[0], cc.recipes[0], "decode rebuilds the sim row");
                 assert_eq!(rows[1], cc.recipes[1]);
                 assert_eq!(rows[2], cc.recipes[2]);
@@ -9755,6 +10104,13 @@ mod tests {
         bad.recipes[1].ticks = 0;
         assert_eq!(
             encode_event_recipes(&bad, 0, &mut buf),
+            Err(WireError::Range)
+        );
+        // So does a repair price past a whole recipe.
+        let mut dear = cc;
+        dear.repair_pct = REPAIR_PCT_MAX + 1;
+        assert_eq!(
+            encode_event_recipes(&dear, 0, &mut buf),
             Err(WireError::Range)
         );
     }
@@ -10205,6 +10561,98 @@ mod tests {
         ghost.members[0].id = 5;
         for bad in [no_leader, twice, far, headless, ghost] {
             assert_eq!(encode_event_team(&bad, &mut buf), Err(WireError::Range));
+        }
+    }
+
+    /// A teammate's marks (v157) cross with whose they are, an empty set
+    /// included, and neither end takes a set from nobody or an animal or
+    /// past the cap.
+    #[test]
+    fn team_pins_name_their_owner() {
+        let mut buf = [0u8; MAX_EVENT_MSG_BYTES];
+        let mut pins = PinSet::NONE;
+        let from = crate::player_id(3, 7);
+        let len = encode_event_team_pins(from, &pins, &mut buf).unwrap();
+        assert_eq!(
+            decode_event(&buf[..len]),
+            Ok(EventMsg::TeamPins { from, pins })
+        );
+        for i in 0..crate::PINS_MAX as u16 {
+            let pin = crate::WirePin::new(4000 + i, 9, 1, 2, "MEET").unwrap();
+            assert!(pins.push(pin));
+        }
+        let len = encode_event_team_pins(from, &pins, &mut buf).unwrap();
+        assert_eq!(
+            decode_event(&buf[..len]),
+            Ok(EventMsg::TeamPins { from, pins })
+        );
+        let mob = sim_core::limits::MOB_ID_TAG | 1;
+        for by in [0, mob] {
+            assert_eq!(
+                encode_event_team_pins(by, &pins, &mut buf),
+                Err(WireError::Range)
+            );
+            let mut w = begin(&mut buf, SUB_TEAM_PINS).unwrap();
+            w.write(by, 32).unwrap();
+            w.write(0, 3).unwrap();
+            let len = w.finish();
+            assert_eq!(decode_event(&buf[..len]), Err(WireError::Malformed));
+        }
+        let mut w = begin(&mut buf, SUB_TEAM_PINS).unwrap();
+        w.write(from, 32).unwrap();
+        w.write(crate::PINS_MAX as u32 + 1, 3).unwrap();
+        let len = w.finish();
+        assert_eq!(decode_event(&buf[..len]), Err(WireError::Malformed));
+    }
+
+    /// A heal by another player (v157) crosses with the healer, the one
+    /// healed and the item, and neither end takes one from or to nobody or
+    /// an animal, or a player on themself.
+    #[test]
+    fn healed_names_the_healer_the_healed_and_the_item() {
+        let mut buf = [0u8; MAX_EVENT_MSG_BYTES];
+        let len = encode_event_healed(0x0001_2307, 0x0000_0402, 0x0102, &mut buf).unwrap();
+        assert_eq!(
+            decode_event(&buf[..len]),
+            Ok(EventMsg::Healed {
+                by: 0x0001_2307,
+                to: 0x0000_0402,
+                item: 0x0102
+            })
+        );
+        let mob = sim_core::limits::MOB_ID_TAG | 1;
+        for (by, to) in [(0, 7), (mob, 7), (7, 0), (7, mob), (7, 7)] {
+            assert_eq!(
+                encode_event_healed(by, to, 1, &mut buf),
+                Err(WireError::Range),
+                "{by:#x} -> {to:#x}"
+            );
+            let mut w = begin(&mut buf, SUB_HEALED).unwrap();
+            w.write(by, 32).unwrap();
+            w.write(to, 32).unwrap();
+            w.write(1, 16).unwrap();
+            let len = w.finish();
+            assert_eq!(decode_event(&buf[..len]), Err(WireError::Malformed));
+        }
+    }
+
+    /// A bag given (v157) crosses with its giver, and neither end takes
+    /// one from nobody or an animal.
+    #[test]
+    fn bag_given_names_the_giver() {
+        let mut buf = [0u8; MAX_EVENT_MSG_BYTES];
+        let len = encode_event_bag_given(0x0001_2307, &mut buf).unwrap();
+        assert_eq!(
+            decode_event(&buf[..len]),
+            Ok(EventMsg::BagGiven { by: 0x0001_2307 })
+        );
+        let mob = sim_core::limits::MOB_ID_TAG | 1;
+        for by in [0, mob] {
+            assert_eq!(encode_event_bag_given(by, &mut buf), Err(WireError::Range));
+            let mut w = begin(&mut buf, SUB_BAG_GIVEN).unwrap();
+            w.write(by, 32).unwrap();
+            let len = w.finish();
+            assert_eq!(decode_event(&buf[..len]), Err(WireError::Malformed));
         }
     }
 
@@ -10771,9 +11219,7 @@ mod tests {
             },
         ];
 
-        // A box diff. Slot 11 is the last a `BOX_SLOTS` container has, so
-        // the tight per-kind bound is exercised at its edge rather than in
-        // its middle.
+        // A box diff.
         let len = encode_event_cont_sync(CONT_BOX, 0x0011_2233, false, &rows, &mut buf).unwrap();
         match decode_event(&buf[..len]).unwrap() {
             EventMsg::ContSync {
@@ -10856,9 +11302,10 @@ mod tests {
         // A slot inside `INV_SLOTS` but past **this kind's** container.
         // This is the tightness the action lane deliberately does not have
         // (see `encode_event_cont_sync`), so it needs its own assertion —
-        // the same slot is legal one line down under a bag.
-        let past_box = [InvSlot {
-            slot: BOX_SLOTS as u8,
+        // the same slot is legal one line down under a box. How wide the box
+        // in question is, only the sim knows (`deploy::box_slots`).
+        let past_wear = [InvSlot {
+            slot: WEAR_SLOTS as u8,
             stack: ItemStack {
                 item: 1,
                 count: 1,
@@ -10868,10 +11315,10 @@ mod tests {
             },
         }];
         assert_eq!(
-            encode_event_cont_sync(CONT_BOX, 1, true, &past_box, &mut buf),
+            encode_event_cont_sync(CONT_WEAR, 1, true, &past_wear, &mut buf),
             Err(WireError::Range)
         );
-        assert!(encode_event_cont_sync(CONT_BAG, 1, true, &past_box, &mut buf).is_ok());
+        assert!(encode_event_cont_sync(CONT_BOX, 1, true, &past_wear, &mut buf).is_ok());
 
         // And the decoder refuses the same shapes off the wire, because a
         // client that trusted the encoder's checks would be trusting a
@@ -11298,6 +11745,10 @@ mod wire_domains {
             src: include_str!("../../sim-core/src/claim.rs"),
         },
         Module {
+            file: "beacon.rs",
+            src: include_str!("../../sim-core/src/beacon.rs"),
+        },
+        Module {
             file: "climate.rs",
             src: include_str!("../../sim-core/src/climate.rs"),
         },
@@ -11312,6 +11763,10 @@ mod wire_domains {
         Module {
             file: "combat.rs",
             src: include_str!("../../sim-core/src/combat.rs"),
+        },
+        Module {
+            file: "convoy.rs",
+            src: include_str!("../../sim-core/src/convoy.rs"),
         },
         Module {
             file: "craft.rs",
@@ -11498,6 +11953,10 @@ mod wire_domains {
             src: include_str!("../../sim-core/src/kit.rs"),
         },
         Module {
+            file: "lab.rs",
+            src: include_str!("../../sim-core/src/lab.rs"),
+        },
+        Module {
             file: "monument.rs",
             src: include_str!("../../sim-core/src/monument.rs"),
         },
@@ -11663,10 +12122,10 @@ mod wire_domains {
             // and this module reads the constant itself — not the scrape —
             // wherever it bounds the field.
             exempt: &["MAX"],
-            min_members: 4,
+            min_members: 9,
             bits: REFUSE_C_BITS,
-            // 4 at v137: `REFUSE_C_SALT` (the water pass).
-            live_max: 4,
+            // 9 at v159: a signal's five (`beacon::call`).
+            live_max: 9,
         },
         Domain {
             what: "casino refusal",
@@ -11825,15 +12284,17 @@ mod wire_domains {
             home: "deploy.rs",
             prefix: "pub const ARCH_",
             ty: ": u8 = ",
-            exempt: &[],
+            // The bound itself, `ARCH_MAX`, is not an archetype.
+            exempt: &["MAX"],
             // 17 → 18 at wire v99: `ARCH_PLANTER`; 19 at v103: `ARCH_TURRET`;
             // 20 at v118: `ARCH_VENDING`; 22 at v123: the barbed barricade and
             // the floor spikes; 23 at v126: the rug; 24 at v135: the water
             // catcher.
             min_members: 24,
             bits: ARCH_BITS,
-            // 23 -> 30 at wire v150: electricity's seven parts.
-            live_max: 30,
+            // 23 -> 30 at wire v150: electricity's seven parts; -> 32 at v159:
+            // the large box, the double doors and the ladder.
+            live_max: 33,
         },
         Domain {
             what: "deploy matter",
@@ -12351,9 +12812,12 @@ mod wire_domains {
             // past it.
             "SENTRY_BITS",
             // A bag's look (v84): `1 + species` over the count `MOB_KINDS`,
-            // then the body (v110), which a const-assert beside the width
-            // guards, and both ends refuse past it.
+            // then the body (v110) and the crate (v159), which a const-assert
+            // beside the width guards.
             "BAG_KIND_BITS",
+            // An announced slot (v159), bounded by `limits::MAX_BEACONS`,
+            // const-asserted beside the width.
+            "BEACON_INDEX_BITS",
             // A per-mille chance (wounded v0): a unit, not an enumeration.
             // `wound::recover_chance_pm` tops out at 450 by arithmetic and
             // the field holds 1000, so a re-tuned bonus cannot outgrow it

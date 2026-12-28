@@ -35,6 +35,30 @@
 //! gives back exactly that, so both the common case and the contract hold
 //! without either being a special case.
 
+/// What the first frame of a world says: nothing turns until a click takes
+/// the pointer.
+pub const LOOK_LINE: &str = "CLICK TO LOOK AROUND  ·  [W] [A] [S] [D] TO MOVE";
+/// The same inside an X post, whose frame is refused the pointer lock and is
+/// looked around by dragging (`render::web::in_post`).
+pub const LOOK_LINE_POST: &str = "HOLD A MOUSE BUTTON AND DRAG TO LOOK  ·  [W] [A] [S] [D] TO MOVE";
+
+/// The line that says how to look around, while the view does not turn.
+/// `free` is a player standing in the world with nothing else on screen
+/// claiming the pointer. A post's window says `locked` by design, so there
+/// the line goes once the player has `dragged`.
+pub fn capture_line(
+    free: bool,
+    locked: bool,
+    in_post: bool,
+    dragged: bool,
+) -> Option<&'static str> {
+    match (free, in_post) {
+        (false, _) => None,
+        (true, true) => (!dragged).then_some(LOOK_LINE_POST),
+        (true, false) => (!locked).then_some(LOOK_LINE),
+    }
+}
+
 /// What the render layer should do to the cursor this frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Grab {
@@ -217,6 +241,17 @@ impl BrowserLock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_look_line_shows_only_while_the_view_does_not_turn() {
+        assert_eq!(capture_line(true, false, false, false), Some(LOOK_LINE));
+        assert_eq!(capture_line(true, true, false, false), None, "captured");
+        assert_eq!(capture_line(false, false, false, false), None, "a panel");
+        assert_eq!(capture_line(false, true, true, false), None);
+        // A post reads locked from the start, so only the drag answers.
+        assert_eq!(capture_line(true, true, true, false), Some(LOOK_LINE_POST));
+        assert_eq!(capture_line(true, true, true, true), None);
+    }
 
     /// Esc in a browser: the lock was held, then the page let go while the
     /// window still wants it. That is the player's Esc, once.

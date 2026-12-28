@@ -1,0 +1,8 @@
+<!--
+  Map mark for a fallen star — ours, not game-icons.net: a stone and the
+  three strokes it came down on.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <path fill="#fff" d="M72 356 L116 268 L212 244 L284 300 L276 404 L196 464 L104 440 Z"/>
+  <path fill="none" stroke="#fff" stroke-width="40" stroke-linecap="round" d="M232 192 L372 52 M300 256 L452 104 M332 336 L444 224"/>
+</svg>

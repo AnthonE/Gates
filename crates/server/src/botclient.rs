@@ -35,7 +35,7 @@ use sim_core::build::BUILD_CELL_M;
 use sim_core::input::{InputFrame, BTN_PRIMARY, BTN_SPRINT};
 use sim_core::limits::{DATAGRAM_BUDGET_BYTES, MAX_BUILD_LEVELS, MAX_INPUT_FRAMES, TICK_HZ};
 use sim_core::movement::POS_XZ_Q;
-use sim_core::ranged::{REFUSE_RL_BUSY, REFUSE_RL_EMPTY};
+use sim_core::ranged::{REFUSE_RL_BUSY, REFUSE_RL_EMPTY, REFUSE_RL_FULL};
 use sim_core::rng::Pcg32;
 use sim_core::terrain::Haven;
 use sim_core::world::Command;
@@ -44,15 +44,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use wtransport::endpoint::endpoint_side::Client;
-use wtransport::error::{ConnectingError, ConnectionError};
 use wtransport::{Connection, Endpoint};
 
 #[derive(Debug, Default)]
 pub struct BotReport {
     pub player_id: u32,
     pub welcome: Option<Welcome>,
-    /// Times the peer's HTTP/3 layer shed this bot's connect before the
-    /// shard ever answered, and we dialled again. Reported rather than
+    /// Times the transport hung up on this bot's connect before the shard
+    /// ever answered, and we dialled again (`client::dial`). Reported rather than
     /// swallowed: a retry that nothing counts turns a real capacity
     /// regression into a slower green run (`bot_smoke` asserts a ceiling).
     pub connect_sheds: u32,
@@ -85,7 +84,11 @@ pub struct BotReport {
     /// reload lane in `run_bot` for why the first ask after a dry click
     /// cannot succeed.
     pub reloads_busy: u64,
-    /// Asks refused for a reason that is neither dry nor busy.
+    /// Asks that found a full magazine, once one had been filled. A bot
+    /// changes slot every tick and each slot's gun keeps its own rounds, so
+    /// the gun in hand when the ask lands need not be the one that clicked.
+    pub reloads_full: u64,
+    /// Asks refused for a reason that is none of those.
     pub reloads_refused: u64,
 
     // ---- what this client actually cost the wire (NOW.md §0q item 4) -----
@@ -241,8 +244,10 @@ struct EventTally {
     /// side computed: a partial fill off a nearly empty pack is the case
     /// that makes them differ, and it is the one worth counting.
     rounds_loaded: AtomicU64,
-    /// Reloads refused for a reason that is neither dry nor busy — full,
-    /// wrong hand, no rounds. The lane stops asking on these.
+    /// Reloads that met a gun already filled ([`BotReport::reloads_full`]).
+    reloads_full: AtomicU64,
+    /// Reloads refused for any other reason — wrong hand, no rounds, or full
+    /// before anything was ever filled. The lane stops asking on these.
     reloads_refused: AtomicU64,
     /// Where hearths stand, `(cx, cz, level)`, off the event lane — the
     /// join's `DeploySync` and every `DeployPlaced` since — so an owner never
@@ -392,6 +397,7 @@ impl EventTally {
             let c = match *reason as u32 {
                 REFUSE_RL_EMPTY => &self.dry_clicks,
                 REFUSE_RL_BUSY => &self.reloads_busy,
+                REFUSE_RL_FULL if self.reloads.load(Ordering::Relaxed) > 0 => &self.reloads_full,
                 _ => &self.reloads_refused,
             };
             c.fetch_add(1, Ordering::Relaxed);
@@ -512,6 +518,13 @@ fn encode_raid(cmd: &Command, buf: &mut [u8]) -> Option<Result<usize, WireError>
         Command::RespawnAt { cx, cz, level, .. } => {
             protocol::encode_action_respawn_at(cx, cz, level, buf)
         }
+        Command::GiveBag {
+            cx,
+            cz,
+            level,
+            target,
+            ..
+        } => protocol::encode_action_bag_give(cx, cz, level, target, buf),
         Command::Pick { cell, .. } => encode_action_pick(cell, buf),
         Command::Plant {
             slot,
@@ -555,8 +568,10 @@ fn encode_raid(cmd: &Command, buf: &mut [u8]) -> Option<Result<usize, WireError>
 const BASE_STAND_M: f32 = 0.5;
 
 /// How near its spot for the next op an owner must be to take it, metres:
-/// the stand radius and the snapshot's lag behind a walking body.
-const BASE_ON_SPOT_M: f32 = 1.0;
+/// the stand radius and some of the snapshot's lag behind a walking body. Under
+/// the 0.8 m from the inner door's spot to its doorway (`bots::INNER_STAND_M`),
+/// or an owner whose packets were held up hangs that door in its own face.
+const BASE_ON_SPOT_M: f32 = 0.7;
 
 /// The longest a base owner waits to be standing in its core with nobody
 /// else on the plot before it builds anyway (five seconds of ticks). A walk
@@ -588,14 +603,6 @@ async fn haven_of(seed: u64) -> Result<Arc<Haven>, String> {
     .await
     .map_err(|e| format!("haven: {e}"))
 }
-
-/// `H3_EXCESSIVE_LOAD` — the HTTP/3 code a peer sends when it is shedding
-/// load rather than answering (RFC 9114 §8.1, `wtransport_proto`'s
-/// `H3_EXCESSIVE_LOAD`).
-const H3_EXCESSIVE_LOAD: u64 = 0x0107;
-
-/// How many times a dial may be shed before the bot gives up.
-const CONNECT_TRIES: u32 = 4;
 
 /// Wall-clock headroom the walk gets over its nominal length before the
 /// backstop fires, as a multiple. Plumbing bound, `DECISIONS.md` §open row.
@@ -696,64 +703,6 @@ pub fn walk_ticks(duration: Duration) -> u64 {
     let nanos = duration.as_nanos();
     let per_tick = 1_000_000_000u128 / TICK_HZ as u128;
     ((nanos / per_tick) as u64).max(1)
-}
-
-/// Is this failure the box saying "not now", rather than the shard saying no?
-///
-/// The distinction is the whole point and it is exact, not a heuristic.
-/// **Our** refusals are `REFUSE_VERSION..=REFUSE_LINK`, 0..=11, closed with
-/// the refusal text beside them (`net.rs`) — those are ANSWERS and are
-/// returned on the first try, because retrying one would let a suite sleep
-/// through a version gate that had begun rejecting everybody. `0x107` is
-/// emitted by the transport beneath both ends' application code and means
-/// only that the peer was too busy to start a session.
-fn is_load_shed(e: &ConnectingError) -> bool {
-    match e {
-        ConnectingError::ConnectionError(ConnectionError::ApplicationClosed(close)) => {
-            code_is_load_shed(close.code().into_inner())
-        }
-        _ => false,
-    }
-}
-
-/// The decidable half, split out so it can be gated.
-///
-/// `wtransport`'s `ApplicationClose::new` is `pub(crate)`, so a test cannot
-/// build the error value — but the DISCRIMINATION is what can go wrong, and
-/// it is a predicate over a `u64`. Widening this by one digit is how a
-/// refusal starts being retried, so it is checked directly.
-fn code_is_load_shed(code: u64) -> bool {
-    code == H3_EXCESSIVE_LOAD
-}
-
-/// Dial, retrying only a transport-level shed, with a widening gap.
-///
-/// Why this exists: `test_bot_smoke_50` opens fifty QUIC connections in a
-/// burst, and on 2026-08-28 bot 24 of 50 was shed with `0x107` on a box that
-/// was simultaneously running a release build. The suite went red, then green
-/// on a re-run with no change, and the loop runner stopped itself — correctly
-/// — because an oracle that flips is not an oracle. The burst is a timing
-/// assertion made by the transport rather than by us, which is the same class
-/// as the clock rule in `CLAUDE.md`: assert on observable state, never on the
-/// box being fast enough.
-async fn connect_retrying_a_shed(
-    endpoint: &Endpoint<Client>,
-    url: &str,
-    sheds: &mut u32,
-) -> Result<Connection, String> {
-    let mut gap = Duration::from_millis(40);
-    for attempt in 1..=CONNECT_TRIES {
-        match endpoint.connect(url).await {
-            Ok(c) => return Ok(c),
-            Err(e) if attempt < CONNECT_TRIES && is_load_shed(&e) => {
-                *sheds += 1;
-                tokio::time::sleep(gap).await;
-                gap *= 2;
-            }
-            Err(e) => return Err(format!("connect: {e}")),
-        }
-    }
-    unreachable!("the loop returns on the last attempt")
 }
 
 /// Connect, handshake, then walk for `duration`. Any transport failure is
@@ -966,8 +915,8 @@ enum Dial<'a> {
 }
 
 impl Dial<'_> {
-    /// Connect and handshake. The connect retries a transport shed exactly
-    /// as before; the handshake is the one `net::client_handshake_as` runs
+    /// Connect and handshake. The connect is the game's own (`client::dial`);
+    /// the handshake is the one `net::client_handshake_as` runs
     /// for every session in this repo.
     async fn join(
         &self,
@@ -988,7 +937,7 @@ impl Dial<'_> {
             Dial::GuestAgent { server, .. } => format!("https://{server}"),
             Dial::Agent { server, .. } => format!("https://{server}"),
         };
-        let connection = connect_retrying_a_shed(endpoint, &url, connect_sheds).await?;
+        let connection = client::dial(endpoint, &url, connect_sheds).await?;
         let opening = connection
             .open_bi()
             .await
@@ -1427,7 +1376,10 @@ async fn run_bot_inner(
                 let busy = tally.reloads_busy.load(Ordering::Relaxed);
                 let asks = tally.dry_clicks.load(Ordering::Relaxed) + busy;
                 let fills = tally.reloads.load(Ordering::Relaxed);
-                let answered = busy + fills + tally.reloads_refused.load(Ordering::Relaxed);
+                let answered = busy
+                    + fills
+                    + tally.reloads_full.load(Ordering::Relaxed)
+                    + tally.reloads_refused.load(Ordering::Relaxed);
                 if fills > fills_seen {
                     fills_seen = fills;
                     asks_answered = asks;
@@ -1772,6 +1724,7 @@ async fn run_bot_inner(
     report.reloads_confirmed = tally.reloads.load(Ordering::Relaxed);
     report.rounds_loaded = tally.rounds_loaded.load(Ordering::Relaxed);
     report.reloads_busy = tally.reloads_busy.load(Ordering::Relaxed);
+    report.reloads_full = tally.reloads_full.load(Ordering::Relaxed);
     report.reloads_refused = tally.reloads_refused.load(Ordering::Relaxed);
     Ok(report)
 }
@@ -1946,28 +1899,6 @@ mod tests {
         assert_eq!(seen.0, cap);
         drop(tx);
         assert!(drain_driver_events(&mut rx, &mut seen).is_err());
-    }
-
-    /// The one property that must not drift: a shed is retried, an ANSWER is
-    /// not. Proven over both sets rather than the happy case, because the
-    /// failure mode is a predicate widened until it swallows a refusal — and
-    /// a suite that retried `REFUSE_VERSION` would sleep through a version
-    /// gate that had begun rejecting everybody, then pass.
-    #[test]
-    fn a_refusal_is_an_answer_and_only_a_shed_is_retried() {
-        for code in protocol::REFUSE_VERSION..=protocol::REFUSE_ADMIN {
-            assert!(
-                !code_is_load_shed(u64::from(code)),
-                "REFUSE code {code} is the shard answering — it must never be retried"
-            );
-        }
-        assert!(code_is_load_shed(H3_EXCESSIVE_LOAD), "0x107 is the shed");
-        // Its neighbours are other HTTP/3 errors and are not about load:
-        // 0x106 is FRAME_ERROR, 0x108 is ID_ERROR. A predicate widened to a
-        // range would take these too.
-        assert!(!code_is_load_shed(0x0106));
-        assert!(!code_is_load_shed(0x0108));
-        assert!(!code_is_load_shed(0));
     }
 
     /// A walk is a count of ticks, and the count is what a suite asserts on.

@@ -10,7 +10,8 @@
 //! 2. a banned wallet that dials again is refused at the door with the same
 //!    code (the check that was never written: `bans.contains` had no
 //!    caller), the ban file holds it, and `/unban` lets it back in;
-//! 3. a stranger's `/kick` closes nothing.
+//! 3. a stranger's `/kick` closes nothing;
+//! 4. `/ban` on a guest from loopback (the shard's own host) only kicks it.
 //!
 //! Asserts are on observable state; every wait is a bounded poll on a fact,
 //! with a deadline only as a hang guard.
@@ -96,6 +97,27 @@ async fn join(ep: &Ep, h: &ShardHandle, k: &AgentKey, name: &str) -> Session {
     s
 }
 
+/// Join as a guest (no wallet) and wait until the body is placed and alive.
+async fn join_guest(ep: &Ep, h: &ShardHandle) -> Session {
+    let mut s = Session::connect_as(
+        ep,
+        &h.local_addr.to_string(),
+        protocol::Address::GUEST,
+        &client::Join::Player { watchable: false },
+        |_, _, _| None,
+    )
+    .await
+    .expect("a guest joins a shard that takes guests");
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !(s.core.predict.started && s.core.hp > 0) {
+            frame(&mut [&mut s]).await;
+        }
+    })
+    .await
+    .expect("placed and alive");
+    s
+}
+
 /// Type `line` into chat, which is all an admin verb is on the wire.
 fn type_line(s: &Session, line: &str) {
     let mut b = [0u8; 64];
@@ -109,7 +131,7 @@ async fn hear(s: &mut Session, from: u32) -> String {
         loop {
             while let Some((who, _, text)) = s.core.pop_chat() {
                 if who == from {
-                    return String::from_utf8(text.as_bytes().to_vec()).unwrap();
+                    return String::from_utf8(text.unmarked().as_bytes().to_vec()).unwrap();
                 }
             }
             frame(&mut [&mut *s]).await;
@@ -117,6 +139,27 @@ async fn hear(s: &mut Session, from: u32) -> String {
     })
     .await
     .expect("a line arrives")
+}
+
+/// Wait until the house tells `s` exactly `want`. Anything else it says is not
+/// the answer: it greets a joiner seven seconds in, which a busy machine can
+/// reach before the answer.
+async fn told(s: &mut Session, want: &str) {
+    let mut heard = Vec::new();
+    let waited = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            while let Some((who, _, text)) = s.core.pop_chat() {
+                let line = String::from_utf8(text.unmarked().as_bytes().to_vec()).unwrap();
+                if who == 0 && line == want {
+                    return;
+                }
+                heard.push(line);
+            }
+            frame(&mut [&mut *s]).await;
+        }
+    })
+    .await;
+    assert!(waited.is_ok(), "never told {want:?}, only {heard:?}");
 }
 
 /// Pump `victim` (and `admin`, whose chat must keep flowing) until the
@@ -156,7 +199,7 @@ async fn a_kick_closes_the_target_with_the_admin_reason() {
 
     type_line(&admin, &format!("/kick {id}"));
     closed_by_admin(&mut admin, &mut victim).await;
-    assert_eq!(hear(&mut admin, 0).await, format!("[server] kicked {id}"));
+    told(&mut admin, &format!("[server] kicked {id}")).await;
     assert_eq!(ShardStats::get(&h.stats.admin_kicked), 1);
     assert!(!admin.closed(), "the admin kicked themself");
     h.shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -171,28 +214,45 @@ async fn a_kick_closes_a_guest() {
     let h = shard(&ka, 20_261_016, None).await;
     let ep = endpoint(&h);
     let mut admin = join(&ep, &h, &ka, "admin").await;
-    let mut guest = Session::connect_as(
-        &ep,
-        &h.local_addr.to_string(),
-        protocol::Address::GUEST,
-        &client::Join::Player { watchable: false },
-        |_, _, _| None,
-    )
-    .await
-    .expect("a guest joins a shard that takes guests");
-    tokio::time::timeout(Duration::from_secs(20), async {
-        while !(guest.core.predict.started && guest.core.hp > 0) {
-            frame(&mut [&mut guest]).await;
-        }
-    })
-    .await
-    .expect("placed and alive");
+    let mut guest = join_guest(&ep, &h).await;
     let id = guest.welcome.player_id;
 
     type_line(&admin, &format!("/kick {id}"));
     closed_by_admin(&mut admin, &mut guest).await;
-    assert_eq!(hear(&mut admin, 0).await, format!("[server] kicked {id}"));
+    told(&mut admin, &format!("[server] kicked {id}")).await;
     assert_eq!(ShardStats::get(&h.stats.admin_kicked), 1);
+    h.shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// **A guest from the shard's own host is kicked, never address-banned.**
+/// `/ban` on a guest bans the address it joined from, but loopback is where
+/// the inhabitants and the house agents dial from: the guest is closed with
+/// the admin's reason, the admin is told why there was no ban, and a guest
+/// from loopback still joins after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ban_on_a_local_guest_only_kicks_it() {
+    let ka = key(8);
+    let h = shard(&ka, 20_261_017, None).await;
+    let ep = endpoint(&h);
+    let mut admin = join(&ep, &h, &ka, "admin").await;
+    let mut guest = join_guest(&ep, &h).await;
+    let id = guest.welcome.player_id;
+
+    type_line(&admin, &format!("/ban {id}"));
+    closed_by_admin(&mut admin, &mut guest).await;
+    told(
+        &mut admin,
+        &format!("[server] {id} is a local guest: kicked, not banned"),
+    )
+    .await;
+    assert_eq!(ShardStats::get(&h.stats.admin_kicked), 1);
+    drop(guest);
+
+    let back = join_guest(&ep, &h).await;
+    assert!(!back.closed());
+    assert_eq!(ShardStats::get(&h.stats.refused_banned), 0);
+    type_line(&admin, "/unban guests");
+    told(&mut admin, "[server] no address bans").await;
     h.shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -215,10 +275,7 @@ async fn a_banned_wallet_is_refused_at_the_door_until_unbanned() {
 
     type_line(&admin, &format!("/ban {id}"));
     closed_by_admin(&mut admin, &mut victim).await;
-    assert_eq!(
-        hear(&mut admin, 0).await,
-        format!("[server] banned {id} ({})", &w[..14])
-    );
+    told(&mut admin, &format!("[server] banned {id} ({})", &w[..14])).await;
     assert_eq!(ShardStats::get(&h.stats.admin_kicked), 1);
     assert!(
         std::fs::read_to_string(&file).unwrap().contains(&w),
@@ -237,10 +294,7 @@ async fn a_banned_wallet_is_refused_at_the_door_until_unbanned() {
 
     // The front the answer printed, without its `0x`: what an admin types.
     type_line(&admin, &format!("/unban {}", &w[2..14]));
-    assert_eq!(
-        hear(&mut admin, 0).await,
-        format!("[server] unbanned {}", &w[..14])
-    );
+    told(&mut admin, &format!("[server] unbanned {}", &w[..14])).await;
     assert_eq!(ShardStats::get(&h.stats.admin_unbanned), 1);
     assert!(
         !std::fs::read_to_string(&file).unwrap().contains(&w),
@@ -273,7 +327,7 @@ async fn a_strangers_kick_closes_nothing() {
     assert_eq!(hear(&mut stranger, me).await, "after");
 
     type_line(&admin, "/unban abcdef");
-    assert_eq!(hear(&mut admin, 0).await, "[server] no ban starts abcdef");
+    told(&mut admin, "[server] no ban starts abcdef").await;
     assert_eq!(ShardStats::get(&h.stats.admin_kicked), 0);
     for _ in 0..30 {
         frame(&mut [&mut admin, &mut stranger]).await;

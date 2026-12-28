@@ -399,3 +399,64 @@ async fn a_client_that_never_reads_its_welcome_cannot_stall_the_door() {
         .expect("the client that never read its welcome is closed");
     assert!(ShardStats::get(&handle.stats.handshake_errors) >= 1);
 }
+
+/// **A join the transport drops is dialled again, and a refusal is not.** The
+/// door here hangs up on the first caller the way `wtransport` does when it
+/// has read a split frame from its middle (`client::dial` says how), then
+/// serves the second. A refusal carries its text and is shown at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_join_the_transport_drops_is_dialled_again() {
+    use wtransport::quinn;
+    let cfg = wtransport::ServerConfig::builder()
+        .with_bind_default(0)
+        .with_identity(wtransport::Identity::self_signed(["localhost"]).expect("identity"))
+        .build();
+    let endpoint = bot_endpoint().expect("client endpoint");
+    let full = protocol::refuse_text(protocol::REFUSE_FULL).expect("a full shard says so");
+    // `early` hangs up before the caller's keys are confirmed, where the code
+    // and the text are hidden from it.
+    for (code, text, early, served) in [
+        (0x105u32, "", false, true),
+        (0x105, "", true, true),
+        (0, "", false, true),
+        (protocol::REFUSE_FULL.into(), full, false, false),
+    ] {
+        let door = quinn::Endpoint::server(
+            cfg.quic_config().clone(),
+            "127.0.0.1:0".parse().expect("address"),
+        )
+        .expect("door");
+        let url = format!("https://{}", door.local_addr().expect("bound"));
+        let answering = tokio::spawn(async move {
+            let calling = door.accept().await.expect("a caller");
+            let first = if early {
+                // Half a round trip in: keys to write with, none confirmed.
+                let calling = calling.accept().expect("accepting");
+                calling
+                    .into_0rtt()
+                    .map_or_else(|_| panic!("no early keys"), |(c, _)| c)
+            } else {
+                calling.await.expect("quic")
+            };
+            first.close(code.into(), text.as_bytes());
+            let again = door.accept().await.expect("a second call");
+            wtransport::endpoint::IncomingSessionFuture::with_quic_incoming(again)
+                .await
+                .expect("a session")
+                .accept()
+                .await
+                .expect("accepted")
+        });
+        let mut redials = 0;
+        let joined = tokio::time::timeout(
+            Duration::from_secs(20),
+            client::dial(&endpoint, &url, &mut redials),
+        )
+        .await
+        .expect("an answer");
+        let what = format!("closed {code} {text:?}, early {early}");
+        assert_eq!(joined.is_ok(), served, "{what}: {joined:?}");
+        assert_eq!(redials, u32::from(served), "{what}");
+        answering.abort();
+    }
+}

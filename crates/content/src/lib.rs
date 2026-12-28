@@ -148,6 +148,10 @@ struct MobsFile {
     #[serde(default)]
     heli: Option<schema::Heli>,
     #[serde(default)]
+    airdrop: Option<schema::Airdrop>,
+    coffer: Option<schema::Coffer>,
+    star: Option<schema::Star>,
+    #[serde(default)]
     butcher: Option<schema::Butcher>,
     #[serde(default)]
     guard: Option<schema::Guard>,
@@ -186,6 +190,7 @@ struct ArcFile {
     mechanism: Vec<Mechanism>,
     #[serde(default)]
     standings: schema::Standings,
+    seal: schema::Seal,
 }
 
 /// The whole validated content set. Construction is the only way in, so
@@ -223,6 +228,12 @@ pub struct Content {
     pub mobs: Vec<Mob>,
     /// The attack helicopter (`mobs.toml` `[heli]`), or none on this shard.
     pub heli: Option<schema::Heli>,
+    /// The supply drop (`mobs.toml` `[airdrop]`), or none on this shard.
+    pub airdrop: Option<schema::Airdrop>,
+    /// The ziggurat's coffer (`mobs.toml` `[coffer]`), or none that opens.
+    pub coffer: Option<schema::Coffer>,
+    /// The falling star (`mobs.toml` `[star]`), or none.
+    pub star: Option<schema::Star>,
     /// What each tool pays from a carcass (`mobs.toml` `[butcher]`), or
     /// none: nothing butchers and `E` is the only way in.
     pub butcher: Option<schema::Butcher>,
@@ -254,6 +265,8 @@ pub struct Content {
     pub mechanisms: Vec<Mechanism>,
     /// What the standings rank (`arc.toml` `[standings]`).
     pub standings: schema::Standings,
+    /// The labs' inner steel door (`arc.toml` `[seal]`).
+    pub seal: schema::Seal,
     pub balance: Balance,
     anchors: Anchors,
 }
@@ -347,6 +360,9 @@ impl Content {
             loot_tables: loot.loot_table,
             mobs: mobs.mob,
             heli: mobs.heli,
+            airdrop: mobs.airdrop,
+            coffer: mobs.coffer,
+            star: mobs.star,
             butcher: mobs.butcher,
             guard: mobs.guard,
             fel_tiers: mobs.fel_tier,
@@ -363,6 +379,7 @@ impl Content {
             inscriptions: arc.inscription,
             mechanisms: arc.mechanism,
             standings: arc.standings,
+            seal: arc.seal,
             balance,
             anchors: Anchors::default(),
         };

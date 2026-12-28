@@ -28,7 +28,7 @@
 //! is what its panel shows and the lit set the server announces; what turns
 //! into what is the wiki's (`agent::wiki::Page::{cooks, recycles}`).
 
-use crate::agent::build::{aim_point, e_picks_by, item_named, recipe_for, Stations};
+use crate::agent::build::{aim_point, craft_fits, e_picks_by, item_named, recipe_for, Stations};
 use crate::agent::hands::Hands;
 use crate::agent::home::{belt_move, HOLD_TICKS, SPOT_TRIES};
 use crate::agent::intent::{yaw_toward, Intent, Look};
@@ -43,7 +43,7 @@ use sim_core::build::{build_cell_of, LOC_PLANE};
 use sim_core::deploy::{box_key, cell_center, ARCH_FIRE, ARCH_HEARTH, REFUSE_D_COST};
 use sim_core::gather::{ItemStack, NO_ITEM};
 use sim_core::inventory::CONT_BOX;
-use sim_core::limits::{BOX_SLOTS, HOTBAR_SLOTS, INV_SLOTS, MAX_BUILD_COORD, TICK_HZ};
+use sim_core::limits::{HOTBAR_SLOTS, INV_SLOTS, MAX_BUILD_COORD, TICK_HZ};
 use sim_core::movement::POS_XZ_Q;
 use sim_core::oven::{fuel_slots, input_slots, output_slots};
 use sim_core::research::{TABLE_COIN_SLOT, TABLE_ITEM_SLOT};
@@ -75,6 +75,10 @@ const REST_FED_PCT: u32 = 25;
 /// Its own device this near is walked to rather than another put down; a
 /// recycler it has seen, this near, is walked to.
 pub const KEEP_M: f32 = 80.0;
+/// A fire to warm by is walked this far to: half a minute's run. At a
+/// cook's eighty metres a crew had seventy-six of them standing by its
+/// first evening.
+pub const WARM_M: f32 = 160.0;
 pub const SEEN_NEAR_M: f32 = 200.0;
 /// It works a device from this far off its middle.
 pub const STAND_M: f32 = 1.8;
@@ -82,6 +86,9 @@ const STAND_SLACK_M: f32 = 0.6;
 /// A device goes down this far from the feet, in front.
 const PUT_NEAR_M: f32 = 1.5;
 const PUT_FAR_M: f32 = 3.5;
+/// With nowhere in reach to put it (its own yard all round), it walks to
+/// the nearest open cell this many cells off.
+const OPEN_CELLS: i32 = 6;
 /// An answer to a deploy, an open, a move or a switch comes within this long.
 const VERDICT_TICKS: u32 = 3 * TICK_HZ;
 /// After a move is answered, the panel catches up this soon.
@@ -291,13 +298,13 @@ pub fn wants_warmth(core: &ClientCore) -> bool {
 
 /// The Verdigris stands on the ground here: a body by a fire on it does
 /// not mend (its meter rises, and past `fel_regen_max` regen stops). Read
-/// as the meter reads it (`sim_core::blight`): the heart, its creep and the
-/// hot spots, now. The wipe's outbreaks are drawn from a salt the agent is
-/// not sent, so those are not seen.
+/// as the meter reads it (`sim_core::blight`): the heart, its creep, this
+/// wipe's outbreaks and the hot spots, as they are now, which is what the
+/// map shows.
 pub fn verdigris(core: &ClientCore, haven: &Haven, x: f32, z: f32) -> bool {
     use sim_core::blight;
     let tick = core.server_tick_est().max(0.0) as u64;
-    let now = blight::now(&blight::Plan::default(), haven, tick, core.arc.fel_tier());
+    let now = blight::now(&core.outbreaks, haven, tick, core.arc.fel_tier());
     if !blight::within_reach(&now, x, z) {
         return false;
     }
@@ -589,11 +596,39 @@ fn put_cell(
 ) -> Option<(u16, u16)> {
     let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
     let (fx, fz) = sim_core::yaw_dir(body.yaw);
-    let (ax, az) = (x + fx * 2.5, z + fz * 2.5);
+    let aim = (x + fx * 2.5, z + fz * 2.5);
+    open_cell(
+        core,
+        seed,
+        haven,
+        body,
+        refused,
+        avoid,
+        2,
+        (PUT_NEAR_M, PUT_FAR_M),
+        aim,
+    )
+}
+
+/// The cell `put_cell` would take within `reach` cells of the body and
+/// `(near, far)` metres of its feet, the one nearest `aim`.
+#[allow(clippy::too_many_arguments)]
+fn open_cell(
+    core: &ClientCore,
+    seed: u64,
+    haven: &Haven,
+    body: &EntityState,
+    refused: &[(u16, u16)],
+    avoid: impl Fn(u16, u16) -> bool,
+    reach: i32,
+    (near, far): (f32, f32),
+    (ax, az): (f32, f32),
+) -> Option<(u16, u16)> {
+    let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
     let (bx, bz) = (build_cell_of(x), build_cell_of(z));
     let mut best: Option<(f32, u16, u16)> = None;
-    for dz in -2..=2 {
-        for dx in -2..=2 {
+    for dz in -reach..=reach {
+        for dx in -reach..=reach {
             let (cx, cz) = (bx + dx, bz + dz);
             if !(0..MAX_BUILD_COORD as i32).contains(&cx)
                 || !(0..MAX_BUILD_COORD as i32).contains(&cz)
@@ -604,7 +639,7 @@ fn put_cell(
             let (mx, mz) = cell_center(cx, cz);
             let d = (mx - x).hypot(mz - z);
             let score = (mx - ax).hypot(mz - az);
-            if !(PUT_NEAR_M..=PUT_FAR_M).contains(&d)
+            if !(near..=far).contains(&d)
                 || refused.contains(&(cx, cz))
                 || best.is_some_and(|(b, ..)| score >= b)
                 || avoid(cx, cz)
@@ -1066,7 +1101,7 @@ impl Session {
         if self.moves >= MAX_MOVES {
             return Tend::Close(look);
         }
-        let slots = &core.cont[..BOX_SLOTS];
+        let slots = core.open_slots();
         if self.moves == 0 && in_use(core, work, slots, lit) {
             return Tend::Fail(Why::Refused);
         }
@@ -1154,7 +1189,7 @@ impl Session {
         let held = *self.held.get_or_insert(tick);
         let waited = tick.wrapping_sub(held);
         if waited >= HOLD_TICKS
-            && hands.settled()
+            && hands.settled_on_point()
             && e_picks_by(core, x, z, hands.view().0, self.at, PRESS_SLACK_M)
         {
             self.held = None;
@@ -1201,6 +1236,9 @@ pub struct DeviceJob {
     /// A warm-up begun in the Verdigris walks out to here before it puts
     /// a fire down.
     out: Option<[f32; 2]>,
+    /// Nowhere in reach took the device (its own yard all round): it walks
+    /// to this open cell first.
+    yard: Option<(u16, u16)>,
 }
 
 impl DeviceJob {
@@ -1220,6 +1258,7 @@ impl DeviceJob {
             session: None,
             keep: Keep::NONE,
             out: None,
+            yard: None,
         }
     }
 
@@ -1417,7 +1456,7 @@ impl DeviceJob {
                     .get_or_insert_with(|| out_of_verdigris(core, haven, x, z));
                 return match route.to(core, body, out, 2.0, false, tick) {
                     step @ Step::Walk { .. } => Tend::Go(step.walk().unwrap_or(Intent::IDLE)),
-                    Step::Blocked => Tend::Fail(Why::Stuck),
+                    Step::Blocked => Tend::Fail(route.blocked_why()),
                     // Still in it at the end of the walk: the spread outran it.
                     Step::Arrived => Tend::Fail(Why::NoSpot),
                     Step::Wait => Tend::Go(Intent::walk(yaw_toward(out[0] - x, out[1] - z))),
@@ -1431,7 +1470,24 @@ impl DeviceJob {
                         verdigris(core, haven, mx, mz)
                     })
             };
-            return self.put_down(core, seed, haven, body, hands, row, item, avoid, tick);
+            if let Some(tend) =
+                self.put_down(core, seed, haven, body, hands, row, item, avoid, tick)
+            {
+                return tend;
+            }
+            // Its own yard all round (or nothing but floor): out to the
+            // nearest open cell, then put it down there.
+            let Some((cx, cz)) = self.yard else {
+                return Tend::Fail(Why::NoSpot);
+            };
+            let (mx, mz) = cell_center(cx, cz);
+            return match route.to(core, body, [mx, mz], PUT_FAR_M - 1.0, false, tick) {
+                step @ Step::Walk { .. } => Tend::Go(step.walk().unwrap_or(Intent::IDLE)),
+                Step::Blocked => Tend::Fail(route.blocked_why()),
+                // There, and still nothing in reach takes it.
+                Step::Arrived => Tend::Fail(Why::NoSpot),
+                Step::Wait => Tend::Go(Intent::walk(yaw_toward(mx - x, mz - z))),
+            };
         };
         self.device = Some(device);
         // Beside it, at arm's length.
@@ -1450,7 +1506,7 @@ impl DeviceJob {
             let spot = [mx + ux * STAND_M, mz + uz * STAND_M];
             return match route.to(core, body, spot, 0.5, false, tick) {
                 step @ Step::Walk { .. } => Tend::Go(step.walk().unwrap_or(Intent::IDLE)),
-                Step::Blocked => Tend::Fail(Why::Stuck),
+                Step::Blocked => Tend::Fail(route.blocked_why()),
                 Step::Arrived | Step::Wait => {
                     Tend::Go(Intent::walk(yaw_toward(spot[0] - x, spot[1] - z)))
                 }
@@ -1464,7 +1520,8 @@ impl DeviceJob {
 
     /// Put the device down in front of the body: crafted first from the
     /// pack (a fire pit; a recycler is made at a bench, by the craft goal),
-    /// onto the belt, held up while the eyes find the spot.
+    /// onto the belt, held up while the eyes find the spot. `None`: nowhere
+    /// in reach takes it, and `yard` is the cell to walk to, if any.
     #[allow(clippy::too_many_arguments)]
     fn put_down(
         &mut self,
@@ -1477,28 +1534,49 @@ impl DeviceJob {
         item: u16,
         avoid: impl Fn(u16, u16) -> bool,
         tick: u32,
-    ) -> Tend {
+    ) -> Option<Tend> {
         if carried(core, item) == 0 {
             let Some((recipe, ..)) = recipe_for(core, item, &Stations::NONE) else {
-                return Tend::Fail(Why::NoRecipe);
+                return Some(Tend::Fail(Why::NoRecipe));
             };
+            // A full pack drops what is made at the feet, where the wait
+            // for it never sees it (#573).
+            if !craft_fits(core, recipe, 1) {
+                return Some(Tend::Fail(Why::PackFull));
+            }
             self.making = Some((item, 0));
-            return Tend::Craft { recipe };
+            return Some(Tend::Craft { recipe });
         }
         let Some(slot) =
             (0..HOTBAR_SLOTS).find(|&i| core.inv[i].count > 0 && core.inv[i].item == item)
         else {
-            return match belt_move(core, item) {
+            return Some(match belt_move(core, item) {
                 Some((from, to, count)) => Tend::Belt { from, to, count },
                 None => Tend::Fail(Why::MissingInputs),
-            };
+            });
         };
         let refused = &self.refused[..self.spots.min(SPOT_TRIES)];
         let cell = self
             .placing
-            .or_else(|| put_cell(core, seed, haven, body, refused, avoid));
+            .or_else(|| put_cell(core, seed, haven, body, refused, &avoid));
         let Some((cx, cz)) = cell else {
-            return Tend::Fail(Why::NoSpot);
+            // Nowhere in reach: the nearest open cell further off, to walk
+            // to (`None` out).
+            if self.yard.is_none() {
+                let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
+                self.yard = open_cell(
+                    core,
+                    seed,
+                    haven,
+                    body,
+                    refused,
+                    &avoid,
+                    OPEN_CELLS,
+                    (0.0, f32::MAX),
+                    (x, z),
+                );
+            }
+            return None;
         };
         let (mx, mz) = cell_center(cx, cz);
         let intent = Intent {
@@ -1507,16 +1585,16 @@ impl DeviceJob {
             ..Intent::IDLE
         };
         let held = *self.held.get_or_insert(tick);
-        if tick.wrapping_sub(held) >= HOLD_TICKS && hands.settled() {
+        if tick.wrapping_sub(held) >= HOLD_TICKS && hands.settled_on_point() {
             self.held = None;
-            return Tend::Deploy {
+            return Some(Tend::Deploy {
                 row,
                 cx,
                 cz,
                 intent,
-            };
+            });
         }
-        Tend::Go(intent)
+        Some(Tend::Go(intent))
     }
 }
 
@@ -1563,7 +1641,7 @@ mod tests {
         assert!(raw(&book, raw_meat) && !raw(&book, cooked) && !raw(&book, wood));
         core.inv[HOTBAR_SLOTS] = stack(raw_meat, 10);
         core.inv[HOTBAR_SLOTS + 1] = stack(wood, 100);
-        let mut fire = [ItemStack::default(); BOX_SLOTS];
+        let mut fire = [ItemStack::default(); sim_core::limits::STATION_SLOTS];
         fire[3] = stack(cooked, 1);
         fire[5] = stack(raw_meat, 1);
         let plan = |core: &ClientCore, fire: &[ItemStack]| {
@@ -1609,7 +1687,7 @@ mod tests {
         core.cold_pct = 40;
         assert!(wants_warmth(&core));
         assert!(can_tend(&core, &book, Work::Warm, true, &Keep::NONE));
-        let mut fire = [ItemStack::default(); BOX_SLOTS];
+        let mut fire = [ItemStack::default(); sim_core::limits::STATION_SLOTS];
         fire[1] = stack(raw_meat, 2);
         // What a cook left comes off; then a load of wood goes in.
         let (into, from, ..) = plan(Work::Warm, &core, &book, &fire, false, &Keep::NONE).unwrap();
@@ -1633,6 +1711,45 @@ mod tests {
         assert!(should_run(Work::Warm, &core, &book, &fire));
     }
 
+    /// A warm-up with no fire to hand crafts one; at a full pack that
+    /// fire would fall at its feet, so it says the pack is full instead of
+    /// waiting on it (#573).
+    #[test]
+    fn a_warm_up_at_a_full_pack_does_not_craft_its_fire() {
+        let (mut core, _, id) = shipped();
+        let content = content::Content::from_sources(&SOURCES).unwrap();
+        core.recipes = crate::net::bake_all(&content).unwrap().craft;
+        core.recipes_have = core.recipes.recipe_count;
+        let (wood, stone) = (id("item.wood"), id("item.stone"));
+        let haven = *core.island().1.haven;
+        let hands = Hands::new(Default::default());
+        let body = EntityState::default();
+        let put = |core: &ClientCore| {
+            DeviceJob::new(Work::Warm).put_down(
+                core,
+                1,
+                &haven,
+                &body,
+                &hands,
+                0,
+                id("item.fire_pit"),
+                |_, _| false,
+                0,
+            )
+        };
+        core.inv[HOTBAR_SLOTS] = stack(wood, 1000);
+        assert!(
+            matches!(put(&core), Some(Tend::Craft { .. })),
+            "room for it"
+        );
+        for i in 0..INV_SLOTS {
+            if i != HOTBAR_SLOTS {
+                core.inv[i] = stack(stone, 1);
+            }
+        }
+        assert!(matches!(put(&core), Some(Tend::Fail(Why::PackFull))));
+    }
+
     /// The Verdigris' heart is no place to warm up and mend; the walk out
     /// of it ends on clear ground, on the way to the town.
     #[test]
@@ -1646,6 +1763,86 @@ mod tests {
         let [ox, oz] = out_of_verdigris(&core, &haven, hx, hz);
         assert!(!verdigris(&core, &haven, ox, oz));
         assert!((ox - wx).hypot(oz - wz) < (hx - wx).hypot(hz - wz));
+    }
+
+    /// Standing in its own yard, where no fire may go (#586): the warm-up
+    /// walks out to the nearest open cell and puts the pit down there,
+    /// rather than failing on the spot.
+    #[test]
+    fn a_warm_up_in_its_own_yard_walks_out_to_put_the_fire_down() {
+        let (mut core, book, id) = shipped();
+        let pit = id("item.fire_pit");
+        core.deploy_defs.defs[0].item = pit;
+        core.deploy_defs.defs[0].hp = 50;
+        core.deploy_defs.def_count = 1;
+        core.deploy_defs_have = 1;
+        core.inv[0] = stack(pit, 1);
+        let (seed, haven) = {
+            let (seed, occ) = core.island();
+            (seed, *occ.haven)
+        };
+        // Open ground all round some cell.
+        let open = |cx: u16, cz: u16| {
+            (-4..=4).all(|dz: i32| {
+                (-4..=4).all(|dx: i32| {
+                    let (x, z) = (i32::from(cx) + dx, i32::from(cz) + dz);
+                    foundation_goes(seed, &haven, x as u16, z as u16)
+                })
+            })
+        };
+        let (bx, bz) = (100..MAX_BUILD_COORD as u16 - 100)
+            .step_by(37)
+            .flat_map(|cz| {
+                (100..MAX_BUILD_COORD as u16 - 100)
+                    .step_by(37)
+                    .map(move |cx| (cx, cz))
+            })
+            .find(|&(cx, cz)| open(cx, cz))
+            .expect("open ground somewhere");
+        // Its yard: the plot and round it, as `near_plot` has it.
+        let yard = |cx: u16, cz: u16| {
+            (i32::from(cx) - i32::from(bx)).abs() <= 2 && (i32::from(cz) - i32::from(bz)).abs() <= 2
+        };
+        let at = |x: f32, z: f32| EntityState {
+            qx: (x / POS_XZ_Q) as i32,
+            qy: (sim_core::terrain::ground(seed, &haven, x, z) / sim_core::movement::POS_Y_Q)
+                as i32,
+            qz: (z / POS_XZ_Q) as i32,
+            ..EntityState::default()
+        };
+        let (mx, mz) = cell_center(bx, bz);
+        let hands = Hands::new(Default::default());
+        let mut route = Route::new();
+        let mut stats = OvenStats::default();
+        let mut job = DeviceJob::new(Work::Warm);
+        let mut step = |core: &mut ClientCore, job: &mut DeviceJob, body: &EntityState| {
+            job.step(
+                core, seed, &haven, body, &hands, &mut route, &book, None, yard, &mut stats, 1,
+            )
+        };
+        let tend = step(&mut core, &mut job, &at(mx, mz));
+        assert!(
+            matches!(tend, Tend::Go(i) if i != Intent::IDLE),
+            "walks out of its yard, not {tend:?}"
+        );
+        let (ox, oz) = job.yard.expect("an open cell to walk to");
+        assert!(!yard(ox, oz));
+        // At the walk's end, the pit is held up over a cell outside the yard.
+        let (cx, cz) = cell_center(ox, oz);
+        let d = (cx - mx).hypot(cz - mz);
+        let reach = PUT_FAR_M - 1.0;
+        let there = at(cx + (mx - cx) / d * reach, cz + (mz - cz) / d * reach);
+        let there = EntityState {
+            yaw: yaw_toward(cx - mx, cz - mz),
+            ..there
+        };
+        match step(&mut core, &mut job, &there) {
+            Tend::Go(Intent {
+                look: Look::Point([lx, _, lz]),
+                ..
+            }) => assert!(!yard(build_cell_of(lx) as u16, build_cell_of(lz) as u16)),
+            tend => panic!("holds the pit up over open ground, not {tend:?}"),
+        }
     }
 
     /// Meat, wood and a fire to cook on: a cook can go; no wood, no meat,
@@ -1684,7 +1881,7 @@ mod tests {
         assert!(book.page(gears).recycles && !book.page(wood).recycles);
         core.inv[HOTBAR_SLOTS] = stack(wood, 10);
         core.inv[HOTBAR_SLOTS + 1] = stack(gears, 3);
-        let mut rec = [ItemStack::default(); BOX_SLOTS];
+        let mut rec = [ItemStack::default(); sim_core::limits::STATION_SLOTS];
         rec[2] = stack(junk, 7);
         let (into, from, _, count) =
             plan(Work::Recycle, &core, &book, &rec, true, &Keep::NONE).unwrap();
@@ -1721,7 +1918,7 @@ mod tests {
         keep.at_least(gears, 1);
         assert_eq!((keep.units(rope), keep.units(gears)), (2, 2));
         assert_eq!(held_for(Work::Recycle, &core, &book, &keep), 1);
-        let rec = [ItemStack::default(); BOX_SLOTS];
+        let rec = [ItemStack::default(); sim_core::limits::STATION_SLOTS];
         let (into, from, _, count) = plan(Work::Recycle, &core, &book, &rec, false, &keep).unwrap();
         assert_eq!(
             (into, usize::from(from), count),
@@ -1748,7 +1945,7 @@ mod tests {
         };
         core.inv[HOTBAR_SLOTS] = stack(revolver, 1);
         core.inv[HOTBAR_SLOTS + 1] = stack(junk, 100);
-        let mut table = [ItemStack::default(); BOX_SLOTS];
+        let mut table = [ItemStack::default(); sim_core::limits::STATION_SLOTS];
         let (into, from, to, count) = plan(work, &core, &book, &table, false, &Keep::NONE).unwrap();
         assert_eq!(
             (into, usize::from(from), usize::from(to), count),
@@ -1828,7 +2025,7 @@ mod tests {
             sample: hammer,
             cost: cost(hammer),
         };
-        let mut table = [ItemStack::default(); BOX_SLOTS];
+        let mut table = [ItemStack::default(); sim_core::limits::STATION_SLOTS];
         assert!(!in_use(&core, work, &table, false));
         assert!(in_use(&core, work, &table, true));
         table[TABLE_ITEM_SLOT] = stack(revolver, 1);

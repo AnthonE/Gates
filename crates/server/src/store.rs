@@ -180,7 +180,8 @@ pub const SAVE_MAGIC: [u8; 8] = *b"GATESAV\0";
 /// (legs, hands, shirt, face), 449 → 481.
 /// **13** — item data: every stack twelve bytes (`ItemStack::data`, a gun's
 /// own magazine and attachments), and the per-body magazines gone, 481 → 565.
-pub const SAVE_FORMAT: u16 = 13;
+/// **14** — the craft queue holds seven jobs, not four, 565 → 583.
+pub const SAVE_FORMAT: u16 = 14;
 
 /// Header bytes 32..40: the content layout hash. Spent out of the header's
 /// zero padding, so a file written before it reads 0 there and is checked
@@ -1395,8 +1396,9 @@ mod tests {
         // 489 → 521 at SAVE_FORMAT 11: sixteen magazines, not eight (guns v1).
         // 521 → 553 at SAVE_FORMAT 12: four more worn stacks (clothing v1).
         // 553 → 637 at SAVE_FORMAT 13: item data on every stack, the
-        // per-body magazines gone.
-        assert_eq!(SAVE_RECORD_BYTES, 637);
+        // per-body magazines gone. 637 → 655 at SAVE_FORMAT 14: three more
+        // craft jobs.
+        assert_eq!(SAVE_RECORD_BYTES, 655);
         let head = encode_header(7, 0xdead_beef, 0xfeed);
         assert_eq!(
             u16::from_le_bytes([head[10], head[11]]) as usize,

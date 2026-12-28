@@ -22,6 +22,8 @@
 use super::far::{Far, Search, FAR_CELL_M, FAR_EXPAND_PER_FRAME, FAR_REACH_M};
 use super::floors::{self, Fails, Flight, Flights, Layer, Leg, Target, Trip};
 use super::intent::{yaw_toward, Intent};
+use super::lore;
+use crate::mind::Why;
 use client_core::core::ClientCore;
 use protocol::EntityState;
 use sim_core::gather::REACH_M;
@@ -83,6 +85,11 @@ pub const FAR_FORGET_TICKS: u32 = 60 * TICK_HZ;
 const FAR_SAME_M: f32 = 4.0 * FAR_CELL_M;
 /// A body this far from where the coarse map found no way looks again.
 const FAR_MOVED_M: f32 = 4.0 * FAR_CELL_M;
+
+/// A body the grid finds no step from (stood in the crook of two walls,
+/// where every cell about it is one of theirs) backs off to the first that is
+/// not, this long a walk at the most.
+const BACK_OFF_TICKS: u32 = 2 * TICK_HZ;
 
 /// What the trip in hand is for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -159,8 +166,29 @@ pub struct RouteStats {
     pub far_barred: u64,
 }
 
+impl RouteStats {
+    /// The counts, for a bug report's trace (`agent::trace`).
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "plans": self.plans,
+            "deferred": self.deferred,
+            "blocked": self.blocked,
+            "stalls": self.stalls,
+            "expanded": self.expanded,
+            "floor_plans": self.floor_plans,
+            "flights": self.flights,
+            "floor_fails": self.floor_fails,
+            "far_searches": self.far_searches,
+            "far_found": self.far_found,
+            "far_barred": self.far_barred,
+        })
+    }
+}
+
 pub struct Route {
     nav: Box<Nav>,
+    /// Every leg at a run, however near its end.
+    pub rush: bool,
     path: NavPath,
     /// The goal the path was planned for, metres, and its stop distance.
     goal: Option<[f32; 2]>,
@@ -211,6 +239,12 @@ pub struct Route {
     far_from_m: f32,
     /// Where the body stood when the search in hand began.
     far_at: [f32; 2],
+    /// Backing off out of a corner ([`BACK_OFF_TICKS`]): to where, and since
+    /// when.
+    back_off: Option<([f32; 2], u32)>,
+    /// The last [`Step::Blocked`]: why, the plan in hand then, and when
+    /// ([`Route::blocked_by`]).
+    blocked: Option<(&'static str, Option<Plan>, u32)>,
     pub stats: RouteStats,
 }
 
@@ -224,6 +258,7 @@ impl Route {
     pub fn new() -> Self {
         Self {
             nav: Box::new(Nav::new()),
+            rush: false,
             path: NavPath::default(),
             goal: None,
             stop_m: 0.0,
@@ -256,6 +291,8 @@ impl Route {
             far_used: 0,
             far_from_m: 0.0,
             far_at: [0.0; 2],
+            back_off: None,
+            blocked: None,
             stats: RouteStats::default(),
         }
     }
@@ -277,6 +314,38 @@ impl Route {
         self.far.clear();
         self.far_for = None;
         self.far_tries = 0;
+        self.back_off = None;
+        self.blocked = None;
+    }
+
+    /// Why the route last said [`Step::Blocked`], the plan it had in hand
+    /// then, and the tick: what a bug report's trace says of a goal that
+    /// came to nothing. One of `no_flight_down`, `trip_timeout`,
+    /// `floor_replans` (between floors); `far_no_way`, `far_barred` (the
+    /// long way round); `gave_up_no_closer`, `stalled`, `no_way_too_soon`,
+    /// `plan_no_way`, `corner_gave_up` (the grid).
+    pub fn blocked_by(&self) -> Option<(&'static str, Option<Plan>, u32)> {
+        self.blocked
+    }
+
+    /// What the last [`Step::Blocked`] says to a goal that ends on it: the
+    /// map had no way there ([`Why::NoPath`]: the grid's plan said so, or
+    /// the long way round's search found none, or no flight leads down),
+    /// or a way it walked and got no closer on, round or between floors
+    /// ([`Why::Stuck`]).
+    pub fn blocked_why(&self) -> Why {
+        match self.blocked {
+            Some(("plan_no_way" | "no_way_too_soon" | "far_no_way" | "no_flight_down", ..)) => {
+                Why::NoPath
+            }
+            _ => Why::Stuck,
+        }
+    }
+
+    /// Say [`Step::Blocked`], and why.
+    fn block(&mut self, why: &'static str, tick: u32) -> Step {
+        self.blocked = Some((why, self.last, tick));
+        Step::Blocked
     }
 
     /// Once per frame, before any skill asks for a step.
@@ -319,8 +388,34 @@ impl Route {
         hurry: bool,
         tick: u32,
     ) -> Step {
+        // A card room is no way through to anywhere: its open door is shut to
+        // a walk with neither end in there. Planned through it, the way back
+        // out held bodies in its doorway, and a door does not close on one.
+        let doors = core.card_doors;
+        if !lore::by_a_room(core, body, goal) {
+            core.card_doors &= !lore::CARD_DOOR_BITS;
+        }
+        let step = self.walk_to(core, body, goal, goal_y, stop_m, hurry, tick);
+        core.card_doors = doors;
+        step
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn walk_to(
+        &mut self,
+        core: &mut ClientCore,
+        body: &EntityState,
+        goal: [f32; 2],
+        goal_y: Option<f32>,
+        stop_m: f32,
+        hurry: bool,
+        tick: u32,
+    ) -> Step {
         let (x, y, z) = feet(body);
+        let hurry = hurry || self.rush || (goal[0] - x).hypot(goal[1] - z) > STROLL_M;
         let here = floors::standing(core, x, y, z);
+        self.nav.down = goal_y
+            .is_some_and(|gy| sim_core::lab::inside(&core.haven().marks, goal[0], gy, goal[1]));
         let want = match goal_y {
             Some(gy) => {
                 core.with_ground(|g| floors::layer_at(g.seed, g.haven, goal[0], goal[1], gy))
@@ -396,7 +491,7 @@ impl Route {
             self.trip_for = Some(TripFor::Down);
             return self.run_trip(core, body, false, tick);
         }
-        Step::Blocked
+        self.block("no_flight_down", tick)
     }
 
     /// A trip down the stairs is under way: it finishes before anything
@@ -481,10 +576,18 @@ impl Route {
         hurry: bool,
         tick: u32,
     ) -> Step {
-        if tick.wrapping_sub(self.trip_started) >= TRIP_TICKS || self.replans > TRIP_REPLANS {
+        let late = tick.wrapping_sub(self.trip_started) >= TRIP_TICKS;
+        if late || self.replans > TRIP_REPLANS {
             self.end_trip();
             self.stats.blocked += 1;
-            return Step::Blocked;
+            return self.block(
+                if late {
+                    "trip_timeout"
+                } else {
+                    "floor_replans"
+                },
+                tick,
+            );
         }
         loop {
             if self.trip_at >= self.trip.n {
@@ -550,7 +653,7 @@ impl Route {
         }
         self.end_trip();
         self.stats.blocked += 1;
-        Step::Blocked
+        self.block("floor_replans", tick)
     }
 
     /// One step along a flight's line, point to point at a walk: `None`
@@ -665,7 +768,7 @@ impl Route {
         }
         match self.far.state() {
             Search::Running => return Some(Step::Wait),
-            Search::NoWay => return Some(Step::Blocked),
+            Search::NoWay => return Some(self.block("far_no_way", tick)),
             Search::Idle => return None,
             Search::Found => {}
         }
@@ -701,7 +804,7 @@ impl Route {
                 let goal = self.far.target();
                 if self.far_tries >= FAR_TRIES || (goal[0] - x).hypot(goal[1] - z) < FAR_MIN_M {
                     self.far.done();
-                    return Some(Step::Blocked);
+                    return Some(self.block("far_barred", tick));
                 }
                 self.far.begin([x, y, z], goal);
                 self.far_tries += 1;
@@ -770,11 +873,12 @@ impl Route {
         match self.best {
             Some((best, at)) if !resumed && !whole && left + CLOSER_M > best => {
                 if tick.wrapping_sub(at) >= GIVE_UP_TICKS {
+                    let step = self.block("gave_up_no_closer", tick);
                     self.best = None;
                     self.stats.blocked += 1;
                     self.path.clear();
                     self.last = None;
-                    return Step::Blocked;
+                    return step;
                 }
             }
             // Closer, a fresh start, or on a whole path: the clock runs
@@ -782,10 +886,24 @@ impl Route {
             _ => self.best = Some((left, tick)),
         }
         if self.stalled(body, tick, resumed) {
+            let step = self.block("stalled", tick);
             self.stats.blocked += 1;
             self.path.clear();
             self.last = None;
-            return Step::Blocked;
+            return step;
+        }
+
+        if let Some((to, at)) = self.back_off {
+            let there = (x.floor(), z.floor()) == (to[0].floor(), to[1].floor());
+            if deck.is_none() && !there && tick.wrapping_sub(at) < BACK_OFF_TICKS {
+                self.last = None;
+                return Step::Walk {
+                    yaw: yaw_toward(to[0] - x, to[1] - z),
+                    sprint: false,
+                    jump: false,
+                };
+            }
+            self.back_off = None;
         }
 
         let mut next = nav::waypoint(&mut self.path, body.qx, body.qz);
@@ -801,7 +919,7 @@ impl Route {
         // No way there, and too soon to look again.
         if spent && !paced && matches!(self.last, Some(Plan::Unreachable | Plan::NoWay)) {
             self.stats.blocked += 1;
-            return Step::Blocked;
+            return self.block("no_way_too_soon", tick);
         }
         let invalid = spent && (self.last.is_none() || self.walked);
         let stale = (spent || self.unstick == Unstick::Replan) && paced;
@@ -824,7 +942,18 @@ impl Route {
                     self.path.clear();
                     self.last = Some(Plan::NoWay);
                     self.planned_at = Some(tick);
-                    return Step::Blocked;
+                    if deck.is_none() && self.nav.expanded - before <= 1 {
+                        if let Some(to) = self.open_ground(core, body, goal) {
+                            self.back_off = Some((to, tick));
+                            self.last = None;
+                            return Step::Walk {
+                                yaw: yaw_toward(to[0] - x, to[1] - z),
+                                sprint: false,
+                                jump: false,
+                            };
+                        }
+                    }
+                    return self.block("plan_no_way", tick);
                 }
                 plan => {
                     self.last = Some(plan);
@@ -849,11 +978,12 @@ impl Route {
         match self.corner {
             Some((c, best, at)) if c == corner && !resumed && near + CLOSER_M > best => {
                 if tick.wrapping_sub(at) >= GIVE_UP_TICKS {
+                    let step = self.block("corner_gave_up", tick);
                     self.corner = None;
                     self.stats.blocked += 1;
                     self.path.clear();
                     self.last = None;
-                    return Step::Blocked;
+                    return step;
                 }
             }
             _ => self.corner = Some((corner, near, tick)),
@@ -877,6 +1007,53 @@ impl Route {
         }
     }
 
+    /// Ground near by the grid can plan from, the shortest walk to any: walked
+    /// out here with the step the body is predicted by, eight ways.
+    fn open_ground(
+        &mut self,
+        core: &mut ClientCore,
+        body: &EntityState,
+        goal: [f32; 2],
+    ) -> Option<[f32; 2]> {
+        let from = feet(body);
+        let home = (from.0.floor(), from.2.floor());
+        let ahead = yaw_toward(goal[0] - from.0, goal[1] - from.2);
+        const EIGHTH: u16 = 1 << 13;
+        let mut best: Option<(u32, [f32; 2])> = None;
+        for k in 0..8u16 {
+            let mut b = sim_core::movement::Body {
+                qx: body.qx,
+                qy: body.qy,
+                qz: body.qz,
+                qvy: 0,
+                grounded: true,
+            };
+            let frame = sim_core::input::InputFrame {
+                yaw: ahead.wrapping_add(k * EIGHTH),
+                move_z: 127,
+                ..Default::default()
+            };
+            let most = best.map_or(BACK_OFF_TICKS, |b| b.0);
+            let nav = &mut self.nav;
+            let mut cell = home;
+            let found = core.with_ground(|g| {
+                (0..most).find_map(|n| {
+                    sim_core::movement::step(g.seed, g.haven, g.cols, g.occ, &mut b, &frame);
+                    let (x, y, z) = b.at_m();
+                    let now = (x.floor(), z.floor());
+                    let was = std::mem::replace(&mut cell, now);
+                    let stands = was != now
+                        && now != home
+                        && (y - from.1).abs() <= 1.0
+                        && nav.standable(g, from, x, z);
+                    stands.then_some((n, [now.0 + 0.5, now.1 + 0.5]))
+                })
+            });
+            best = found.or(best);
+        }
+        best.map(|b| b.1)
+    }
+
     /// Judge the progress window; escalate a stall. True when the ladder
     /// is spent and the goal should be given up.
     fn stalled(&mut self, body: &EntityState, tick: u32, resumed: bool) -> bool {
@@ -890,6 +1067,13 @@ impl Route {
         self.mark = Some((tick, body.qx, body.qz));
         let moved = ((body.qx - qx) as f32 * POS_XZ_Q).hypot((body.qz - qz) as f32 * POS_XZ_Q);
         if moved >= STALL_M {
+            if self.unstick == Unstick::Strafe && self.far.state() == Search::Idle {
+                // The path was from where it stood: the rest of it, from a
+                // side-step away, leads into what it stepped round. (The
+                // long way round has its own points to keep to.)
+                self.path.clear();
+                self.last = None;
+            }
             self.unstick = Unstick::Walking;
             return false;
         }
@@ -930,6 +1114,55 @@ fn deck_under(core: &mut ClientCore, goal: [f32; 2], d: f32) -> bool {
     })
 }
 
+/// A drop past this is not stepped off, metres: from a little over it a
+/// landing costs health.
+pub const BRINK_M: f32 = 4.0;
+/// Ground that falls away by more than this for a metre along, and goes on
+/// doing it, is a face a body slides down faster and faster: about the cliff
+/// ratio nothing climbs back up (`sim_core::terrain::CLIFF_SLOPE_RATIO`).
+const FACE_RATIO: f32 = 1.2;
+/// Down ground steeper than this it does not run.
+const RUN_RATIO: f32 = 0.6;
+
+/// The way to go for a body on its feet that means to walk along `yaw`: that
+/// way, or the nearest to it that goes neither over a brink nor down a face;
+/// `None` when every way does. And whether the ground that way is too steep
+/// to run down. What a person sees at their feet: walking straight at a place
+/// while the long way round to it was still being looked for, stepping
+/// sideways round a tree, and running down a hillside, a crew fell to its
+/// death fifty times in two days.
+pub fn foothold(core: &mut ClientCore, body: &EntityState, yaw: u16) -> (Option<u16>, bool) {
+    let (x, y, z) = feet(body);
+    let mut drop = |ax: f32, az: f32| {
+        core.with_ground(|g| {
+            let under = sim_core::collide::body_ground(g.seed, g.haven, g.cols, ax, az, y);
+            let land = sim_core::face::surface(g.occ, g.seed, g.haven, ax, az);
+            // A crate's top, a crag's: what lies about and is stood on.
+            let top = g.occ.body_ground(g.seed, ax, az, y);
+            y - under.max(land).max(top).max(terrain::SEA_LEVEL)
+        })
+    };
+    // What it stands on is not in the mirror: nor would what is ahead be.
+    if drop(x, z) > 1.0 {
+        return (Some(yaw), false);
+    }
+    let mut ahead = |yaw: u16| {
+        let (dx, dz) = sim_core::yaw_dir(yaw);
+        [1.0, 2.0].map(|m| drop(x + dx * m, z + dz * m))
+    };
+    const EIGHTH: u16 = 1 << 13;
+    [0, 1, 7, 2, 6, 3, 5, 4]
+        .map(|k: u16| yaw.wrapping_add(k * EIGHTH))
+        .into_iter()
+        .find_map(|way| {
+            let [near, far] = ahead(way);
+            let brink = near.max(far) > BRINK_M;
+            let face = near > FACE_RATIO && far > 2.0 * FACE_RATIO;
+            (!brink && !face).then_some((Some(way), far > 2.0 * RUN_RATIO))
+        })
+        .unwrap_or((None, false))
+}
+
 /// Whether a step along `yaw` wades into deeper water than the body stands
 /// in: the shore a walk turns back from.
 pub fn into_deeper_water(core: &mut ClientCore, body: &EntityState, yaw: u16) -> bool {
@@ -942,6 +1175,9 @@ pub fn into_deeper_water(core: &mut ClientCore, body: &EntityState, yaw: u16) ->
     ahead <= WADE_GROUND_MAX && ahead < here
 }
 
+/// A goal farther off than this is run to: a load for the stalls went a
+/// kilometre at a walk and its time ran out on the road.
+pub const STROLL_M: f32 = 40.0;
 /// Island cells on a side of the explored map.
 pub const FRONTIER_SIDE: usize = 128;
 /// Metres a side of one explored-map cell: the resource sight range, so a
@@ -1131,6 +1367,11 @@ mod tests {
         assert!(rungs[0] > 0 && rungs[1] > 0 && rungs[2] > 0, "{rungs:?}");
         let at = blocked_at.expect("a route that never moves is given up");
         assert!((4 * STALL_TICKS..5 * STALL_TICKS).contains(&at), "{at}");
+        // And says why, for a bug report's trace.
+        let (by, _, when) = route.blocked_by().expect("a cause");
+        assert_eq!((by, when), ("stalled", at));
+        // A way it walked and got nowhere on: stuck, not no way.
+        assert_eq!(route.blocked_why(), Why::Stuck);
         // One plan for the route, one for the replan rung.
         assert_eq!(route.stats.plans, 2, "{:?}", route.stats);
     }
@@ -1163,6 +1404,13 @@ mod tests {
         let (x, y, z) = feet(&me);
         let alone = grid.leg(&mut core, &me, goal, 2.0, false, 0, None);
         assert_eq!(alone, Step::Blocked, "the dead end, from ({x}, {y}, {z})");
+        // The plan said there is no way, and the trace says so.
+        assert_eq!(
+            grid.blocked_by(),
+            Some(("plan_no_way", Some(Plan::NoWay), 0))
+        );
+        // And a goal that ends on it says the map has no way, not stuck.
+        assert_eq!(grid.blocked_why(), Why::NoPath);
 
         let mut route = Route::new();
         let mut arrived = None;
@@ -1197,6 +1445,231 @@ mod tests {
             route.stats
         );
         assert!(route.stats.far_found >= 1, "{:?}", route.stats);
+    }
+
+    /// From the hall behind the green card room, its door open, home nine
+    /// hundred metres off on the far side of the ziggurat: the way there is
+    /// round, not in through a room that opens nowhere else. Sent in by this
+    /// and out by the way out of the room, bodies stood in the doorway until
+    /// they died, and a door does not close on one. In is for who means to.
+    #[test]
+    fn an_open_card_room_is_no_way_through() {
+        use sim_core::input::InputFrame;
+        let seed = 20260731;
+        let haven = terrain::haven(seed);
+        let zig = haven.ziggurat;
+        let state = |b: &sim_core::movement::Body| EntityState {
+            id: 1,
+            qx: b.qx,
+            qy: b.qy,
+            qz: b.qz,
+            grounded: b.grounded,
+            ..EntityState::default()
+        };
+        // Metres from the ziggurat's middle, and whether it was in the room.
+        let walk = |goal: [f32; 2]| {
+            let mut core = ClientCore::new(seed, 1, 0);
+            core.card_doors = 1;
+            let (x, z) = sim_core::kit::to_world(&zig.placed(), 0.0, 13.0);
+            let mut body = sim_core::movement::Body::at(seed, &haven, x, z);
+            let mut route = Route::new();
+            let mut went_in = false;
+            for tick in 0..90 * TICK_HZ {
+                route.begin_tick();
+                let me = state(&body);
+                let (x, y, z) = feet(&me);
+                went_in |= lore::room_of(&zig, x, y, z).is_some();
+                let frame = match route.to(&mut core, &me, goal, 1.0, true, tick) {
+                    Step::Walk { yaw, jump, .. } => InputFrame {
+                        yaw,
+                        move_z: 127,
+                        buttons: if jump { BTN_JUMP } else { 0 },
+                        ..InputFrame::default()
+                    },
+                    Step::Arrived | Step::Blocked => break,
+                    Step::Wait => InputFrame::default(),
+                };
+                assert_eq!(core.card_doors, 1, "as they were");
+                core.with_ground(|g| {
+                    sim_core::movement::step(g.seed, g.haven, g.cols, g.occ, &mut body, &frame)
+                });
+            }
+            let (x, _, z) = feet(&state(&body));
+            ((x - zig.x).hypot(z - zig.z), went_in)
+        };
+        let (off, went_in) = walk([1968.0, 2362.0]);
+        assert!(
+            off > 90.0 && !went_in,
+            "{off} m off, in the room: {went_in}"
+        );
+        let (x, z) = sim_core::kit::to_world(&zig.placed(), 0.0, 0.0);
+        assert!(walk([x, z]).1, "in is where it means to go");
+    }
+
+    /// Hundreds of runs of twenty seconds, each straight at wherever it
+    /// happens to face: with an eye on their feet nobody falls hard enough
+    /// to die of it, and they get as far. Without, some do.
+    #[test]
+    fn nobody_runs_off_a_hillside() {
+        use sim_core::input::{InputFrame, BTN_SPRINT};
+        // A landing this fast is a third of a body's health and more, m/s.
+        let dead = 19.0;
+        let seed = 20260731;
+        let haven = terrain::haven(seed);
+        let mut core = ClientCore::new(seed, 1, 0);
+        let mut run = |careful: bool| {
+            let (mut fell, mut went) = (0, 0.0);
+            for k in 0..900u32 {
+                let r = k.wrapping_mul(2_654_435_761);
+                let (x, z) = (900.0 + (r % 2200) as f32, 900.0 + (r / 2200 % 2200) as f32);
+                // From ground a body stands on, not off a rock face.
+                let y = terrain::ground(seed, &haven, x, z);
+                let level = (0..8u16).all(|d| {
+                    let (dx, dz) = sim_core::yaw_dir(d << 13);
+                    (terrain::ground(seed, &haven, x + 2.0 * dx, z + 2.0 * dz) - y).abs() < 1.5
+                });
+                if y < 2.0 || !level {
+                    continue;
+                }
+                let mut body = sim_core::movement::Body::at(seed, &haven, x, z);
+                let mut worst = 0.0f32;
+                for _ in 0..20 * TICK_HZ {
+                    let mut frame = InputFrame {
+                        yaw: (r >> 16) as u16,
+                        move_z: 127,
+                        buttons: BTN_SPRINT,
+                        ..InputFrame::default()
+                    };
+                    if careful && body.grounded {
+                        let me = EntityState {
+                            qx: body.qx,
+                            qy: body.qy,
+                            qz: body.qz,
+                            ..EntityState::default()
+                        };
+                        let (way, steep) = foothold(&mut core, &me, frame.yaw);
+                        match way {
+                            Some(yaw) => frame.yaw = yaw,
+                            None => frame.move_z = 0,
+                        }
+                        if steep {
+                            frame.buttons = 0;
+                        }
+                    }
+                    let down = -(body.qvy as f32) * sim_core::movement::VEL_Q;
+                    core.with_ground(|g| {
+                        sim_core::movement::step(g.seed, g.haven, g.cols, g.occ, &mut body, &frame)
+                    });
+                    if body.grounded || body.qvy == 0 {
+                        worst = worst.max(down);
+                    }
+                }
+                fell += u32::from(worst > dead);
+                went += (body.qx as f32 * POS_XZ_Q - x).hypot(body.qz as f32 * POS_XZ_Q - z);
+            }
+            (fell, went)
+        };
+        let ((blind, far), (eyes, near)) = (run(false), run(true));
+        assert!(blind > 0 && eyes == 0, "{blind} fell without, {eyes} with");
+        assert!(near > 0.9 * far, "{near} m of {far}");
+    }
+
+    /// The crook of THE GATE's wall: every cell about a body in it is the
+    /// wall's, and a founder there failed 38,000 goals in a day. It backs off
+    /// a step and walks home.
+    #[test]
+    fn a_body_in_the_crook_of_a_wall_backs_off_and_goes_home() {
+        use sim_core::input::{InputFrame, BTN_SPRINT};
+        let seed = 20260731;
+        let haven = terrain::haven(seed);
+        let goal = [1705.0, 2151.0];
+        for (sx, sz) in [
+            (1809.0, 2079.0),
+            (1809.4, 2079.4),
+            (1808.6, 2078.6),
+            (1809.4, 2078.6),
+            (1808.6, 2079.4),
+        ] {
+            let mut core = ClientCore::new(seed, 1, 0);
+            let mut body = sim_core::movement::Body::at(seed, &haven, sx, sz);
+            let mut route = Route::new();
+            let mut last = Step::Wait;
+            for tick in 0..90 * TICK_HZ {
+                route.begin_tick();
+                let me = EntityState {
+                    id: 1,
+                    qx: body.qx,
+                    qy: body.qy,
+                    qz: body.qz,
+                    grounded: body.grounded,
+                    ..EntityState::default()
+                };
+                let mut frame = InputFrame::default();
+                last = route.to(&mut core, &me, goal, 1.8, false, tick);
+                if let Step::Walk { yaw, jump, sprint } = last {
+                    frame.yaw = yaw;
+                    frame.move_z = 127;
+                    frame.buttons =
+                        if jump { BTN_JUMP } else { 0 } | if sprint { BTN_SPRINT } else { 0 };
+                }
+                if matches!(last, Step::Blocked | Step::Arrived) {
+                    break;
+                }
+                core.with_ground(|g| {
+                    sim_core::movement::step(g.seed, g.haven, g.cols, g.occ, &mut body, &frame)
+                });
+            }
+            assert_eq!(
+                last,
+                Step::Arrived,
+                "from ({sx}, {sz}): {:?} at {:?}",
+                route.blocked,
+                body.at_m()
+            );
+        }
+    }
+
+    /// A founder with a load of wood stood at the post of THE GATE's gap
+    /// for seven minutes: a side-step got it off the post, and the rest of
+    /// the path led it back on.
+    #[test]
+    fn a_body_caught_on_a_gate_post_gets_round_it() {
+        use sim_core::input::{InputFrame, BTN_SPRINT};
+        let seed = 20260731;
+        let haven = terrain::haven(seed);
+        let goal = [1843.4, 2070.05];
+        for strafe_left in [false, true] {
+            let mut core = ClientCore::new(seed, 1, 0);
+            let mut body = sim_core::movement::Body::at(seed, &haven, 1842.69, 2082.81);
+            let mut route = Route::new();
+            route.strafe_left = strafe_left;
+            let there = (0..20 * TICK_HZ).any(|tick| {
+                route.begin_tick();
+                let me = EntityState {
+                    id: 1,
+                    qx: body.qx,
+                    qy: body.qy,
+                    qz: body.qz,
+                    grounded: body.grounded,
+                    ..EntityState::default()
+                };
+                let (x, _, z) = feet(&me);
+                let mut frame = InputFrame::default();
+                if let Step::Walk { yaw, jump, sprint } =
+                    route.to(&mut core, &me, goal, 1.8, false, tick)
+                {
+                    frame.yaw = yaw;
+                    frame.move_z = 127;
+                    frame.buttons =
+                        if jump { BTN_JUMP } else { 0 } | if sprint { BTN_SPRINT } else { 0 };
+                }
+                core.with_ground(|g| {
+                    sim_core::movement::step(g.seed, g.haven, g.cols, g.occ, &mut body, &frame)
+                });
+                (x - goal[0]).hypot(z - goal[1]) <= 2.0
+            });
+            assert!(there, "still at ({}, {})", body.qx, body.qz);
+        }
     }
 
     #[test]

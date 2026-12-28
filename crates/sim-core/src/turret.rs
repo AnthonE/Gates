@@ -79,7 +79,7 @@ use crate::deploy::{box_key, DeployContent, Deploys, ARCH_TURRET};
 use crate::gather::ItemStack;
 use crate::heli::Round;
 use crate::limits::{
-    BOX_SLOTS, MAX_PLAYERS, MAX_TURRETS, MAX_TURRET_GUNS, MAX_TURRET_RECS, TURRET_AUTH_CAP,
+    MAX_PLAYERS, MAX_TURRETS, MAX_TURRET_GUNS, MAX_TURRET_RECS, STATION_SLOTS, TURRET_AUTH_CAP,
     TURRET_INTERFERENCE, TURRET_INTERFERENCE_M,
 };
 use crate::mob::Mob;
@@ -107,7 +107,7 @@ pub const GUN_M: f32 = 0.9;
 pub const WEAPON_SLOT: usize = 0;
 /// The six slots its rounds go in. The box's other five stay empty.
 pub const AMMO_SLOTS: core::ops::Range<usize> = 1..7;
-const _: () = assert!(AMMO_SLOTS.end <= BOX_SLOTS);
+const _: () = assert!(AMMO_SLOTS.end <= STATION_SLOTS);
 
 /// May `item` go into `slot` of a turret's box: the weapon slot takes a gun
 /// `[turret]` names, an ammo slot a round one of them fires, and the rest

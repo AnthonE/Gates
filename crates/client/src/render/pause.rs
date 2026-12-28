@@ -36,6 +36,7 @@ use super::{ui, Net};
 
 /// Everything this screen owns.
 #[derive(Component)]
+#[require(GlobalZIndex(super::ui::SCREEN_Z))]
 pub struct PauseRoot;
 
 /// The friends block under the invite: who of your Elo Pros friends is on,
@@ -68,6 +69,7 @@ pub enum Verb {
     Island,
     Settings,
     Report,
+    Respawn,
     Disconnect,
     Quit,
 }
@@ -76,7 +78,7 @@ pub enum Verb {
 /// decoration: `Disconnect` and `Quit` are one row apart and do very
 /// different things, and the intro screen's own rows established that a row
 /// says what it is.
-pub const VERBS: [(Verb, &str, &str); 6] = [
+pub const VERBS: [(Verb, &str, &str); 7] = [
     (Verb::Resume, "Resume", "back to the world"),
     (
         Verb::Island,
@@ -93,13 +95,27 @@ pub const VERBS: [(Verb, &str, &str); 6] = [
         "Report a bug",
         "say what broke - it is sent with a screenshot of the world (F7 anywhere)",
     ),
-    (
-        Verb::Disconnect,
-        "Disconnect",
-        "leave the shard and go back to the server list",
-    ),
+    (Verb::Respawn, "Respawn", RESPAWN_DETAIL),
+    (Verb::Disconnect, "Disconnect", LEAVE),
     (Verb::Quit, "Quit", "close the game"),
 ];
+
+const LEAVE: &str = "leave the shard and go back to the server list";
+/// The same row for a guest, whom the shard does not remember.
+const LEAVE_GUEST: &str = "you are a guest: this body and this base are gone when you leave";
+const RESPAWN_DETAIL: &str =
+    "die here and choose where to wake - what you carry stays on the ground";
+
+/// How long the first press on Respawn stays armed, seconds.
+const ARMED_S: f64 = 4.0;
+
+/// The rows this screen draws: Respawn only while there is a body of yours to
+/// give up. A row's number is its place here.
+fn rows(alive: bool) -> impl Iterator<Item = &'static (Verb, &'static str, &'static str)> {
+    VERBS
+        .iter()
+        .filter(move |(verb, ..)| alive || *verb != Verb::Respawn)
+}
 
 /// Let go of the pointer and stop the player walking. Runs on entering the
 /// state, before anything is drawn.
@@ -120,6 +136,7 @@ pub fn enter(
     // stop for this menu, and zeroing the latch put the flame out for the
     // sim and every other player while this screen kept drawing it lit.
     if let Some(mut net) = net {
+        net.stance.run = false;
         let sel = net.sel;
         let lit = if net.light {
             sim_core::input::BTN_LIGHT
@@ -137,7 +154,18 @@ pub fn enter(
     }
 }
 
-pub fn setup(mut commands: Commands, connecting: NonSend<Connecting>, net: Option<NonSend<Net>>) {
+pub fn setup(
+    mut commands: Commands,
+    connecting: NonSend<Connecting>,
+    net: Option<NonSend<Net>>,
+    mut chosen: ResMut<Chosen>,
+) {
+    *chosen = Chosen {
+        alive: net
+            .as_ref()
+            .is_some_and(|n| !n.session.core.dead && n.session.watching.is_none()),
+        ..default()
+    };
     // Rust's logout warning: a body left asleep in a safe zone is killed
     // after twenty minutes (`world::SAFE_SLEEP_TICKS`), and leaving from
     // here leaves it asleep.
@@ -146,6 +174,7 @@ pub fn setup(mut commands: Commands, connecting: NonSend<Connecting>, net: Optio
         let [x, _, z] = core.eye_position();
         !core.dead && sim_core::town::safe(&core.haven().town, x, z)
     });
+    let guest = net.as_ref().is_some_and(|n| n.session.guest);
     let addr = if connecting.addr.is_empty() {
         String::new()
     } else {
@@ -247,8 +276,12 @@ pub fn setup(mut commands: Commands, connecting: NonSend<Connecting>, net: Optio
                     },
                 ));
             }
-            for (i, (verb, name, detail)) in VERBS.iter().enumerate() {
-                ui::verb_row(root, i + 1, name, detail, *verb);
+            for (i, (verb, name, detail)) in rows(chosen.alive).enumerate() {
+                let detail = match verb {
+                    Verb::Disconnect if guest => LEAVE_GUEST,
+                    _ => *detail,
+                };
+                ui::verb_line(root, i + 1, name, detail, *verb);
             }
 
             root.spawn((
@@ -407,12 +440,18 @@ pub fn friend_click(
 /// `menu::Picked` exists: two input paths that each performed their own state
 /// change could both fire in one frame.
 #[derive(Resource, Default)]
-pub struct Chosen(pub Option<Verb>);
+pub struct Chosen {
+    pub verb: Option<Verb>,
+    /// Whether Respawn was drawn: what the digits count.
+    alive: bool,
+    /// Until when a second press on Respawn does it.
+    armed: Option<f64>,
+}
 
 pub fn click(rows: Query<(&Interaction, &Verb), Changed<Interaction>>, mut chosen: ResMut<Chosen>) {
     for (interaction, verb) in rows.iter() {
         if *interaction == Interaction::Pressed {
-            chosen.0 = Some(*verb);
+            chosen.verb = Some(*verb);
         }
     }
 }
@@ -428,11 +467,14 @@ pub fn keys(
         return;
     }
     if keyboard.just_pressed(KeyCode::Escape) {
-        chosen.0 = Some(Verb::Resume);
+        chosen.verb = Some(Verb::Resume);
         return;
     }
-    if let Some(i) = ui::digit_pressed(&keyboard, VERBS.len()) {
-        chosen.0 = Some(VERBS[i].0);
+    let drawn = rows(chosen.alive).count();
+    if let Some((verb, ..)) =
+        ui::digit_pressed(&keyboard, drawn).and_then(|i| rows(chosen.alive).nth(i))
+    {
+        chosen.verb = Some(*verb);
     }
 }
 
@@ -449,8 +491,10 @@ pub fn act(
     mut exit: MessageWriter<AppExit>,
     reports: Option<ResMut<super::report::Reports>>,
     net: Option<NonSend<Net>>,
+    time: Res<Time>,
 ) {
-    let Some(verb) = chosen.0.take() else {
+    let now = time.elapsed_secs_f64();
+    let Some(verb) = chosen.verb.take() else {
         return;
     };
     match verb {
@@ -487,6 +531,23 @@ pub fn act(
             }
             next.set(Screen::InWorld);
         }
+        Verb::Respawn => {
+            if chosen.armed.is_none_or(|until| now > until) {
+                chosen.armed = Some(now + ARMED_S);
+                return;
+            }
+            // The death screen comes up from the world; a refusal (the wait)
+            // is said in chat.
+            if let Some(net) = net {
+                let mut buf = [0u8; protocol::MAX_STREAM_MSG_BYTES];
+                if let Ok(len) = protocol::encode_chat(b"/kill", protocol::Channel::Local, &mut buf)
+                {
+                    let _ = net.session.send_action(&buf[..len]);
+                }
+            }
+            ui::lock_cursor(&mut cursor);
+            next.set(Screen::InWorld);
+        }
         Verb::Disconnect => {
             // The status line is the intro screen's one job: say why the
             // player is looking at it. "You left" is a reason like any other.
@@ -499,6 +560,30 @@ pub fn act(
         }
         Verb::Quit => {
             exit.write(AppExit::Success);
+        }
+    }
+}
+
+/// The Respawn row's detail while its first press is armed, and its own again
+/// once that lapses.
+pub fn armed(
+    chosen: Res<Chosen>,
+    time: Res<Time>,
+    rows: Query<(&Verb, &Children)>,
+    mut text: Query<&mut Text>,
+) {
+    let on = chosen.armed.is_some_and(|t| time.elapsed_secs_f64() <= t);
+    let want = if on {
+        "press again to do it"
+    } else {
+        RESPAWN_DETAIL
+    };
+    for (verb, children) in &rows {
+        let detail = children.last().filter(|_| *verb == Verb::Respawn);
+        if let Some(mut t) = detail.and_then(|e| text.get_mut(*e).ok()) {
+            if t.0 != want {
+                t.0 = want.to_string();
+            }
         }
     }
 }
@@ -604,6 +689,12 @@ mod tests {
         // Ordering is not cosmetic here: Esc picks `VERBS[0]` by way of
         // `Verb::Resume`, and the row nearest the pointer's rest position
         // should not be the one that closes the game.
+        // Whether or not the Respawn row is drawn.
+        for alive in [true, false] {
+            assert_eq!(rows(alive).next().map(|r| r.0), Some(Verb::Resume));
+            assert_eq!(rows(alive).last().map(|r| r.0), Some(Verb::Quit));
+            assert_eq!(rows(alive).any(|r| r.0 == Verb::Respawn), alive);
+        }
         assert_eq!(VERBS[0].0, Verb::Resume);
         assert_eq!(VERBS[VERBS.len() - 1].0, Verb::Quit);
     }

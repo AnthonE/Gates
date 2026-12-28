@@ -177,9 +177,9 @@ pub fn place(bag: u32, at: Vec3, i: u8, t: f32, out: f32) -> Vec3 {
     ring.lerp(far, smooth(out))
 }
 
-/// Is `k` a corpse — a body or a carcass, not a pack?
+/// Is `k` a corpse — a body or a carcass, not a pack or a crate?
 fn is_corpse(kind: u8) -> bool {
-    kind != protocol::event::BAG_KIND_PACK
+    kind != protocol::event::BAG_KIND_PACK && kind != protocol::event::BAG_KIND_CRATE
 }
 
 #[allow(clippy::too_many_arguments)]

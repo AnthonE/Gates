@@ -252,6 +252,7 @@ pub enum Action {
     Crouch,
     Jump,
     FreeLook,
+    AutoRun,
     Interact,
     Reload,
     Torch,
@@ -283,6 +284,7 @@ pub enum Action {
     Hotbar4,
     Hotbar5,
     Hotbar6,
+    Guide,
 }
 
 /// One action's row: its file token, what the screen calls it, the group
@@ -321,8 +323,9 @@ const SCREENS: &str = "SCREENS";
 const VOICE: &str = "VOICE";
 const PEOPLE: &str = "TEAM AND CREW";
 const BELT: &str = "HOTBAR";
+const HELP: &str = "HELP";
 
-pub const COUNT: usize = 39;
+pub const COUNT: usize = 41;
 
 /// The defaults are the keys this client shipped with before binds existed.
 pub static SPECS: [Spec; COUNT] = [
@@ -371,6 +374,8 @@ pub static SPECS: [Spec; COUNT] = [
         MOVE,
         [k(KeyCode::AltLeft), None],
     ),
+    // Unbound until a player asks for it.
+    spec(Action::AutoRun, "auto_run", "AUTO-RUN", MOVE, [None, None]),
     spec(
         Action::Interact,
         "interact",
@@ -425,7 +430,7 @@ pub static SPECS: [Spec; COUNT] = [
     spec(
         Action::ThrowCharge,
         "throw_charge",
-        "THROW A CHARGE",
+        "PLANT A CHARGE",
         HANDS,
         [k(KeyCode::KeyX), None],
     ),
@@ -587,6 +592,13 @@ pub static SPECS: [Spec; COUNT] = [
         BELT,
         [k(KeyCode::Digit6), None],
     ),
+    spec(
+        Action::Guide,
+        "guide",
+        "FIRST-HOUR GUIDE ON / OFF",
+        HELP,
+        [k(KeyCode::F1), None],
+    ),
 ];
 
 /// The six belt slots, in order.
@@ -604,7 +616,7 @@ pub const FIXED: [(&str, &str); 14] = [
     ("LOOK", "Mouse (click to capture the pointer)"),
     (
         "USE / ATTACK",
-        "Left Mouse: swings, eats, places what is in your hand",
+        "Left Mouse: swings, eats, places what is in your hand; held, throws a grenade",
     ),
     (
         "AIM / BUILD",
@@ -888,7 +900,10 @@ mod tests {
     fn the_defaults_bind_each_key_once_and_every_bind_is_allowed() {
         let mut seen = Vec::new();
         for s in &SPECS {
-            let optional = matches!(s.action, Action::MuteMic | Action::MuteVoices);
+            let optional = matches!(
+                s.action,
+                Action::MuteMic | Action::MuteVoices | Action::AutoRun
+            );
             assert!(
                 optional || s.default[0].is_some(),
                 "{} has no default",

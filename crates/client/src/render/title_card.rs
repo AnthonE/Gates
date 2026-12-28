@@ -5,6 +5,9 @@
 //! too, in a warning's colour. The toast and the chime (`hud::gate_watch`)
 //! still carry the rules for whoever has the card turned off by a plate run.
 //!
+//! The island's last minute takes the same card (`ui::crown::Show::card`):
+//! what the crown did, and to whom.
+//!
 //! HUD only: it reads where the core says you are, decides nothing, and is
 //! spawned for each crossing and despawned when it has faded.
 
@@ -86,6 +89,8 @@ pub struct CardState {
     was_in: Option<bool>,
     age: f32,
     showing: bool,
+    /// What it says is the crown's.
+    ending: bool,
 }
 
 /// Every piece of the card that fades.
@@ -95,16 +100,24 @@ pub type Inks<'w, 's> = Query<
     (
         &'static CardInk,
         Option<&'static mut TextColor>,
+        Option<&'static mut TextShadow>,
         Option<&'static mut BackgroundColor>,
     ),
 >;
+
+/// The words' shadow at full ink.
+const SHADOW_A: f32 = 0.75;
 
 /// Fade every piece to `alpha`: a line's text, or a rule's or the diamond's
 /// fill. Never both — a UI text carries a background too (`Node` requires
 /// one), and inking it drew the line as a solid bar.
 pub fn paint(alpha: f32, inks: &mut Inks) {
-    for (ink, text, bg) in inks {
+    for (ink, text, shadow, bg) in inks {
         let c = Color::srgba(ink.0[0], ink.0[1], ink.0[2], alpha);
+        // With its shadow, or the card came and went as black words.
+        if let Some(mut s) = shadow {
+            s.color = Color::srgba(0.0, 0.0, 0.0, SHADOW_A * alpha);
+        }
         if let Some(mut t) = text {
             t.0 = c;
         } else if let Some(mut b) = bg {
@@ -114,11 +127,12 @@ pub fn paint(alpha: f32, inks: &mut Inks) {
 }
 
 /// Watch for a crossing and run the card.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn card(
     mut commands: Commands,
     net: NonSend<Net>,
     time: Res<Time>,
+    crown: Option<Res<super::crown::Crown>>,
     mut st: Local<CardState>,
     mut roots: Query<(Entity, &mut Node), (With<CardRoot>, Without<CardRule>)>,
     mut inks: Inks,
@@ -127,6 +141,27 @@ pub fn card(
     let core = &net.session.core;
     if core.dead {
         st.was_in = None;
+    }
+    let ending = crown.as_ref().and_then(|c| c.card(core));
+    if ending.is_some() != st.ending {
+        st.ending = ending.is_some();
+        for (e, _) in &roots {
+            commands.entity(e).despawn();
+        }
+        st.showing = false;
+        if let Some((_, title, under)) = ending {
+            let name = core.arc.known().find(|(_, w)| w.def.is_finale());
+            let name = name.map_or("", |(_, w)| w.name());
+            spawn_card(&mut commands, (name, title, under), (56.0, GILT), BONE);
+        }
+        return;
+    }
+    if let Some((age, ..)) = ending {
+        let (alpha, grow) = beat(age);
+        lay(alpha, grow, &mut roots, &mut inks, &mut rules);
+        return;
+    }
+    if core.dead {
         return;
     }
     let [x, _, z] = core.eye_position();
@@ -146,7 +181,13 @@ pub fn card(
         for (e, _) in &roots {
             commands.entity(e).despawn();
         }
-        spawn_card(&mut commands, c);
+        let out = c == Crossing::Out;
+        spawn_card(
+            &mut commands,
+            lines(c),
+            if out { (40.0, BONE) } else { (64.0, GILT) },
+            if c == Crossing::In { BONE } else { WARN },
+        );
         st.age = 0.0;
         st.showing = true;
         return;
@@ -163,24 +204,38 @@ pub fn card(
         st.showing = false;
         return;
     }
-    for (_, mut node) in &mut roots {
+    lay(alpha, grow, &mut roots, &mut inks, &mut rules);
+}
+
+/// The card as far in as `alpha` and `grow` say ([`beat`]).
+#[allow(clippy::type_complexity)]
+fn lay(
+    alpha: f32,
+    grow: f32,
+    roots: &mut Query<(Entity, &mut Node), (With<CardRoot>, Without<CardRule>)>,
+    inks: &mut Inks,
+    rules: &mut Query<&mut Node, (With<CardRule>, Without<CardRoot>)>,
+) {
+    for (_, mut node) in roots {
         node.margin.top = Val::Px(RISE_PX * (1.0 - grow));
     }
-    paint(alpha, &mut inks);
-    for mut node in &mut rules {
+    paint(alpha, inks);
+    for mut node in rules {
         node.width = Val::Px(RULE_PX * grow);
     }
 }
 
-fn spawn_card(commands: &mut Commands, c: Crossing) {
-    let (eyebrow, title, under) = lines(c);
-    let out = c == Crossing::Out;
-    let (title_px, title_ink) = if out { (40.0, BONE) } else { (64.0, GILT) };
-    let under_ink = if c == Crossing::In { BONE } else { WARN };
+/// The eyebrow, the title at its size and ink, and the line under in its own.
+fn spawn_card(
+    commands: &mut Commands,
+    (eyebrow, title, under): (&str, &str, &str),
+    (title_px, title_ink): (f32, [f32; 3]),
+    under_ink: [f32; 3],
+) {
     let clear = |ink: [f32; 3]| TextColor(Color::srgba(ink[0], ink[1], ink[2], 0.0));
-    let shadow = TextShadow {
-        offset: Vec2::splat(2.0),
-        color: Color::srgba(0.0, 0.0, 0.0, 0.75),
+    let shadow = |px: f32| TextShadow {
+        offset: Vec2::splat(px),
+        color: Color::NONE,
     };
     commands
         .spawn((
@@ -204,17 +259,14 @@ fn spawn_card(commands: &mut Commands, c: Crossing) {
                 Text::new(eyebrow),
                 font_bold(15.0),
                 clear(LAPIS),
-                shadow,
+                shadow(2.0),
             ));
             card.spawn((
                 CardInk(title_ink),
                 Text::new(title),
                 font_bold(title_px),
                 clear(title_ink),
-                TextShadow {
-                    offset: Vec2::splat(3.0),
-                    color: Color::srgba(0.0, 0.0, 0.0, 0.7),
-                },
+                shadow(3.0),
             ));
             card.spawn(Node {
                 flex_direction: FlexDirection::Row,
@@ -252,7 +304,7 @@ fn spawn_card(commands: &mut Commands, c: Crossing) {
                 Text::new(under),
                 font(17.0),
                 clear(under_ink),
-                shadow,
+                shadow(2.0),
             ));
         });
 }
@@ -269,7 +321,12 @@ mod tests {
         use bevy::ecs::world::CommandQueue;
         let mut world = World::new();
         let mut queue = CommandQueue::default();
-        spawn_card(&mut Commands::new(&mut queue, &world), Crossing::In);
+        spawn_card(
+            &mut Commands::new(&mut queue, &world),
+            lines(Crossing::In),
+            (64.0, GILT),
+            BONE,
+        );
         queue.apply(&mut world);
         world
             .run_system_once(|mut q: Inks| paint(1.0, &mut q))

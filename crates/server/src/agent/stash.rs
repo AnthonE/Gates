@@ -15,7 +15,7 @@
 //! box. What it knows of the upkeep is the reply to its last feed (the only
 //! stock readout the game gives, kept in [`Home`]).
 
-use crate::agent::build::{self, aim_point, Act, Builder, Way, PRESS_SLACK_M};
+use crate::agent::build::{self, aim_point, Act, Builder, Way, BOXES, PRESS_SLACK_M};
 use crate::agent::hands::Hands;
 use crate::agent::home::{Home, HOLD_TICKS};
 use crate::agent::intent::{Intent, Look};
@@ -29,7 +29,9 @@ use sim_core::bots::OpAddr;
 use sim_core::deploy::box_key;
 use sim_core::gather::ItemStack;
 use sim_core::inventory::CONT_BOX;
-use sim_core::limits::{BOX_SLOTS, HEARTH_STOCK_ROWS, HOTBAR_SLOTS, INV_SLOTS, TICK_HZ};
+use sim_core::limits::{
+    BOX_SLOTS, BOX_SMALL_SLOTS, HEARTH_STOCK_ROWS, HOTBAR_SLOTS, INV_SLOTS, TICK_HZ,
+};
 use sim_core::movement::POS_XZ_Q;
 use sim_core::terrain::Haven;
 
@@ -38,8 +40,8 @@ const VERDICT_TICKS: u32 = 3 * TICK_HZ;
 /// After a move is answered, the box's panel catches up this soon: the
 /// next move is planned from what it shows then.
 const SETTLE_TICKS: u32 = 3;
-/// Moves one visit makes at most: a box and a pack are 36 slots, and a
-/// visit that has not finished by then is not converging.
+/// Moves one visit makes at most: a pack is thirty slots, and a visit that
+/// has not finished by then is not converging.
 pub const MAX_MOVES: u8 = 32;
 /// Presses that went unanswered, or that `E` would not take, before the
 /// visit gives up on that part.
@@ -53,14 +55,17 @@ pub const STASH_RETRY_TICKS: u32 = 60 * TICK_HZ;
 pub const STASH_BLOCKED_RETRY_TICKS: u32 = 10 * 60 * TICK_HZ;
 /// Stacks of each food and med kept on the body.
 pub const PROVISION_STACKS: u32 = 2;
-/// Distinct items the summary reports from the box: enough that a mind
-/// choosing a craft can see the one it already has there.
-pub const STORED_ROWS: usize = 12;
+/// Distinct items the summary reports from the box: as many as the small box
+/// an agent builds has slots, so nothing in it goes unseen and is fetched
+/// again.
+pub const STORED_ROWS: usize = sim_core::limits::BOX_SMALL_SLOTS;
 
 /// The box as its panel last showed it.
 #[derive(Clone, Copy, Debug)]
 pub struct Ledger {
     slots: [ItemStack; BOX_SLOTS],
+    /// How many of them the box has. The small box's until it is opened.
+    width: u8,
     known: bool,
 }
 
@@ -79,6 +84,7 @@ impl Ledger {
             skin: 0,
             ..ItemStack::EMPTY
         }; BOX_SLOTS],
+        width: BOX_SMALL_SLOTS as u8,
         known: false,
     };
 
@@ -93,9 +99,47 @@ impl Ledger {
         if !box_open(core, key) {
             return false;
         }
-        self.slots.copy_from_slice(&core.cont[..BOX_SLOTS]);
+        let open = core.open_slots();
+        self.slots = Self::EMPTY.slots;
+        self.slots[..open.len()].copy_from_slice(open);
+        self.width = open.len() as u8;
         self.known = true;
         true
+    }
+
+    /// A crewmate said what the box holds (`society::Board`).
+    pub fn told(&mut self, slots: &[ItemStack]) {
+        self.slots = Self::EMPTY.slots;
+        let n = slots.len().min(BOX_SLOTS);
+        self.slots[..n].copy_from_slice(&slots[..n]);
+        self.width = n as u8;
+        self.known = n > 0;
+    }
+
+    /// What two boxes hold between them, an item a row: for whoever asks
+    /// what is at home, not which slot it is in.
+    pub fn both(a: &Ledger, b: &Ledger) -> Ledger {
+        if !b.known {
+            return *a;
+        }
+        let mut out = Ledger {
+            width: BOX_SLOTS as u8,
+            known: true,
+            ..Self::EMPTY
+        };
+        for s in a.slots().iter().chain(b.slots()).filter(|s| s.count > 0) {
+            let row = out
+                .slots
+                .iter_mut()
+                .find(|r| r.count == 0 || r.item == s.item);
+            if let Some(r) = row {
+                *r = ItemStack {
+                    count: r.count.saturating_add(s.count),
+                    ..*s
+                };
+            }
+        }
+        out
     }
 
     /// The panel has been open at least once.
@@ -104,12 +148,12 @@ impl Ledger {
     }
 
     pub fn slots(&self) -> &[ItemStack] {
-        &self.slots
+        &self.slots[..usize::from(self.width)]
     }
 
     /// Units of an item in the box, as last seen.
     pub fn units(&self, item: u16) -> u32 {
-        self.slots
+        self.slots()
             .iter()
             .filter(|s| s.count > 0 && s.item == item)
             .map(|s| u32::from(s.count))
@@ -119,7 +163,7 @@ impl Ledger {
     /// What the box holds, item by item, into `out`; the rows filled.
     pub fn totals(&self, out: &mut [(u16, u32)]) -> usize {
         let mut n = 0;
-        for s in self.slots.iter().filter(|s| s.count > 0) {
+        for s in self.slots().iter().filter(|s| s.count > 0) {
             if let Some(row) = out[..n].iter_mut().find(|r| r.0 == s.item) {
                 row.1 = row.1.saturating_add(u32::from(s.count));
             } else if n < out.len() {
@@ -128,6 +172,23 @@ impl Ledger {
             }
         }
         n
+    }
+}
+
+/// Stacks of one item the boxes are given room for, a quarter of a small
+/// box: past it the next stack stays in the pack to be sold. A crew's one
+/// box was eighteen slots of stone nobody spent, and 518 supply runs in two
+/// days turned back from it.
+pub const STOCK_STACKS: u32 = 4;
+/// ...and of a thing that does not stack.
+pub const STOCK_SPARES: u32 = 2;
+
+/// Units of an item with this stack size that a base keeps in its boxes.
+pub fn stock_cap(stack_max: u16) -> u32 {
+    if stack_max <= 1 {
+        STOCK_SPARES
+    } else {
+        u32::from(stack_max) * STOCK_STACKS
     }
 }
 
@@ -266,12 +327,14 @@ pub(crate) fn land(
 /// out of the box; then what is carried past both the loadout (`keep`,
 /// units of an item) and the bill, into the box; then the loadout from the
 /// pack onto empty belt slots. Every move makes progress on one of the
-/// three, and none undoes another's, so the visit ends.
+/// three, and none undoes another's, so the visit ends. `beside`: what the
+/// base's other box holds, which counts toward what the two are for.
 pub fn plan(
     core: &ClientCore,
     keep: impl Fn(u16) -> u32,
     bill: &[(u16, u32)],
     boxed: &[ItemStack],
+    beside: &Ledger,
 ) -> Option<Transfer> {
     let cap = |item: u16| core.catalog.row(usize::from(item)).stack_max;
     let billed = |item: u16| {
@@ -307,7 +370,13 @@ pub fn plan(
             continue;
         }
         let spare = carried(core, s.item).saturating_sub(billed(s.item).max(keep(s.item)));
-        let n = u32::from(s.count).min(spare) as u16;
+        let held: u32 = boxed
+            .iter()
+            .filter(|b| b.count > 0 && b.item == s.item)
+            .map(|b| u32::from(b.count))
+            .sum();
+        let room = stock_cap(cap(s.item)).saturating_sub(held.saturating_add(beside.units(s.item)));
+        let n = u32::from(s.count).min(spare).min(room) as u16;
         if let Some((to, count)) = land(boxed, 0..boxed.len(), *s, n, cap(s.item)) {
             return Some(Transfer::Put {
                 from: i as u8,
@@ -340,6 +409,14 @@ fn wasted(core: &ClientCore, home: &Home, grades: u32) -> bool {
     core.inv[..INV_SLOTS]
         .iter()
         .any(|s| s.count > 0 && home.feed_wastes(s.item, grades))
+}
+
+/// Does what a feed would waste go in the box ahead of it? Only for a feed
+/// there will be: over a cupboard short of what neither the pack nor the
+/// boxes hold, the wood taken out for a hatchet went back in on every visit,
+/// for hours.
+fn stows(core: &ClientCore, home: &Home, stored: &Ledger, grades: u32, tick: u32) -> bool {
+    feed_due(core, home, stored, grades, tick) && wasted(core, home, grades)
 }
 
 /// Rows a visit's bill holds: the base's, and a feed's worth per upkeep
@@ -484,9 +561,19 @@ pub struct StashJob {
     /// box first, whatever the base's bill says, and is taken out again
     /// once the feed is in.
     stow: bool,
+    /// Which of the base's boxes this visit is to (`Builder::boxes`).
+    which: usize,
 }
 
 impl StashJob {
+    /// A visit to that box.
+    pub fn to(which: usize) -> Self {
+        Self {
+            which,
+            ..Self::default()
+        }
+    }
+
     /// Nothing is in flight: no door walk, no press waiting on its answer.
     /// Switching now leaves the panel open at worst, which walking away
     /// shuts.
@@ -566,10 +653,11 @@ impl StashJob {
         builder: &mut Builder,
         home: &Home,
         book: &Book,
+        ledgers: &[Ledger; BOXES],
         tick: u32,
     ) -> Chore {
         let chore = self.next(
-            core, seed, haven, body, hands, route, builder, home, book, tick,
+            core, seed, haven, body, hands, route, builder, home, book, ledgers, tick,
         );
         self.want = match chore {
             Chore::Feed { .. } => Some(Wait::Feed),
@@ -593,13 +681,16 @@ impl StashJob {
         builder: &mut Builder,
         home: &Home,
         book: &Book,
+        ledgers: &[Ledger; BOXES],
         tick: u32,
     ) -> Chore {
         if builder.plan().is_none() || !book.ready() {
             return Chore::Fail(Why::NotFound);
         }
         let hearth = builder.hearth_addr(core);
-        let chest = builder.box_addr(core);
+        let boxes = builder.boxes(core);
+        let chest = boxes[self.which].or(boxes[0]);
+        let beside = &ledgers[1 - self.which];
         let key = chest.map(|b| box_key(b.cx, b.cz, b.level, b.loc));
         // What went out is waiting on its answer.
         if let Some((wait, since)) = self.waiting {
@@ -685,10 +776,11 @@ impl StashJob {
         // the feed after, and the box again for what the bill wants back.
         let grades = builder.charged();
         if !self.fed {
-            let due = hearth.filter(|_| home.upkeep_due(tick, grades));
+            let stored = Ledger::both(&ledgers[0], &ledgers[1]);
+            let due = hearth.filter(|_| feed_due(core, home, &stored, grades, tick));
             let carries = home.can_feed(|i| carried(core, i) > 0, tick);
             let boxable = chest.is_some() && !self.closed;
-            self.stow |= due.is_some() && boxable && wasted(core, home, grades);
+            self.stow |= boxable && stows(core, home, &stored, grades, tick);
             let box_first = boxable && (!carries || self.stow);
             match due {
                 None => self.fed = true,
@@ -712,10 +804,12 @@ impl StashJob {
         }
         if self.stow && self.fed && self.closed {
             // The feed is in: what went in the box past the bill for its
-            // sake comes out again, as any visit takes it.
+            // sake comes out again, as any visit takes it. The panel is
+            // shut: what it last showed.
             self.stow = false;
+            let boxed = ledgers[self.which].slots();
             if matches!(
-                self.sort(core, builder, home, book, grades, tick),
+                self.sort(core, builder, home, book, boxed, beside, grades, tick),
                 Some(Transfer::Take { .. })
             ) {
                 self.closed = false;
@@ -758,7 +852,8 @@ impl StashJob {
             self.cut_short = true;
             None
         } else {
-            self.sort(core, builder, home, book, grades, tick)
+            let boxed = core.open_slots();
+            self.sort(core, builder, home, book, boxed, beside, grades, tick)
         };
         match next {
             Some(transfer) => Chore::Move {
@@ -803,7 +898,7 @@ impl StashJob {
         };
         let waited = tick.wrapping_sub(since);
         if waited >= HOLD_TICKS
-            && hands.settled()
+            && hands.settled_on_point()
             && build::e_picks_by(core, x, z, yaw, at, PRESS_SLACK_M)
         {
             self.held = None;
@@ -821,15 +916,18 @@ impl StashJob {
 
 impl StashJob {
     /// The next move between the pack and the box as its panel last showed
-    /// it ([`plan`] over the visit's bill). Ahead of a feed that waits on
+    /// it (`boxed`) ([`plan`] over the visit's bill). Ahead of a feed that waits on
     /// the box ([`Self::stow`]), what the cupboard would take for nothing
     /// is neither billed nor kept: it all goes in.
+    #[allow(clippy::too_many_arguments)]
     fn sort(
         &self,
         core: &ClientCore,
         builder: &Builder,
         home: &Home,
         book: &Book,
+        boxed: &[ItemStack],
+        beside: &Ledger,
         grades: u32,
         tick: u32,
     ) -> Option<Transfer> {
@@ -852,7 +950,8 @@ impl StashJob {
                 }
             },
             &bill[..n],
-            &core.cont[..BOX_SLOTS],
+            boxed,
+            beside,
         )
     }
 
@@ -912,12 +1011,42 @@ mod tests {
         }
     }
 
+    /// Four stacks of a thing are what a base keeps, in both boxes
+    /// together: the rest stays in the pack to be sold. And two boxes read
+    /// as one list, an item a row.
+    #[test]
+    fn a_base_keeps_four_stacks_of_a_thing_between_its_boxes() {
+        let mut core = core();
+        core.inv[HOTBAR_SLOTS] = stack(WOOD, 1000);
+        let mut slots = [ItemStack::EMPTY; BOX_SMALL_SLOTS];
+        let put = |core: &ClientCore, slots: &[ItemStack], beside: &Ledger| match plan(
+            core,
+            |_| 0,
+            &[],
+            slots,
+            beside,
+        ) {
+            Some(Transfer::Put { count, .. }) => count,
+            _ => 0,
+        };
+        assert_eq!(put(&core, &slots, &Ledger::EMPTY), 1000);
+        let mut other = Ledger::EMPTY;
+        other.told(&[stack(WOOD, 1000), stack(WOOD, 1000), stack(WOOD, 900)]);
+        slots[0] = stack(WOOD, 1000);
+        assert_eq!(put(&core, &slots, &other), 100);
+        let mut here = Ledger::EMPTY;
+        here.told(&slots);
+        let both = Ledger::both(&here, &other);
+        assert_eq!(both.units(WOOD), 3900);
+        assert_eq!(both.slots().iter().filter(|s| s.count > 0).count(), 1);
+    }
+
     /// Runs `plan` to the end, applying each move the way the server
     /// would, and returns how many moves it took.
     fn visit(core: &mut ClientCore, bill: &[(u16, u32)], boxed: &mut [ItemStack]) -> usize {
         let keep = |item: u16| if item == SPEAR { u32::MAX } else { 0 };
         for n in 0..64 {
-            let Some(t) = plan(core, keep, bill, boxed) else {
+            let Some(t) = plan(core, keep, bill, boxed, &Ledger::EMPTY) else {
                 return n;
             };
             let (src, dst): (&mut ItemStack, &mut ItemStack) = match t {
@@ -1006,6 +1135,16 @@ mod tests {
         assert!(!feed_due(&core, &home, &ledger, 3, 0));
         ledger.slots[0] = stack(STONE, 2000);
         assert!(feed_due(&core, &home, &ledger, 3, 0));
+        // Wood it is charged nothing in is stowed ahead of that feed, and
+        // stays in the pack when there is no stone to feed it.
+        let mut wary = home;
+        core.stock[1] = (WOOD, 0, 0);
+        core.stock_count = 2;
+        wary.on_stock(&core, 0, 3);
+        core.inv[HOTBAR_SLOTS] = stack(WOOD, 300);
+        assert!(stows(&core, &wary, &ledger, 3, 0));
+        assert!(!stows(&core, &wary, &Ledger::EMPTY, 3, 0));
+        core.inv[HOTBAR_SLOTS] = ItemStack::EMPTY;
         let mut boxed = ledger.slots;
         visit(&mut core, &bill[..n], &mut boxed);
         assert_eq!(carried(&core, STONE), 100 + FEED_CHUNK, "out for the feed");
@@ -1016,10 +1155,10 @@ mod tests {
             *s = stack(WOOD, 1000);
         }
         let keep = |_| 0;
-        assert_eq!(plan(&core, keep, &bill[..n], &boxed), None);
+        assert_eq!(plan(&core, keep, &bill[..n], &boxed, &Ledger::EMPTY), None);
         boxed[0] = stack(STONE, 1000);
         assert_eq!(
-            plan(&core, keep, &bill[..n], &boxed),
+            plan(&core, keep, &bill[..n], &boxed, &Ledger::EMPTY),
             None,
             "no room for it"
         );
@@ -1029,18 +1168,67 @@ mod tests {
     #[test]
     fn a_full_box_takes_nothing_and_the_visit_still_ends() {
         let mut core = core();
-        let mut boxed = [stack(STONE, 1000); BOX_SLOTS];
+        let mut boxed = [stack(STONE, 1000); BOX_SMALL_SLOTS];
         core.inv[HOTBAR_SLOTS] = stack(ORE, 5);
         for s in core.inv[..HOTBAR_SLOTS].iter_mut() {
             *s = stack(WOOD, 1);
         }
         assert_eq!(visit(&mut core, &[], &mut boxed), 0);
         let mut ledger = Ledger::EMPTY;
-        ledger.slots = boxed;
-        assert_eq!(ledger.units(STONE), 12_000);
+        ledger.slots[..BOX_SMALL_SLOTS].copy_from_slice(&boxed);
+        assert_eq!(ledger.units(STONE), 18_000);
         let mut out = [(0, 0); STORED_ROWS];
         assert_eq!(ledger.totals(&mut out), 1);
-        assert_eq!(out[0], (STONE, 12_000));
+        assert_eq!(out[0], (STONE, 18_000));
+    }
+
+    /// The panel shows thirty cells whatever is open: a visit plans only into
+    /// the ones the box standing there has, and a small box full to its last
+    /// slot is full.
+    #[test]
+    fn a_deposit_is_planned_only_into_slots_the_box_has() {
+        use sim_core::deploy::{box_slots, DeployDef, DeployRec, ARCH_BOX, ARCH_BOX_LARGE};
+        for arch in [ARCH_BOX, ARCH_BOX_LARGE] {
+            let mut core = core();
+            core.deploy_defs.defs[0] = DeployDef {
+                arch,
+                hp: 10,
+                ..DeployDef::INERT
+            };
+            (core.deploy_defs.def_count, core.deploy_defs_have) = (1, 1);
+            let rec = DeployRec {
+                cx: 3,
+                cz: 4,
+                hp: 10,
+                ..DeployRec::default()
+            };
+            let mut buf = [0u8; protocol::MAX_EVENT_MSG_BYTES];
+            let n = protocol::event::encode_event_deploy_placed(&rec, &mut buf).unwrap();
+            core.on_stream(&buf[..n]).unwrap();
+            let key = box_key(3, 4, 0, 0);
+            (core.cont_kind, core.cont_handle) = (CONT_BOX, key);
+            let width = box_slots(arch);
+            core.cont[..width - 1].fill(stack(STONE, 1000));
+            core.inv[HOTBAR_SLOTS] = stack(ORE, 5);
+            let mut ledger = Ledger::EMPTY;
+            assert!(ledger.on_cont(&core, key));
+            let put = plan(&core, |_| 0, &[], core.open_slots(), &Ledger::EMPTY);
+            assert!(
+                matches!(put, Some(Transfer::Put { to, .. }) if usize::from(to) == width - 1),
+                "arch {arch}: {put:?}"
+            );
+            assert_eq!(plan(&core, |_| 0, &[], ledger.slots(), &Ledger::EMPTY), put);
+            core.cont[width - 1] = stack(STONE, 1000);
+            assert!(ledger.on_cont(&core, key));
+            assert_eq!(
+                plan(&core, |_| 0, &[], core.open_slots(), &Ledger::EMPTY),
+                None
+            );
+            assert_eq!(
+                plan(&core, |_| 0, &[], ledger.slots(), &Ledger::EMPTY),
+                None
+            );
+        }
     }
 
     /// The crew vital's push rides the feed's own reply (`EventMsg::Stock`),

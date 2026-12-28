@@ -14,7 +14,7 @@
 use content::Content;
 use std::path::Path;
 
-const GOLDEN_LAYOUT_HASH: u64 = 12311186264317280224;
+const GOLDEN_LAYOUT_HASH: u64 = 5086957844388853324;
 
 #[test]
 fn content_layout_golden() {

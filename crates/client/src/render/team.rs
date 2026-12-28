@@ -60,6 +60,13 @@ fn setup(mut commands: Commands) {
             Mark(i),
             Node {
                 position_type: PositionType::Absolute,
+                // Centred over the head: the label's width is not known, so
+                // it hangs from a point a little left of it.
+                margin: UiRect {
+                    left: Val::Px(-24.0),
+                    top: Val::Px(-16.0),
+                    ..default()
+                },
                 ..default()
             },
             Text::new(""),
@@ -144,7 +151,7 @@ fn marks(
                 }
                 let (camera, xf) = cam?;
                 let head = Vec3::new(rs.x, rs.y + MARK_LIFT_M, rs.z);
-                let px = camera.world_to_viewport(xf, head).ok()?;
+                let px = super::render_scale::on_screen(camera, xf, head)?;
                 let d = (rs.x - x).hypot(rs.z - z);
                 Some((px, *m, d))
             });
@@ -159,9 +166,7 @@ fn marks(
                 if color.0 != want {
                     color.0 = want;
                 }
-                // Centred over the head: the label's width is not known
-                // here, so it hangs from a point a little left of it.
-                ui::place(&mut node, Val::Px(px.x - 24.0), Val::Px(px.y - 16.0));
+                ui::place(&mut node, Val::Percent(px.x), Val::Percent(px.y));
                 vis.set_if_neq(Visibility::Inherited);
             }
             // Every frame for every empty seat, so only when it changes.

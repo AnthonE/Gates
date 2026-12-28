@@ -303,6 +303,7 @@ pub fn apply(
     mut shake: ResMut<Shake>,
     mut cam: Query<&mut Transform, With<EyeCam>>,
     gf: Res<super::gunfeel::GunFeel>,
+    crown: Option<Res<super::crown::Crown>>,
 ) {
     if let Some(net) = net.as_deref() {
         let core = &net.session.core;
@@ -381,6 +382,14 @@ pub fn apply(
         .iter()
         .map(|g| HELI_FLOOR * near(g.translation().distance(eye.pos), HELI_FULL_M, HELI_ZERO_M))
         .fold(0.0, f32::max);
+    // The crown going, across the whole island. Whoever it took rides with
+    // it, so they feel it as the pad does.
+    if let Some(c) = crown.as_deref() {
+        if let Some(s) = c.show {
+            let up = Vec3::Y * c.ride().unwrap_or(0.0);
+            shake.floor = shake.floor.max(s.shake(c.pad.distance(eye.pos - up)));
+        }
+    }
 
     let o = shake.step(time.delta_secs(), settings.shake);
     let Ok(mut t) = cam.single_mut() else {

@@ -126,20 +126,25 @@ fn type_line(s: &Session, line: &str) {
     s.send_action(&b[..n]).expect("the line is queued");
 }
 
-/// The next line `s` hears from the house, as text.
-async fn hear(s: &mut Session) -> String {
-    tokio::time::timeout(Duration::from_secs(20), async {
+/// Wait until the house tells `s` something with `part` in it. Anything else
+/// it says is not the answer: it greets a joiner seven seconds in, which a
+/// busy machine can reach before the answer.
+async fn told(s: &mut Session, part: &str) {
+    let mut heard = Vec::new();
+    let waited = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             while let Some((who, _, text)) = s.core.pop_chat() {
-                if who == 0 {
-                    return String::from_utf8(text.as_bytes().to_vec()).unwrap();
+                let line = String::from_utf8(text.as_bytes().to_vec()).unwrap();
+                if who == 0 && line.contains(part) {
+                    return;
                 }
+                heard.push(line);
             }
             frame(s).await;
         }
     })
-    .await
-    .expect("a line arrives")
+    .await;
+    assert!(waited.is_ok(), "never told {part:?}, only {heard:?}");
 }
 
 fn refused(r: Result<Session, JoinError>) -> Option<u8> {
@@ -247,8 +252,7 @@ async fn the_doors_say_why_when_they_do_not_open() {
     .expect("joins");
     let mut direct = placed(direct).await;
     type_line(&direct, "/leave");
-    let line = hear(&mut direct).await;
-    assert!(line.contains("came straight here"), "{line}");
+    told(&mut direct, "came straight here").await;
     assert!(!direct.closed());
 
     let walker = Session::connect_agent(
@@ -261,8 +265,7 @@ async fn the_doors_say_why_when_they_do_not_open() {
     .expect("joins");
     let mut walker = placed(walker).await;
     type_line(&walker, "/arena");
-    let line = hear(&mut walker).await;
-    assert!(line.contains("in town"), "{line}");
+    told(&mut walker, "in town").await;
     assert!(!walker.closed());
 
     for h in [&island, &arena] {

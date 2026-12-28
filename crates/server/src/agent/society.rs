@@ -20,11 +20,15 @@
 //! alone, as THE GATE's own turrets leave alone anyone who has not attacked
 //! a player lately.
 
+use crate::agent::build::BOXES;
 use crate::agent::combat::Temperament;
+use crate::agent::company::Notes;
 use crate::agent::lock::LockSecret;
 use crate::agent::tracks::{Species, Track};
 use client_core::core::ClientCore;
 use sim_core::bots::OpAddr;
+use sim_core::gather::ItemStack;
+use sim_core::limits::BOX_SLOTS;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// The most players one body counts as its guild beyond its own crew:
@@ -39,14 +43,17 @@ pub const GATHER_M: f32 = 40.0;
 /// How close a member walks to its founder for the invite, metres: inside
 /// the agent's invite reach (`explorer::INVITE_REACH_M`).
 pub const GATHER_STOP_M: f32 = 2.0;
+/// Farther than this from whoever it is to meet, it runs, metres.
+pub const GATHER_HURRY_M: f32 = 12.0;
 /// A crewmate keeping up with its team stops this near them, metres: close
 /// enough to be shown home, far enough to stay off the building site (a
 /// body standing where a wall goes stalls the founder's build).
 pub const KEEP_UP_M: f32 = 18.0;
 /// After a session's welcome the founder waits at THE GATE for its crew
-/// at most this long before it starts on the base; a crewmate who comes
-/// later walks to wherever its founder says it is ([`Board::founder`]).
-pub const FOUNDING_SECS: u32 = 8 * 60;
+/// at most this long before it starts on the base: the longest run in from
+/// the beach, with a fight or a drink on the way. A crewmate who comes later
+/// walks to wherever its founder says it is ([`Board::founder`]).
+pub const FOUNDING_SECS: u32 = 12 * 60;
 
 /// The patrol: a ring of posts this far from home's middle, metres — outside
 /// a starter base and its yard, inside the reach of a shout.
@@ -237,24 +244,100 @@ pub fn seat_for(crew_no: u8, seat: [f32; 2]) -> [f32; 2] {
     [seat[0] + dx * SEAT_STEP_M, seat[1] + dz * SEAT_STEP_M]
 }
 
+/// How far from THE GATE a crew's first base goes up, metres: outside its
+/// wall and the traffic, a minute's run from the stalls. One already chosen
+/// for within the second is near enough where it is.
+pub const TOWN_SEAT_M: f32 = 240.0;
+pub const TOWN_SEAT_MAX_M: f32 = 360.0;
+
+/// Where round THE GATE a crew looks for a plot, the side nearest `from`
+/// first.
+pub fn town_seats(gate: [f32; 2], from: [f32; 2]) -> [[f32; 2]; PATROL_POSTS.len()] {
+    let mut seats =
+        PATROL_POSTS.map(|[ux, uz]| [gate[0] + ux * TOWN_SEAT_M, gate[1] + uz * TOWN_SEAT_M]);
+    let off = |p: &[f32; 2]| (p[0] - from[0]).hypot(p[1] - from[1]);
+    seats.sort_unstable_by(|a, b| off(a).total_cmp(&off(b)));
+    seats
+}
+
 /// What the guild's crews share beyond who is in them, as a clan says it
 /// over its voice channel: where the senior founder's base stands, so the
 /// other founders build theirs beside it and the compound is a few bases
 /// together; where each crew's founder is now, so a crewmate who comes
 /// late walks to them rather than to an empty GATE; and which box is each
 /// crew's, so a crewmate who never saw its founder at it still knows where
-/// home is (walls hide a founder at its box). Lock-free: words written by
-/// one body each, read by the others between frames.
+/// home is (walls hide a founder at its box); what the base's next step is
+/// short of ([`Asks`]), so every hand works for the same step; and what
+/// that box held when one of the crew last had it open. Lock-free: words
+/// written by one body, read by the others between frames.
 #[derive(Debug, Default)]
 pub struct Board {
     seat: AtomicU64,
     founders: [AtomicU64; MAX_CREWS],
-    chests: [AtomicU64; MAX_CREWS],
+    chests: [[AtomicU64; BOXES]; MAX_CREWS],
     /// Who holds each post on this island now: the player id its own
     /// client was welcomed as. A guest agent has no nametag (the shard tags
     /// wallets), so this is how its guild knows it — what a clan member
     /// would say over voice: "that's me, waving".
     members: [AtomicU32; BOARD_POSTS],
+    /// When each crew last called a convoy to the island.
+    calls: [AtomicU32; MAX_CREWS],
+    asks: [[AtomicU64; ASK_ROWS]; MAX_CREWS],
+    /// The step each crew's base is at, one past its place in
+    /// `Milestone::ALL`; 0 before its founder has said.
+    steps: [AtomicU32; MAX_CREWS],
+    /// What each of a crew's boxes holds.
+    stock: [[Stock; BOXES]; MAX_CREWS],
+    /// Its runs, its voice and who it remembers.
+    notes: Notes,
+}
+
+/// A box as whoever had it open last says it stands: its slots, how many it
+/// has, and how many times it has been said.
+#[derive(Debug, Default)]
+struct Stock {
+    slots: [AtomicU64; BOX_SLOTS],
+    width: AtomicU32,
+    said: AtomicU32,
+}
+
+impl Stock {
+    const fn new() -> Self {
+        Self {
+            slots: [const { AtomicU64::new(0) }; BOX_SLOTS],
+            width: AtomicU32::new(0),
+            said: AtomicU32::new(0),
+        }
+    }
+}
+
+/// Rows of an ask: what the base's next step is short of, and what that
+/// comes down to in things to gather, hunt and loot.
+pub const ASK_NEEDS: usize = crate::agent::build::NEED_ROWS;
+pub const ASK_ROWS: usize = ASK_NEEDS + crate::agent::plan::RAW_ROWS;
+
+/// What a founder says its base's next step is short of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Asks {
+    pub step: crate::agent::build::Milestone,
+    pub needs: [(u16, u32); ASK_NEEDS],
+    pub raw: [(u16, u32); crate::agent::plan::RAW_ROWS],
+}
+
+impl Asks {
+    /// What a crewmate brings: the things themselves, and their makings.
+    pub fn rows(&self) -> impl Iterator<Item = (u16, u32)> + '_ {
+        self.needs
+            .iter()
+            .chain(&self.raw)
+            .copied()
+            .filter(|r| r.1 > 0)
+    }
+
+    /// `item` is asked for.
+    pub fn wants(&self, item: u16) -> bool {
+        self.rows().any(|r| r.0 == item)
+    }
 }
 
 /// A place as one word: both coordinates' bits, never zero.
@@ -279,9 +362,110 @@ impl Board {
         Self {
             seat: AtomicU64::new(0),
             founders: [const { AtomicU64::new(0) }; MAX_CREWS],
-            chests: [const { AtomicU64::new(0) }; MAX_CREWS],
+            chests: [const { [const { AtomicU64::new(0) }; BOXES] }; MAX_CREWS],
             members: [const { AtomicU32::new(0) }; BOARD_POSTS],
+            calls: [const { AtomicU32::new(0) }; MAX_CREWS],
+            asks: [const { [const { AtomicU64::new(0) }; ASK_ROWS] }; MAX_CREWS],
+            steps: [const { AtomicU32::new(0) }; MAX_CREWS],
+            stock: [const { [const { Stock::new() }; BOXES] }; MAX_CREWS],
+            notes: Notes::new(),
         }
+    }
+
+    /// What crew `crew`'s base is short of, as its founder last said.
+    pub fn asks(&self, crew: u8) -> Option<Asks> {
+        let c = usize::from(crew);
+        let step = self.steps.get(c)?.load(Ordering::Relaxed) as usize;
+        let mut asks = Asks {
+            step: *crate::agent::build::Milestone::ALL.get(step.checked_sub(1)?)?,
+            ..Asks::default()
+        };
+        let rows = asks.needs.iter_mut().chain(asks.raw.iter_mut());
+        for (row, w) in rows.zip(&self.asks[c]) {
+            let w = w.load(Ordering::Relaxed);
+            *row = ((w >> 32) as u16, w as u32);
+        }
+        Some(asks)
+    }
+
+    pub fn set_asks(&self, crew: u8, asks: &Asks) {
+        let c = usize::from(crew);
+        let Some(step) = self.steps.get(c) else {
+            return;
+        };
+        for (&(item, units), w) in asks.needs.iter().chain(&asks.raw).zip(&self.asks[c]) {
+            w.store(
+                (u64::from(item) << 32) | u64::from(units),
+                Ordering::Relaxed,
+            );
+        }
+        let at = crate::agent::build::Milestone::ALL
+            .iter()
+            .position(|m| *m == asks.step)
+            .unwrap_or(0);
+        step.store(at as u32 + 1, Ordering::Relaxed);
+    }
+
+    fn stock_of(&self, crew: u8, which: usize) -> Option<&Stock> {
+        self.stock.get(usize::from(crew))?.get(which)
+    }
+
+    /// How many times crew `crew`'s box `which` has been said: a number
+    /// that has moved is news.
+    pub fn stock_said(&self, crew: u8, which: usize) -> u32 {
+        self.stock_of(crew, which)
+            .map_or(0, |s| s.said.load(Ordering::Relaxed))
+    }
+
+    /// What crew `crew`'s box `which` held when one of them last had it
+    /// open, into `out`; how many slots it has.
+    pub fn stock(&self, crew: u8, which: usize, out: &mut [ItemStack; BOX_SLOTS]) -> usize {
+        let Some(stock) = self.stock_of(crew, which) else {
+            return 0;
+        };
+        for (s, w) in out.iter_mut().zip(&stock.slots) {
+            let w = w.load(Ordering::Relaxed);
+            *s = ItemStack {
+                item: w as u16,
+                count: (w >> 16) as u16,
+                cond: (w >> 32) as u16,
+                skin: (w >> 48) as u16,
+                ..ItemStack::EMPTY
+            };
+        }
+        (stock.width.load(Ordering::Relaxed) as usize).min(BOX_SLOTS)
+    }
+
+    /// Says what the box holds; the count to know it by.
+    pub fn set_stock(&self, crew: u8, which: usize, slots: &[ItemStack]) -> u32 {
+        let Some(stock) = self.stock_of(crew, which) else {
+            return 0;
+        };
+        for (i, w) in stock.slots.iter().enumerate() {
+            let s = slots.get(i).copied().unwrap_or(ItemStack::EMPTY);
+            w.store(
+                u64::from(s.item)
+                    | (u64::from(s.count) << 16)
+                    | (u64::from(s.cond) << 32)
+                    | (u64::from(s.skin) << 48),
+                Ordering::Relaxed,
+            );
+        }
+        stock.width.store(slots.len() as u32, Ordering::Relaxed);
+        stock.said.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+    }
+
+    /// A board with what the village already knew of people.
+    pub fn with_notes(notes: Notes) -> Self {
+        Self {
+            notes,
+            ..Self::new()
+        }
+    }
+
+    /// Its runs, its voice and who it remembers (`agent::company`).
+    pub fn notes(&self) -> &Notes {
+        &self.notes
     }
 
     /// The player id holding `post` (one past [`post_of`]), 0 for none.
@@ -296,6 +480,21 @@ impl Board {
         if let Some(w) = self.members.get(post) {
             w.store(id, Ordering::Relaxed);
         }
+    }
+
+    /// Whether whoever asks is the one of crew `crew` to call the convoy
+    /// that set out at `since`: the first to ask, once a convoy.
+    pub fn calls(&self, crew: u8, since: u32) -> bool {
+        let Some(w) = self.calls.get(usize::from(crew)) else {
+            return false;
+        };
+        let last = w.load(Ordering::Relaxed);
+        // Each of the crew heard the banner at a tick of its own.
+        let same = last != 0
+            && since.abs_diff(last) < crate::agent::convoy::COLUMN_SECS * sim_core::limits::TICK_HZ;
+        !same
+            && w.compare_exchange(last, since.max(1), Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
     }
 
     /// Where the guild builds, once its senior founder has chosen.
@@ -322,9 +521,13 @@ impl Board {
         }
     }
 
-    /// Crew `crew`'s box, as its founder last said.
-    pub fn chest(&self, crew: u8) -> Option<OpAddr> {
-        let bits = self.chests.get(usize::from(crew))?.load(Ordering::Relaxed);
+    /// Crew `crew`'s box `which`, as its founder last said.
+    pub fn chest(&self, crew: u8, which: usize) -> Option<OpAddr> {
+        let bits = self
+            .chests
+            .get(usize::from(crew))?
+            .get(which)?
+            .load(Ordering::Relaxed);
         (bits & CHEST_SET != 0).then_some(OpAddr {
             cx: bits as u16,
             cz: (bits >> 16) as u16,
@@ -333,7 +536,7 @@ impl Board {
         })
     }
 
-    pub fn set_chest(&self, crew: u8, at: Option<OpAddr>) {
+    pub fn set_chest(&self, crew: u8, which: usize, at: Option<OpAddr>) {
         let bits = at.map_or(0, |a| {
             CHEST_SET
                 | u64::from(a.cx)
@@ -341,7 +544,11 @@ impl Board {
                 | (u64::from(a.level) << 32)
                 | (u64::from(a.loc) << 40)
         });
-        if let Some(w) = self.chests.get(usize::from(crew)) {
+        if let Some(w) = self
+            .chests
+            .get(usize::from(crew))
+            .and_then(|c| c.get(which))
+        {
             w.store(bits, Ordering::Relaxed);
         }
     }
@@ -479,7 +686,8 @@ fn find(core: &ClientCore, board: Option<&Board>, kin: &Kin, crew: bool) -> u32 
         .unwrap_or(0)
 }
 
-/// What a crewmate hands its founder (`hand_over`): the raw stuff a base is
+/// What a crewmate hands its founder (`hand_over`) while its founder has not
+/// said what the base is short of ([`Asks`]): the raw stuff a base is
 /// built, kept and smelted from. Handed rather than boxed: a give needs only
 /// a look at the founder, where a box behind the airlock needs the base's
 /// own doors walked, which a founder's fixed walk does and a crewmate's
@@ -487,6 +695,18 @@ fn find(core: &ClientCore, board: Option<&Board>, kin: &Kin, crew: bool) -> u32 
 pub const HAND_ITEMS: [&str; 5] = ["Wood", "Stone", "Metal Ore", "Metal Fragments", "Cloth"];
 /// A crewmate hands over once it carries this many units of them.
 pub const HAND_AT: u32 = 1000;
+
+/// Units of an asked-for thing worth the walk to the founder or its box:
+/// all that is asked, or a walk's worth of it.
+pub fn worth_bringing(name: &str, asked: u32) -> u32 {
+    let load = match name {
+        "Wood" | "Stone" => 1000,
+        "Metal Ore" | "Sulfur Ore" => 300,
+        "Junk" => 40,
+        _ => 100,
+    };
+    asked.clamp(1, load)
+}
 /// It hands over from this close, metres: well inside the give's reach
 /// (`sim_core::assist::ASSIST_REACH_M`).
 pub const HAND_STAND_M: f32 = 1.6;
@@ -553,9 +773,13 @@ pub fn nearest_post(centre: [f32; 2], at: [f32; 2]) -> usize {
 
 /// Is this body an intruder at the home whose middle is `centre`: a player
 /// up and in sight, inside the ward, and either holding a weapon or fresh
-/// from a swing or a shot. `armed` says whether what it holds is one.
+/// from a swing or a shot. `armed` says whether what it holds is one. A
+/// bare one who has struck nothing of ours is a visitor, whatever they swing
+/// at the trees, and so is one who only looks. A stray in the ward is always
+/// one.
 pub fn intruder(t: &Track, centre: [f32; 2], armed: bool, tick: u32) -> bool {
-    if t.species != Species::Player || !t.visible || !t.active() {
+    let person = t.species == Species::Player;
+    if !(person || t.species.prowls()) || !t.visible || !t.active() || t.bare {
         return false;
     }
     if (t.pos[0] - centre[0]).hypot(t.pos[2] - centre[1]) > WARD_M {
@@ -565,7 +789,7 @@ pub fn intruder(t: &Track, centre: [f32; 2], armed: bool, tick: u32) -> bool {
         .into_iter()
         .flatten()
         .any(|when| tick.wrapping_sub(when) < WARD_FOUGHT_TICKS);
-    armed || fought || t.aiming_at_me
+    !person || armed || fought
 }
 
 #[cfg(test)]
@@ -651,10 +875,15 @@ mod tests {
             wounded: false,
             dead: false,
             sleeping: false,
+            bare: false,
             crouched: false,
             dealt: 0,
             last_swing: None,
             last_shot: None,
+            swing: crate::agent::tracks::Blow::NONE,
+            shot: crate::agent::tracks::Blow::NONE,
+            raided: None,
+            died: None,
             aiming_at_me: false,
             visible: true,
         };
@@ -663,9 +892,18 @@ mod tests {
             !intruder(&t, home, false, 100),
             "a visitor with empty hands"
         );
+        t.aiming_at_me = true;
+        assert!(!intruder(&t, home, false, 100), "looking is no crime");
+        t.aiming_at_me = false;
         assert!(intruder(&t, home, true, 100), "a spear in hand");
         t.last_swing = Some(90);
         assert!(intruder(&t, home, false, 100), "a swing just now");
+        t.bare = true;
+        assert!(
+            !intruder(&t, home, true, 100),
+            "a newcomer with a torch, chopping by the wall"
+        );
+        t.bare = false;
         assert!(
             !intruder(&t, home, false, 90 + WARD_FOUGHT_TICKS),
             "a swing long ago"
@@ -673,11 +911,15 @@ mod tests {
         t.pos = [WARD_M + 1.0, 0.0, 0.0];
         assert!(!intruder(&t, home, true, 100), "outside the ward");
         t.pos = [1.0, 0.0, 0.0];
-        t.species = Species::Wolf;
+        t.species = Species::WOLF;
         assert!(
             !intruder(&t, home, true, 100),
             "a wolf is the fight reflex's"
         );
+        t.species = Species::STRAY;
+        assert!(intruder(&t, home, false, 100), "a stray is a guard's");
+        t.pos = [WARD_M + 1.0, 0.0, 0.0];
+        assert!(!intruder(&t, home, false, 100), "outside the ward");
     }
 
     #[test]
@@ -710,10 +952,31 @@ mod tests {
             level: 2,
             loc: 7,
         };
-        b.set_chest(2, Some(at));
-        assert_eq!(b.chest(2), Some(at));
-        b.set_chest(2, None);
-        assert_eq!(b.chest(2), None);
+        b.set_chest(2, 0, Some(at));
+        assert_eq!(b.chest(2, 0), Some(at));
+        b.set_chest(2, 0, None);
+        assert_eq!(b.chest(2, 0), None);
+        // What the base is short of, and what each box holds.
+        assert_eq!(b.asks(1), None, "its founder has not said");
+        let mut asks = Asks {
+            step: crate::agent::build::Milestone::Bench,
+            ..Asks::default()
+        };
+        (asks.needs[0], asks.raw[1]) = ((7, 100), (9, 300));
+        b.set_asks(1, &asks);
+        assert_eq!(b.asks(1), Some(asks));
+        assert!(asks.wants(9) && !asks.wants(0));
+        let wood = ItemStack {
+            item: 3,
+            count: 1000,
+            ..ItemStack::EMPTY
+        };
+        let said = b.set_stock(1, 1, &[ItemStack::EMPTY, wood]);
+        assert_eq!((b.stock_said(1, 0), b.stock_said(1, 1)), (0, said));
+        let mut slots = [ItemStack::EMPTY; BOX_SLOTS];
+        assert_eq!(b.stock(1, 1, &mut slots), 2);
+        assert_eq!((slots[1].item, slots[1].count), (3, 1000));
+        assert_eq!(b.stock(1, 0, &mut slots), 0);
         let kin = Kin::member(protocol::Name::EMPTY, None, 1, 3);
         assert!(kin.is_set(), "a guest crewmate is known by its post");
         assert_eq!(b.member(kin.post), 0);

@@ -17,9 +17,9 @@
 use std::path::{Path, PathBuf};
 
 use client::report::{
-    base64, fence_for, intake_url, many_lines, one_line, read_receipt, sane, Build, Crash, Kind,
-    Machine, Netstat, Place, Receipt, Report, Vitals, BODY_LINES_MAX, BODY_MAX, FORMAT, PREFIX,
-    SHOT_SEND_MAX, TITLE_MAX,
+    base64, fence_for, frames, intake_url, many_lines, named, one_line, read_receipt, sane, Build,
+    Crash, Kind, Machine, Netstat, Place, Receipt, Report, Vitals, BODY_LINES_MAX, BODY_MAX,
+    FORMAT, FRAMES_MAX, FRAME_CHARS, PANIC_TEXT_MAX, PREFIX, SHOT_SEND_MAX, TITLE_MAX,
 };
 
 /// A fixed build, so nothing in this suite depends on what commit it runs on.
@@ -902,4 +902,84 @@ fn a_crash_report_is_bounded_like_any_other() {
     let c = r.crash.as_ref().unwrap();
     assert_eq!(c.location, "a.rs:1:1");
     assert!(c.message.lines().count() <= BODY_LINES_MAX);
+}
+
+/// A real Rust 1.97 backtrace of a bad clamp, `{backtrace:#}`, with a
+/// `catch_unwind` where Bevy's executor has one.
+const NAMED: &str = "   4:     0x55890114f678 - client[c7fbdec307d52206]::render::report::install_panic_hook::{closure#0}
+   6:     0x558901177c42 - std[bcb96dfbba0ab899]::panicking::panic_with_hook
+   8:     0x55890115dc69 - std[bcb96dfbba0ab899]::sys::backtrace::__rust_end_short_backtrace::<std[bcb96dfbba0ab899]::panicking::panic_handler::{closure#0}, !>
+   9:     0x558901166f3d - __rustc[6c289b9f9c454d21]::rust_begin_unwind
+  10:     0x55890118f08c - core[940e698046960fd5]::panicking::panic_fmt
+  11:     0x55890115018f - <f32>::clamp
+                               at /home/runner/work/x.rs:1:1
+  12:     0x558901150133 - bevy_ui[a7fbdec307d52206]::layout::ui_layout_system::update_uinode_geometry_recursive
+  13:     0x55890114ec63 - <bevy_ecs[cc538691f9f5f6ca]::system::function_system::FunctionSystem<fn(bevy_ecs[cc538691f9f5f6ca]::change_detection::ResMut<bevy_ui[f3c8744b56dd73fa]::UiSurface>, core[37f591cfbe66b0b1]::option::Option<&u8>) -> (), ()> as bevy_ecs[cc538691f9f5f6ca]::system::system::System>::run_unsafe
+  14:     0x55890114e000 - std[bcb96dfbba0ab899]::panicking::catch_unwind::do_call::<(), ()>
+  15:     0x7f4e1e49c874 - start_thread
+  16:     0x55890114f4c6 - std[bcb96dfbba0ab899]::sys::backtrace::__rust_begin_short_backtrace::<a[c7fbdec307d52206]::main::{closure#0}, ()>
+  17:     0x55890114f50e - std[bcb96dfbba0ab899]::rt::lang_start
+  22:                0x0 - <unknown>
+";
+
+/// A stripped build's.
+const STRIPPED: &str = "   0:     0x5559d5ff218f - <unknown>
+   1:     0x5559d5ff1133 - <unknown>
+   2:     0x7fcabb69c874 - start_thread
+   3:                0x0 - <unknown>
+";
+
+#[test]
+fn a_crash_names_its_caller_and_groups_by_it() {
+    let got = frames(NAMED, 0x558901150000);
+    assert_eq!(
+        got,
+        [
+            "<f32>::clamp (a+18f)",
+            "bevy_ui::layout::ui_layout_system::update_uinode_geometry_recursive (a+133)",
+            "<bevy_ecs::system::function_system::FunctionSystem<…> as \
+             bevy_ecs::system::system::System>::run_unsafe (a-139d)",
+            "std::panicking::catch_unwind::do_call::<(), ()> (a-2000)",
+            "start_thread (outside)",
+        ]
+    );
+    assert!(got.iter().all(|f| f.chars().count() <= FRAME_CHARS));
+    assert_eq!(
+        frames(STRIPPED, 0x5559d5ff2000),
+        ["a+18f", "a-ecd", "start_thread (outside)"]
+    );
+
+    // Every clamp in the game panics on the library's one line, so that line
+    // carries its caller; a panic of our own is its own place already.
+    let core = || "/rustc/2d8144b/library/core/src/num/f32.rs:1565:9".to_string();
+    assert_eq!(
+        named(core(), &got),
+        format!(
+            "{} < bevy_ui::layout::ui_layout_system::update_uinode_geometry_recursive",
+            core()
+        )
+    );
+    assert_eq!(named("a.rs:1:1".into(), &got), "a.rs:1:1");
+    assert_eq!(named(core(), &frames(STRIPPED, 0x5559d5ff2000)), core());
+}
+
+/// The most a hook can say still fits: the callers are never what is cut.
+#[test]
+fn the_deepest_crash_keeps_its_callers() {
+    let deep = |name: &str| {
+        let trace: String = (0..60)
+            .map(|i| format!("{i:4}: 0x5589{i:04x} - {name}\n"))
+            .collect();
+        frames(&trace, 0x55890000)
+    };
+    assert_eq!(deep("<unknown>").len(), FRAMES_MAX);
+    let deep = deep(&"a::b".repeat(200));
+    assert!(deep.len() >= 24, "{}", deep.len());
+    // As much of the panic's own text as `panicked` keeps.
+    let lines = BODY_LINES_MAX / 2;
+    let said = vec!["x".repeat(PANIC_TEXT_MAX / lines - 1); lines].join("\n");
+    let text = format!("{said}\nthread main\n{}", deep.join("\n"));
+    let r = Report::crash("a.rs:1:1".into(), &text, AT);
+    assert!(!r.truncated);
+    assert!(r.crash.unwrap().message.ends_with(deep.last().unwrap()));
 }

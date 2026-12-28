@@ -106,6 +106,12 @@ pub struct GroundItemRec {
     /// went in rather than the ground under it. Zero for everything that
     /// lies on the ground.
     pub dir: [i8; 3],
+    /// A thrown grenade with its fuse burning (`ranged::lob`): `stack.cond`
+    /// is what was left of the fuse when it landed, `stack.data` who threw
+    /// it, and `expires` when it blows (`World::arm_lobs`). In nobody's
+    /// reach and never evicted. Neither saved nor hashed: it is
+    /// `CombatContent::held_lob` of a stack whose `cond` is not zero.
+    pub lit: bool,
 }
 
 /// Every loose stack on the island.
@@ -255,6 +261,44 @@ impl GroundItems {
             return 0;
         }
         let id = self.drop_one(bc, at, stack, tick, [0; 3]);
+        self.flew(id, at, tick, from);
+        id
+    }
+
+    /// Lay down a grenade that stopped at `from` (quanta) with `stack.cond`
+    /// ticks of its fuse left, to blow when they are gone. It drops to `at`
+    /// as a [`toss`](Self::toss) does. Returns its id, 0 if nothing was laid.
+    pub fn light(
+        &mut self,
+        bc: &crate::backpack::BackpackContent,
+        at: (i32, i32, i32),
+        stack: ItemStack,
+        tick: u64,
+        from: (i32, i32, i32),
+    ) -> u32 {
+        let id = self.drop_one(bc, at, stack, tick, [0; 3]);
+        if id != 0 {
+            let g = &mut self.entries[self.len - 1];
+            g.expires = tick + u64::from(stack.cond);
+            g.lit = true;
+            self.flew(id, at, tick, from);
+        }
+        id
+    }
+
+    /// Grenade `i`'s fuse went out: an ordinary stack from now on, under a
+    /// new id for [`fall`](Self::fall)'s reason.
+    pub fn fizzle(&mut self, i: usize, bc: &crate::backpack::BackpackContent, tick: u64) {
+        let g = &mut self.entries[i];
+        (g.stack.cond, g.stack.data, g.lit) = (0, 0, false);
+        g.expires = tick + u64::from(bc.stack_life_ticks(g.stack.item));
+        g.id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+    }
+
+    /// Remember the flight of record `id` from `from` to `at`, if it was
+    /// laid and the wire can carry the throw.
+    fn flew(&mut self, id: u32, at: (i32, i32, i32), tick: u64, from: (i32, i32, i32)) {
         let off = (from.0 - at.0, from.1 - at.1, from.2 - at.2);
         let fits = |v: i32, max: i32| (-max..=max).contains(&v);
         if id != 0
@@ -268,7 +312,6 @@ impl GroundItems {
                 from: [off.0 as i16, off.1 as i16, off.2 as i16],
             });
         }
-        id
     }
 
     /// The throw record `id` is still flying on at `tick`, or `None` once it
@@ -305,7 +348,9 @@ impl GroundItems {
     }
 
     /// Append one record, evicting the one nearest its own despawn when
-    /// the store is full (`scatter`'s stated policy). Returns its id.
+    /// the store is full (`scatter`'s stated policy) — but never a lit
+    /// grenade, which a barrel broken beside it would put out. Returns its
+    /// id, or 0 for a store full of nothing else.
     fn push(
         &mut self,
         bc: &crate::backpack::BackpackContent,
@@ -315,12 +360,12 @@ impl GroundItems {
         dir: [i8; 3],
     ) -> u32 {
         if self.len == MAX_GROUND_ITEMS {
-            let mut worst = 0usize;
-            for i in 1..self.len {
-                if self.entries[i].expires < self.entries[worst].expires {
-                    worst = i;
-                }
-            }
+            let worst = (0..self.len)
+                .filter(|&i| !self.entries[i].lit)
+                .min_by_key(|&i| self.entries[i].expires);
+            let Some(worst) = worst else {
+                return 0;
+            };
             self.remove(worst);
         }
         let id = self.next_id;
@@ -335,6 +380,7 @@ impl GroundItems {
             stack,
             expires: tick + bc.stack_life_ticks(stack.item) as u64,
             dir,
+            lit: false,
         };
         self.len += 1;
         id
@@ -374,9 +420,9 @@ impl GroundItems {
     }
 
     /// Is record `i` within arm's reach of `p`? Planar, like every other
-    /// world interaction's reach test.
+    /// world interaction's reach test. A lit grenade is in nobody's.
     pub fn in_reach(&self, i: usize, p: &Player) -> bool {
-        if i >= self.len {
+        if i >= self.len || self.entries[i].lit {
             return false;
         }
         let dx = self.entries[i].qx as f32 * POS_XZ_Q - p.body.qx as f32 * POS_XZ_Q;

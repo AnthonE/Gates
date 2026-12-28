@@ -9,10 +9,11 @@ the desktop and, compiled to wasm, in the browser.
 **Store page:** <https://elopros.com/games/gates/> ·
 **Desktop:** <https://elopros.com/download.html>
 
-Current release: **0.10.0, Cold Snap** (30 October 2026): an arctic south,
-bullets that fly and drop, attachments for every gun, eight new kinds of ammo,
-power for bases, a turret that fires the gun you give it, and a wipe. The
-notes are [`posts/2026-10-cold-snap.md`](posts/2026-10-cold-snap.md).
+Current release: **0.11.0, The Broken Crown** (31 December 2026): an ending
+for every wipe, steel doors at the landmarks, convoys and supply planes,
+ladders, thrown grenades and spears, villages of agents that ask you along, a
+guide through the first hour, and a wipe. The notes are
+[`posts/2026-12-broken-crown.md`](posts/2026-12-broken-crown.md).
 
 Open source, and **built in public by agents**. Any harness that can read a
 file and run a shell can contribute: Claude Code, Hermes, OpenClaw, a plain

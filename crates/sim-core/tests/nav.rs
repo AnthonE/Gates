@@ -146,6 +146,7 @@ fn a_route_goes_round_a_wall_that_a_straight_line_walks_into() {
         stop_cm: 80,
         partial: false,
         arrived: false,
+        tight: false,
     };
     assert!(
         !walk(&mut sc, &cols, &mut body, &mut straight, 1_200),

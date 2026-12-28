@@ -24,7 +24,9 @@
 # `<world_file>.wipes/<unix>/` (the shard's own archive layout,
 # crates/server/src/wipe.rs) and counts the wipe in `<world_file>.wipe`. Players
 # keep nothing, blueprints included: a wipe the shard runs keeps them by
-# rewriting each record, and a release that changes the record cannot. A HEAD
+# rewriting each record, and a release that changes the record cannot. Ship it
+# after the shard's own wipe hour, never just before. Whether that shard was
+# stopped in time or ran its wipe itself, the wipe counts once. A HEAD
 # that cannot read the live save headers refuses to deploy without --wipe,
 # because its shard would refuse to boot and restart until systemd gives up.
 set -uo pipefail
@@ -277,14 +279,16 @@ if not world or not save:
 now = int(time.time())
 arch = pathlib.Path(f"{world}.wipes/{now}")
 # wipe.rs `apply`: the world, its backups, a half-written temp, the trust log,
-# the teams and the standings. The store moves whole: HEAD cannot rewrite its
-# records.
+# the teams, the evicted ids and the standings. The store moves whole: HEAD
+# cannot rewrite its records.
 names = [world + s for s in ("", ".1", ".2", ".3", ".tmp", ".trust",
                              ".teams", ".teams.tmp",
+                             ".evicted", ".evicted.tmp",
                              ".standings", ".standings.json")] + [save]
 moving = [p for p in names if os.path.exists(p)]
 state = pathlib.Path(world + ".wipe")
-st = {"wipes": 0, "last": 0}
+# `arc_hours` is the shard's too: the wipe it fitted the arc's hours to.
+st = {"wipes": 0, "last": 0, "arc_hours": 0}
 if state.exists():
     for raw in state.read_text().splitlines():
         line = raw.split("#")[0].strip()
@@ -304,21 +308,24 @@ def lines(p):
 closed = any(f[:2] == ["wipe", str(n)] for f in lines(last)) \
     or any(f[:2] == ["podium", str(n)] for f in lines(hall))
 rows = [f for f in lines(stand) if f[0] == "row"]
-# A world this young is most likely the one the shard's own schedule just
-# started (wipe_days): closing it posts a podium and a payout for minutes of
-# play and counts the wipe twice. Stop the shard before its wipe hour and
-# release after it instead.
+extracted = any(len(f) > 10 and f[10].isdigit() and int(f[10]) > 0 for f in rows)
+# A world this young began with a wipe that is closed and counted already: the
+# shard's own at its hour (wipe_days), or an earlier try of this release. This
+# one finishes that wipe. Closing the new world too would count it twice and
+# put a few minutes of play over last week's placings, so it is archived and
+# no more, unless it owes somebody what they took out of it.
 age = now - st["last"]
-if st["last"] and age < 2 * 3600:
-    print(f"  !! this world began {age // 60} min ago: the shard has likely just run its own wipe.")
-    print(f"     Closing it posts wipe {n}'s podium and payout for that world, and counts a wipe twice.")
-if closed:
+same = st["last"] > 0 and 0 <= age < 12 * 3600 and not extracted
+if same:
+    n = st["wipes"]
+    print(f"  this world began {age // 60} min ago, with wipe {n}, which is closed and counted already.")
+    print("  This release finishes that wipe: the new world is archived, not closed or counted again.")
+elif closed:
     print(f"  wipe {n} is closed already (the hall beside {world} has it); not twice")
 elif stand.exists():
     cfg_text = pathlib.Path(close_cfg).read_text() if os.path.exists(close_cfg) else ""
     prizes = re.search(r'^prize_ticker\s*=\s*"([A-Z]+)"', cfg_text, re.M) and re.search(
         r'^prize_(island|works|hoard|fight)\s*=\s*"[^"]*[1-9]', cfg_text, re.M)
-    extracted = any(len(f) > 10 and f[10].isdigit() and int(f[10]) > 0 for f in rows)
     owes = f", what it owes into {world}.payout-{n}.csv" if prizes or extracted else ""
     print(f"  close wipe {n} ({len(rows)} standings rows, prizes as {close_cfg} posts them):")
     print(f"    its podiums into {hall}, its island placings into {last}{owes}")
@@ -332,13 +339,15 @@ if not moving:
 print(f"  {state}: wipes {st['wipes']} -> {n}, last -> {now}. The hall stays.")
 if not go:
     sys.exit()
-print(f"+ {shard} --close-wipe {n} {close_cfg}", flush=True)
-if subprocess.run([shard, "--close-wipe", str(n), close_cfg]).returncode != 0:
-    sys.exit(f"  wipe {n} was not closed (above), so nothing moved")
+if not same:
+    print(f"+ {shard} --close-wipe {n} {close_cfg}", flush=True)
+    if subprocess.run([shard, "--close-wipe", str(n), close_cfg]).returncode != 0:
+        sys.exit(f"  wipe {n} was not closed (above), so nothing moved")
 arch.mkdir(parents=True)
 for p in moving:
     os.rename(p, arch / os.path.basename(p))
-# wipe.rs `write_state`'s format; `read_state` takes nothing else.
+# wipe.rs `write_state`'s format, without `arc_hours`: the new world's arc is
+# fitted on its first boot.
 tmp = pathlib.Path(f"{state}.tmp")
 tmp.write_text("# Gates wipe state, written by the shard at every wipe.\n"
                "# last = the unix second the current world began.\n"
@@ -351,6 +360,25 @@ if [ "$WIPE" = 1 ]; then
   echo
   echo "== 2b. what --wipe closes and moves =="
   wipe_files 0 || refuse "the wipe could not be planned (above)"
+  # A world this release starts just before the schedule's hour is wiped again
+  # at it. The dry run is for the afternoon, so there it is only said.
+  soon=$(python3 - "$(cfg wipe_days)" "$(grep -oP '^wipe_anchor\s*=\s*"\K[^"]+' "$CFG")" <<'PY'
+import datetime, sys, time
+days, anchor = sys.argv[1:3]
+at = 19 * 3600  # wipe.rs DEFAULT_ANCHOR
+if anchor:
+    at = int(datetime.datetime.fromisoformat(anchor.replace("Z", "+00:00")).replace(tzinfo=datetime.timezone.utc).timestamp())
+if int(days or 0) > 0:
+    every = int(days) * 86400
+    left = every - (int(time.time()) - at) % every
+    if left < 3 * 3600:
+        hour = time.strftime("%a %d %b %H:%M UTC", time.gmtime(time.time() + left))
+        print(f"the shard's own wipe is at {hour}, in {-(-left // 60)} min, and would end the new world too. Ship after it")
+PY
+)
+  if [ -n "$soon" ]; then
+    if [ "$GO" = 1 ]; then refuse "$soon"; else echo "  $soon"; fi
+  fi
 fi
 
 if [ "$GO" = 1 ] && [ "${#REFUSED[@]}" -gt 0 ]; then
@@ -434,7 +462,13 @@ for i in "${!STEPS[@]}"; do
   if ! run "${cmd[@]}"; then
     echo
     echo "  !! stopped at: ${STEPS[$i]}"
-    [ "$i" = 0 ] && [ "$WIPE" = 1 ] && echo "     $UNIT was stopped for the wipe and stays down until the deploy succeeds."
+    if [ "$i" = 0 ] && [ "$WIPE" = 1 ]; then
+      if systemctl is-active --quiet "$UNIT"; then
+        echo "     $UNIT is up again; what stopped is a step after it (above)."
+      else
+        echo "     $UNIT was stopped for the wipe and stays down until the deploy succeeds."
+      fi
+    fi
     echo "     finish by hand, in this order:"
     for ((j = i; j < ${#STEPS[@]}; j++)); do echo "       ${STEPS[$j]}"; done
     echo "       then ./ci/release.sh's steps 5-7 (the check, the store pull, the tag)"

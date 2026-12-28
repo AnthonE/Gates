@@ -72,7 +72,7 @@ hits = 3
 guaranteed = [{ item = "item.junk", count_min = 2, count_max = 2 }]
 
 entries = [
-    { item = "item.rope", weight = 200, count_min = 1, count_max = 3 },
+    { item = "item.rope", weight = 189, count_min = 1, count_max = 3 },
     { item = "item.tarp", weight = 170, count_min = 1, count_max = 2 },
     { item = "item.sewing_kit", weight = 170, count_min = 3, count_max = 5 },
     { item = "item.metal_blade", weight = 154, count_min = 1, count_max = 1 },
@@ -98,6 +98,7 @@ entries = [
     { item = "item.armor_burlap_legs", weight = 9, count_min = 1, count_max = 1 },
     { item = "item.armor_jacket_body", weight = 9, count_min = 1, count_max = 1 },
     { item = "item.barricade_wood", weight = 11, count_min = 1, count_max = 1 },
+    { item = "item.ladder_wood", weight = 11, count_min = 1, count_max = 1 },
     { item = "item.floor_spikes", weight = 11, count_min = 1, count_max = 1 },
     { item = "item.window_shutters", weight = 11, count_min = 1, count_max = 1 },
 ]
@@ -181,7 +182,7 @@ entries = [
     { item = "item.metal_pipe", weight = 111, count_min = 5, count_max = 6 },
     { item = "item.tech_trash", weight = 111, count_min = 2, count_max = 4 },
     { item = "item.pistol_ammo", weight = 122, count_min = 5, count_max = 10 },
-    { item = "item.arrow_metal", weight = 100, count_min = 5, count_max = 10 },
+    { item = "item.arrow_metal", weight = 90, count_min = 5, count_max = 10 },
     { item = "item.medkit", weight = 90, count_min = 1, count_max = 1 },
     { item = "item.syringe", weight = 60, count_min = 1, count_max = 1 },
     { item = "item.armor_roadsign_body", weight = 40, count_min = 1, count_max = 1 },
@@ -193,6 +194,8 @@ entries = [
     { item = "item.longsword", weight = 10, count_min = 1, count_max = 1 },
     { item = "item.axe_salvaged", weight = 5, count_min = 1, count_max = 1 },
     { item = "item.icepick_salvaged", weight = 5, count_min = 1, count_max = 1 },
+    # Before the Crucible stands there is no powder to make one of.
+    { item = "item.grenade_f1", weight = 10, count_min = 1, count_max = 1 },
     # Theirs is dropped by the monument's scientists; ours by the pad.
     { item = "item.keycard_green", weight = 68, count_min = 1, count_max = 1 },
 ]
@@ -297,6 +300,7 @@ entries = [
     { item = "item.armor_roadsign_body", weight = 103, count_min = 1, count_max = 1 },
     { item = "item.medkit", weight = 130, count_min = 1, count_max = 2 },
     { item = "item.syringe", weight = 130, count_min = 1, count_max = 1 },
+    { item = "item.signal", weight = 25, count_min = 1, count_max = 1 },
 ]
 
 # A landmark's sealed vault (`terrain::Occupant::Vault`): a steel door in an
@@ -305,6 +309,14 @@ entries = [
 # group, not only whoever holds the town: the richest box outside the sanctum,
 # heavy on what the war is fought with. 3.5 mean rolls over a total of 1,000,
 # so a row's chance is 0.35 % a weight; it refills on the crate's clock.
+#
+# **And the only box that pays strange gear** (`ARC.md` §2 act III,
+# "strange gear starts dropping"): the blade and the helm each about one
+# vault in eleven, the draught one in six, so a vault is opened for what it
+# might hold. No other table, recipe, offer or drop names them
+# (`content.rs`, `strange_gear_comes_only_out_of_the_vaults`), so none
+# exists before the Gate opens. Their 100 came out of the rounds and the
+# medicine, which every other box already pays.
 [[loot_table]]
 id = "loot.vault"
 container = "vault"
@@ -317,7 +329,7 @@ entries = [
     { item = "item.rocket", weight = 50, count_min = 1, count_max = 2 },
     { item = "item.satchel_charge", weight = 90, count_min = 1, count_max = 3 },
     { item = "item.rifle_ammo_explosive", weight = 60, count_min = 6, count_max = 12 },
-    { item = "item.rifle_ammo", weight = 120, count_min = 20, count_max = 40 },
+    { item = "item.rifle_ammo", weight = 80, count_min = 20, count_max = 40 },
     { item = "item.assault_rifle", weight = 40, count_min = 1, count_max = 1 },
     { item = "item.bolt_rifle", weight = 30, count_min = 1, count_max = 1 },
     { item = "item.rifle_body", weight = 70, count_min = 1, count_max = 2 },
@@ -325,8 +337,12 @@ entries = [
     { item = "item.gears", weight = 90, count_min = 4, count_max = 8 },
     { item = "item.keycard_blue", weight = 50, count_min = 1, count_max = 1 },
     { item = "item.keycard_red", weight = 30, count_min = 1, count_max = 1 },
-    { item = "item.medkit", weight = 140, count_min = 1, count_max = 2 },
-    { item = "item.syringe", weight = 100, count_min = 1, count_max = 2 },
+    { item = "item.medkit", weight = 110, count_min = 1, count_max = 2 },
+    { item = "item.syringe", weight = 70, count_min = 1, count_max = 2 },
+    { item = "item.strange_blade", weight = 25, count_min = 1, count_max = 1 },
+    { item = "item.strange_helm", weight = 25, count_min = 1, count_max = 1 },
+    { item = "item.strange_draught", weight = 50, count_min = 1, count_max = 2 },
+    { item = "item.signal", weight = 40, count_min = 1, count_max = 1 },
 ]
 
 # --- Roadside junk (Rust's roadside spawns: oil barrels, road signs, food
@@ -375,4 +391,54 @@ entries = [
     { item = "item.cooked_meat", weight = 8, count_min = 1, count_max = 3 },
     { item = "item.potato", weight = 6, count_min = 1, count_max = 3 },
     { item = "item.pumpkin_seed", weight = 3, count_min = 1, count_max = 2 },
+]
+
+# The crate a plane drops (`beacon.rs`, `mobs.toml` `[airdrop]`): one box for
+# the whole island every hour and a half, and everybody was told where. Seven
+# mean rolls over a total of 1,000, so a row's chance is 0.7 % a weight and it
+# holds about two guns, with the rounds to use them on whoever else came.
+# Nothing strikes it open: `hits` is every table's and unused here.
+[[loot_table]]
+id = "loot.supply"
+container = "supply"
+rolls_min = 6
+rolls_max = 8
+hits = 5
+guaranteed = [{ item = "item.junk", count_min = 50, count_max = 50 }]
+entries = [
+    { item = "item.semi_rifle", weight = 70, count_min = 1, count_max = 1 },
+    { item = "item.pump_shotgun", weight = 62, count_min = 1, count_max = 1 },
+    { item = "item.thompson", weight = 55, count_min = 1, count_max = 1 },
+    { item = "item.python", weight = 47, count_min = 1, count_max = 1 },
+    { item = "item.assault_rifle", weight = 23, count_min = 1, count_max = 1 },
+    { item = "item.bolt_rifle", weight = 20, count_min = 1, count_max = 1 },
+    { item = "item.rifle_ammo", weight = 110, count_min = 40, count_max = 60 },
+    { item = "item.pistol_ammo", weight = 94, count_min = 30, count_max = 50 },
+    { item = "item.medkit", weight = 86, count_min = 2, count_max = 3 },
+    { item = "item.syringe", weight = 86, count_min = 2, count_max = 3 },
+    { item = "item.armor_roadsign_body", weight = 62, count_min = 1, count_max = 1 },
+    { item = "item.satchel_charge", weight = 47, count_min = 2, count_max = 2 },
+    { item = "item.holosight", weight = 31, count_min = 1, count_max = 1 },
+    { item = "item.silencer", weight = 23, count_min = 1, count_max = 1 },
+    { item = "item.rifle_body", weight = 47, count_min = 1, count_max = 2 },
+    { item = "item.tech_trash", weight = 55, count_min = 4, count_max = 8 },
+    { item = "item.gears", weight = 63, count_min = 5, count_max = 10 },
+    { item = "item.rocket", weight = 11, count_min = 1, count_max = 2 },
+    { item = "item.c4", weight = 8, count_min = 1, count_max = 1 },
+]
+
+# What comes down on a clear night while THE OBSERVATORY burns (`beacon.rs`,
+# `mobs.toml` `[star]`): about ten minutes of mining at `balance.toml`'s 30 ore
+# a minute, and parts nobody here made. Nothing strikes it open.
+[[loot_table]]
+id = "loot.star"
+container = "star"
+rolls_min = 2
+rolls_max = 3
+hits = 5
+guaranteed = [{ item = "item.junk", count_min = 20, count_max = 20 }]
+entries = [
+    { item = "item.metal_ore", weight = 40, count_min = 110, count_max = 150 },
+    { item = "item.sulfur_ore", weight = 35, count_min = 90, count_max = 130 },
+    { item = "item.tech_trash", weight = 25, count_min = 2, count_max = 4 },
 ]

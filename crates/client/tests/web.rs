@@ -9,7 +9,9 @@
 //! deleting either registration (the source scan goes red).
 #![cfg(feature = "render")]
 
-use client::render::web::{fit, ui_scale, SURFACE_CAP_PX, UI_FULL_SIZE_PX, UI_SCALE_MIN};
+use client::render::web::{
+    fit, ui_scale, SURFACE_CAP_PX, UI_FULL_SIZE_PX, UI_FULL_WIDTH_PX, UI_SCALE_MIN,
+};
 
 /// A display under the cap is untouched: the backing store is the viewport
 /// in device pixels, the scale is the ratio, and the canvas is not stretched.
@@ -121,15 +123,18 @@ fn no_viewport_and_no_ratio_ever_asks_for_more_than_the_cap() {
     assert!(f.physical.0 >= 1 && f.physical.1 >= 1);
 }
 
-/// An X post's frame scales the UI down so the hotbar clears the meters; a
-/// desktop window, and a viewport reported before layout, never move it.
+/// An X post's frame scales the UI down so the hotbar clears the meters, and a
+/// window narrower than the inventory page so the page fits it; a desktop
+/// window, and a viewport reported before layout, never move it.
 #[test]
-fn a_post_sized_viewport_scales_the_ui_and_a_window_does_not() {
+fn a_viewport_too_small_for_the_ui_scales_it_and_a_window_does_not() {
     let post = ui_scale(516.0, 516.0);
     assert!((UI_SCALE_MIN..0.8).contains(&post), "516 square: {post}");
     assert_eq!(ui_scale(1280.0, 720.0), 1.0);
     assert_eq!(ui_scale(1920.0, 1080.0), 1.0);
-    assert_eq!(ui_scale(UI_FULL_SIZE_PX, 2000.0), 1.0);
+    assert_eq!(ui_scale(UI_FULL_WIDTH_PX, UI_FULL_SIZE_PX), 1.0);
+    let small = ui_scale(1024.0, 600.0);
+    assert!(1024.0 / small >= 1242.0, "1024 wide: {small}");
     assert_eq!(ui_scale(200.0, 200.0), UI_SCALE_MIN);
     assert_eq!(ui_scale(0.0, 0.0), 1.0);
     assert_eq!(ui_scale(f32::NAN, 720.0), 1.0);
@@ -224,4 +229,134 @@ fn a_broken_download_is_retried_and_a_missing_file_is_not() {
         reg < plugins,
         "the reader is registered after DefaultPlugins"
     );
+}
+
+/// A returning player's own hatchet does not wait with everyone else's.
+#[test]
+fn what_the_belt_carries_is_not_held_back() {
+    use client::render::asset_fetch::{later, want, wanted};
+    let own = "models/held/stone_hatchet.glb";
+    assert!(later(own) && !wanted("assets/models/held/stone_hatchet.glb"));
+    want(own);
+    want(own);
+    assert!(wanted("assets/models/held/stone_hatchet.glb"));
+    assert!(!wanted("assets/models/held/hatchet.glb"));
+}
+
+/// However slowly a page draws, the models that wait for the world pile up no
+/// deeper than a few: every timer may fire between two of its frames, and each
+/// frame makes chains for four pictures.
+#[test]
+fn held_back_models_go_no_faster_than_they_are_taken_in() {
+    use client::render::asset_fetch::Line;
+    let line = Line::new();
+    let mut held: Vec<u32> = (0..100).map(|_| line.join()).collect();
+    assert_eq!((line.before(held[0]), line.before(held[9])), (0, 9));
+    // Its own hatchet jumps the queue, and takes nobody's turn away.
+    assert!(line.go(held.pop().unwrap(), true));
+    let (mut pile, mut deepest, mut frames) = (4usize, 0, 0);
+    while !held.is_empty() || pile > 0 {
+        line.frame(pile);
+        pile = pile.saturating_sub(4);
+        for _ in 0..50 {
+            held.retain(|turn| {
+                let went = line.go(*turn, false);
+                pile += 4 * usize::from(went);
+                !went
+            });
+        }
+        deepest = deepest.max(pile);
+        frames += 1;
+        assert!(frames < 400, "{} never went", held.len());
+    }
+    assert!(deepest <= 12, "{deepest} pictures waited at once");
+}
+
+/// The page asks for every model at once, and however many arrive between two
+/// of its frames, it unpacks a few of them. The town is what the loading
+/// screen waits for, so it does not wait.
+#[test]
+fn a_page_unpacks_a_few_models_between_two_frames() {
+    use client::render::asset_fetch::Line;
+    let line = Line::new();
+    let (mut arrived, mut pile, mut frames) = (140, 0usize, 0);
+    while arrived > 0 {
+        line.frame(pile);
+        pile -= pile / 2;
+        let before = arrived;
+        while arrived > 0 && line.unpack(false) {
+            arrived -= 1;
+            pile += 4;
+        }
+        assert!(before - arrived <= 8 && pile <= 48, "{pile} at once");
+        assert!(line.unpack(true), "the town waited behind the rest");
+        frames += 1;
+    }
+    assert!(frames < 60, "{frames} frames to take 140 models in");
+}
+
+/// Which files a page may leave until the world is on screen
+/// (`asset_fetch::later`). The tree itself is the table: a model added to the
+/// wrong side of it shows up here.
+#[test]
+fn what_the_first_frame_shows_is_never_fetched_late() {
+    use client::render::asset_fetch::later;
+    use client::render::{props, town};
+
+    for path in [
+        "models/held/assault_rifle.glb",
+        "models/held/skins/ember_hatchet.glb",
+        "models/held/burlap_hood.glb",
+        "assets/models/held/hammer.glb",
+        "models/mob/fel/wolf_c_carcass.glb",
+    ] {
+        assert!(later(path), "{path} is in front of the first frame");
+    }
+    assert!(!later(town::TOWN_GLB), "the loading screen waits for this");
+    for (what, path, _) in props::PICKUP_GLB {
+        assert!(!later(path), "{what:?} lies on the ground: {path}");
+    }
+    // What the page warms is what it wants first.
+    let js = include_str!("../../client-web/web/app.js");
+    let list = js
+        .split_once("const WARM = [")
+        .and_then(|(_, r)| r.split_once("];"))
+        .expect("app.js has its WARM list")
+        .0;
+    let warm: Vec<_> = list.split('"').skip(1).step_by(2).collect();
+    assert!(warm.contains(&town::TOWN_GLB) && warm.contains(&"models/held/torch.glb"));
+    for path in &warm {
+        assert!(!later(path), "warmed and then held back: {path}");
+    }
+
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets"));
+    for path in &warm {
+        assert!(assets.join(path).is_file(), "no {path}");
+    }
+    // Everything outside the hand and the carcasses loads first: icons (the
+    // desktop's splash waits for them), shaders, textures, sites, props.
+    let mut dirs = vec![assets.to_path_buf()];
+    let mut late = 0;
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                dirs.push(p);
+                continue;
+            }
+            let rel = p
+                .strip_prefix(assets)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if later(&rel) {
+                late += 1;
+                assert!(
+                    rel.starts_with("models/held/") || rel.ends_with("_carcass.glb"),
+                    "{rel} is held back"
+                );
+            }
+        }
+    }
+    assert!(late > 100, "only {late} files wait: the held models moved");
 }

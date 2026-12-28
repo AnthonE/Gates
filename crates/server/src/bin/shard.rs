@@ -91,6 +91,16 @@ impl Stop {
 
 #[tokio::main]
 async fn main() {
+    // DESIGN.md L7: a dead sim or store thread ends the process, and systemd
+    // brings the shard back off its last save. Left to unwind, the thread
+    // would go alone: a frozen island whose status page still answers.
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        print(info);
+        if matches!(std::thread::current().name(), Some("sim" | "store")) {
+            std::process::abort();
+        }
+    }));
     // `shard [config]` serves. `shard --close-wipe N [config]` closes wipe N
     // on a stopped shard's files and exits (`close_only`). `shard
     // --check-saves [config]` says whether this build loads the live saves,
@@ -191,12 +201,25 @@ async fn main() {
         println!("⚠ dev_heli = false: no patrol heli — a DEV shard, never a public one");
         tables.heli = sim_core::heli::HeliDef::INERT;
     }
+    if let Some(s) = cfg.dev_airdrop_s {
+        println!(
+            "⚠ dev_airdrop_s = {s}: the first supply plane leaves {s} s after boot — a DEV \
+             shard, never a public one"
+        );
+    }
+    if cfg.dev_beacons_s.iter().any(|s| s.is_some()) {
+        println!(
+            "⚠ dev_signal_s / dev_coffer_s / dev_star_s: an announced thing is staged at boot — a DEV shard, \
+             never a public one"
+        );
+    }
     if cfg.dev_works_lit {
         println!(
             "⚠ dev_works_lit: every work opens and lights on the first sweep — the arc's \
              top and fel tier C at boot, a DEV shard, never a public one"
         );
-        for d in tables.works.defs.iter_mut() {
+        // The finale never lights itself: it would only go dark at boot.
+        for d in tables.works.defs.iter_mut().filter(|d| !d.is_finale()) {
             d.opens_at = 0;
             d.fallback_at = 0;
         }
@@ -205,6 +228,16 @@ async fn main() {
         println!(
             "⚠ dev_arc_hour = {h}: a fresh world starts {h} hours into its wipe (a saved \
              world keeps its own clock) — a DEV shard, never a public one"
+        );
+    }
+    if let Some(t) = &cfg.dev_panic {
+        println!("⚠ dev_panic: the {t} thread will panic — a DEV shard, never a public one");
+    }
+    if let Some((fed, s)) = cfg.dev_finale {
+        println!(
+            "⚠ dev_finale: the wipe's finale has its hour {s} s after boot, {} — a DEV \
+             shard, never a public one",
+            if fed { "fed" } else { "not fed" }
         );
     }
     // What this shard IS, before what it loaded. Three numbers and they are
@@ -296,8 +329,8 @@ async fn main() {
             wipe_state = server::wipe::read_state(path).ok().flatten();
         } else if wipe_state.is_none() {
             let st = server::wipe::State {
-                wipes: 0,
                 last: now,
+                ..Default::default()
             };
             if let Err(e) = server::wipe::write_state(path, &st) {
                 eprintln!("shard: wipe state {}: {e}", path.display());
@@ -411,6 +444,9 @@ async fn main() {
         .world_file
         .as_ref()
         .map(|_| sim_core::probe::probe_terrain(cfg.seed));
+    // The tick the island resumes at, 0 for a fresh one: the arc's clock.
+    let mut world_tick =
+        u64::from(cfg.dev_arc_hour.unwrap_or(0)) * sim_core::blight::TICKS_PER_HOUR;
     let mut world_boot = match cfg.world_file.as_deref() {
         None => {
             println!("world off: no world_file — the island is generated fresh every boot");
@@ -449,6 +485,7 @@ async fn main() {
                             cfg.world_save_interval_ticks
                         );
                     } else {
+                        world_tick = found.tick;
                         println!(
                             "world ok: resumed {path} at tick {} · {} bodies \
                              ({} claimable) · {} backup(s) rotated ({path}.1 \
@@ -489,6 +526,51 @@ async fn main() {
             }
         }
     };
+    // Content writes the arc's hours for one length of wipe; this shard's
+    // may be another (`WorksContent::fit`), and the finale has its hour on
+    // the wipe itself (`WorksContent::end_at`, which the sim thread runs
+    // again on its first tick's own clock). Both count from the tick the
+    // island is on now, never from when it began: its clock stands still
+    // while the shard is down. Without a schedule the written week runs.
+    if let Some(p) = wipe_clock.next() {
+        let hz = u64::from(sim_core::limits::TICK_HZ);
+        let now = unix_now();
+        let left = p.at.saturating_sub(now);
+        let mut st = wipe_state.unwrap_or_default();
+        let hours = server::wipe::arc_hours(world_tick / hz, left, st.arc_hours);
+        if let (Some(path), true) = (wipe_state_path.as_deref(), st.arc_hours != hours) {
+            st.arc_hours = hours;
+            if let Err(e) = server::wipe::write_state(path, &st) {
+                eprintln!("shard: wipe state {}: {e}", path.display());
+                std::process::exit(1);
+            }
+        }
+        tables.works.fit(content.arc.wipe_hours, hours);
+        tables.works.end_at(world_tick + left * hz);
+        println!(
+            "arc: written for {} h, fitted to this wipe's {hours}",
+            content.arc.wipe_hours
+        );
+        let when = |tick: u64| {
+            server::wipe::fmt_utc(match tick.checked_sub(world_tick) {
+                Some(ahead) => now + ahead / hz,
+                None => now.saturating_sub((world_tick - tick) / hz),
+            })
+        };
+        for (w, d) in content.works.iter().zip(tables.works.defs.iter()) {
+            println!(
+                "arc: {} opens {}, {} {}",
+                w.name,
+                when(d.opens_at),
+                if d.is_finale() {
+                    "has its hour"
+                } else {
+                    "wakes on its own"
+                },
+                when(d.fallback_at)
+            );
+        }
+    }
     // The `AUTH WARNING` that used to print here is **deleted, not moved**.
     // It existed because `validate_session` was a stub that accepted any
     // non-empty token and filed the save under the token's own bytes, so
@@ -1101,6 +1183,7 @@ fn end_world(cfg: &server::config::ShardConfig, now: u64, n: u32, blueprints: bo
         let st = server::wipe::State {
             wipes: n,
             last: now,
+            ..Default::default()
         };
         if let Err(e) = server::wipe::write_state(&path, &st) {
             eprintln!(

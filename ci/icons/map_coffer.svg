@@ -1,0 +1,10 @@
+<!--
+  Map mark for the ziggurat's coffer — ours, not game-icons.net: a chest with
+  its lid parted from it, over two steps. One gap and no lock, because at the
+  22 px the map draws it anything finer closes up.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <path fill="#fff" d="M120 164 L152 72 H360 L392 164 Z"/>
+  <path fill="#fff" d="M120 204 H392 V348 H120 Z"/>
+  <path fill="#fff" d="M80 380 H432 V420 H80 Z M40 440 H472 V480 H40 Z"/>
+</svg>

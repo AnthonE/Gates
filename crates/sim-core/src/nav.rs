@@ -83,6 +83,8 @@ const MAX_DROP_M: f32 = 2.0;
 
 /// A corner counts as reached inside this many centimetres.
 const CORNER_REACH_CM: i64 = 100;
+/// And on a [`NavPath::tight`] route: two of the fastest dweller's steps.
+const TIGHT_REACH_CM: i64 = 25;
 /// The tightest a goal may be stopped at: one step of a sprint is 18 cm,
 /// so anything under a few steps is a target the body orbits.
 const MIN_STOP_CM: i64 = 50;
@@ -152,6 +154,9 @@ pub struct NavPath {
     /// The last corner was reached. Stays set until the next plan, which is
     /// how a state learns it arrived.
     pub arrived: bool,
+    /// Walked corner by corner, not cut across: a route down in a lab,
+    /// whose doorways are a body and a half wide.
+    pub tight: bool,
 }
 
 impl NavPath {
@@ -165,6 +170,7 @@ impl NavPath {
         self.next = 0;
         self.partial = false;
         self.arrived = false;
+        self.tight = false;
     }
 }
 
@@ -234,6 +240,20 @@ pub struct Nav {
     /// The floor a [`Nav::plan_on`] search walks, for its length only.
     /// `None` is the ground: every mob's plan, and every plan before.
     deck: Option<f32>,
+    /// Which side of a lab's lid this search walks (`lab::cut`): the feet it
+    /// started from when they are in a lab or on its stair, `None` on the
+    /// island's surface. Each cell has one height, so a keep's court over a
+    /// lab and the room under it are never in one search.
+    below: Option<f32>,
+    /// The caller knows its goals are down a lab, not on the lid over it
+    /// (a dweller, whose home is there; a teammate seen down there).
+    pub down: bool,
+    /// A lab's walls stand in this search's window (its blockhouse, on the
+    /// surface): its legs are kept clear of them.
+    walls: bool,
+    /// Where such a search really starts and ends (its cells and
+    /// points): a leg to or from either is looked at from the point.
+    ends: [((i32, i32), (f32, f32)); 2],
 }
 
 impl Default for Nav {
@@ -261,6 +281,10 @@ impl Nav {
             expanded: 0,
             plans: 0,
             deck: None,
+            below: None,
+            down: false,
+            walls: false,
+            ends: [((-1, -1), (0.0, 0.0)); 2],
         }
     }
 
@@ -312,6 +336,7 @@ impl Nav {
         let (scx, scz) = (cell_of(x), cell_of(z));
         let (mut gcx, mut gcz) = (cell_of(gx), cell_of(gz));
         self.begin(scx, scz, gcx, gcz);
+        self.side(gr, x, y, z, gx, gz);
         // A goal past the window is walked toward: clamp it onto the window
         // along the line, and the path comes back partial so the brain asks
         // again from where it ends up.
@@ -351,14 +376,25 @@ impl Nav {
         let reached_as = if clipped { Plan::Toward } else { Plan::Direct };
         if si == gi {
             write_path(out, &[(gcx, gcz)], goal_q, stop_cm, clipped);
+            out.tight = self.walls;
             return reached_as;
         }
 
+        // Against a lab's wall, first to the middle of its own cell: a leg
+        // along the wall with under half a quantum of sideways to it never
+        // comes off it.
+        let mid = (centre(scx), centre(scz));
+        let hugging =
+            self.walls && boxed(gr, x, z, y, BRUSH_M) && !boxed(gr, mid.0, mid.1, y, BRUSH_M);
+        if hugging {
+            self.ends[0].1 = mid;
+        }
         // The straight line first: open ground is most of the island, and a
         // walkable line is a path with nothing to search.
         self.pull_left = PULL_EDGE_BUDGET;
-        if self.line(gr, scx, scz, gcx, gcz) {
+        if !hugging && self.line(gr, scx, scz, gcx, gcz) {
             write_path(out, &[(gcx, gcz)], goal_q, stop_cm, clipped);
+            out.tight = self.walls;
             return reached_as;
         }
 
@@ -373,7 +409,13 @@ impl Nav {
         let n = self.reconstruct(end, si);
         let mut corners = [(0i32, 0i32); NAV_MAX_CORNERS];
         self.pull_left = PULL_EDGE_BUDGET;
-        let (k, truncated) = self.pull(gr, n, &mut corners);
+        let (mut k, mut truncated) = self.pull(gr, n, &mut corners);
+        if hugging {
+            truncated |= k == NAV_MAX_CORNERS;
+            k = (k + 1).min(NAV_MAX_CORNERS);
+            corners.copy_within(0..k - 1, 1);
+            corners[0] = (scx, scz);
+        }
         // A route that stops short steers to its own last cell, not the
         // goal it did not reach.
         let whole = reached && !truncated;
@@ -384,6 +426,7 @@ impl Nav {
             (movement_q(centre(cx)), movement_q(centre(cz)))
         };
         write_path(out, &corners[..k], q, stop_cm, !whole || clipped);
+        out.tight = self.walls;
         match (whole, clipped, exhausted) {
             (true, false, _) => Plan::Found,
             (true, true, _) => Plan::Toward,
@@ -408,6 +451,7 @@ impl Nav {
         let (scx, scz) = (cell_of(x), cell_of(z));
         let (gcx, gcz) = (cell_of(gx), cell_of(gz));
         self.begin(scx, scz, gcx, gcz);
+        self.side(gr, x, y, z, gx, gz);
         let (Some(si), Some(_)) = (self.local(scx, scz), self.local(gcx, gcz)) else {
             return false;
         };
@@ -421,9 +465,47 @@ impl Nav {
     /// Whether an animal would choose to stand at `(x, z)` — open, and dry
     /// — the probe a state uses to vet a roam or flee point before it
     /// spends a search on one. Water is routable and never a destination.
-    pub fn standable(&mut self, gr: &mut Ground, x: f32, z: f32) -> bool {
-        let (f, _) = probe(gr, cell_of(x), cell_of(z), self.deck);
+    ///
+    /// `from` is the animal's own feet: which side of a lab's lid it asks on.
+    pub fn standable(&mut self, gr: &mut Ground, from: (f32, f32, f32), x: f32, z: f32) -> bool {
+        self.side(gr, from.0, from.1, from.2, x, z);
+        let (f, _) = probe(gr, cell_of(x), cell_of(z), self.deck, self.below);
         f & (F_BLOCKED | F_WATER) == 0
+    }
+
+    /// Whether a search from feet at (`x`, `y`, `z`) to (`gx`, `gz`) walks
+    /// under a lab's lid: from a room or a stair it does, and from the
+    /// surface only to a goal it knows is there ([`Nav::down`]) or down a
+    /// stair it is sent to.
+    fn side(&mut self, gr: &Ground, x: f32, y: f32, z: f32, gx: f32, gz: f32) {
+        let marks = &gr.haven.marks;
+        let under =
+            self.down || crate::lab::inside(marks, x, y, z) || crate::lab::stair_at(marks, gx, gz);
+        self.below = under.then_some(y);
+        self.walls = under
+            || marks.iter().any(|m| {
+                let r = NAV_WIN as f32 * 0.5 + crate::landmark::LANDMARK_R_M;
+                let (dx, dz) = (m.x - centre(self.ox), m.z - centre(self.oz));
+                m.live
+                    && m.lab != 0
+                    && crate::fmath::fabs(dx - NAV_WIN as f32 * 0.5) < r
+                    && crate::fmath::fabs(dz - NAV_WIN as f32 * 0.5) < r
+            });
+        self.ends = [
+            ((cell_of(x), cell_of(z)), (x, z)),
+            ((cell_of(gx), cell_of(gz)), (gx, gz)),
+        ];
+    }
+
+    /// Where a leg at cell (`cx`, `cz`) stands: the search's own ends, else
+    /// the cell's centre.
+    fn point(&self, cx: i32, cz: i32) -> (f32, f32) {
+        for (c, p) in self.ends {
+            if c == (cx, cz) {
+                return p;
+            }
+        }
+        (centre(cx), centre(cz))
     }
 
     /// Open a new window around start and goal. The midpoint when both fit
@@ -496,7 +578,7 @@ impl Nav {
             self.flags[i] = 0;
         }
         if self.flags[i] & F_PROBED == 0 {
-            let (f, y) = probe(gr, cx, cz, self.deck);
+            let (f, y) = probe(gr, cx, cz, self.deck, self.below);
             self.flags[i] |= f;
             self.y[i] = y;
         }
@@ -567,6 +649,24 @@ impl Nav {
         if !climb {
             return false;
         }
+        // By a lab's walls, turned to its host's bearing, a corner can stand
+        // between two open cells.
+        if self.walls {
+            let (a, b) = (self.point(acx, acz), self.point(bcx, bcz));
+            let y = ya.max(yb);
+            // From where the body stands it may already touch one: the first
+            // step has to lead off it, since one along it by less than half a
+            // quantum sideways never leaves it.
+            let start = self.g[ai] == 0;
+            for k in 1..=3 {
+                let t = k as f32 * 0.25;
+                let (x, z) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+                let brush = if start && k == 1 { 0.0 } else { BRUSH_M };
+                if (k == 2 || start) && boxed(gr, x, z, y, brush) {
+                    return false;
+                }
+            }
+        }
         !collide::blocked(
             gr.seed,
             gr.haven,
@@ -608,6 +708,30 @@ impl Nav {
                 iz += 1;
             }
             if !self.edge(gr, px, pz, x, z) {
+                return false;
+            }
+        }
+        // The cells are open; by a lab's walls the line between them may still
+        // cut a corner, so it is walked as the body will walk it.
+        !self.walls || self.clear_of_walls(gr, acx, acz, bcx, bcz)
+    }
+
+    /// Whether a body walking straight from one cell's centre to another's
+    /// brushes no lab wall, each point at the height of the cell under it.
+    fn clear_of_walls(&mut self, gr: &mut Ground, acx: i32, acz: i32, bcx: i32, bcz: i32) -> bool {
+        let ((ax, az), (bx, bz)) = (self.point(acx, acz), self.point(bcx, bcz));
+        let (dx, dz) = (bx - ax, bz - az);
+        let n = ((dx * dx + dz * dz).sqrt() / LINE_SAMPLE_M) as usize + 1;
+        for k in 1..n.min(NAV_WIN * 2) {
+            let t = k as f32 / n as f32;
+            let (x, z) = (ax + dx * t, az + dz * t);
+            let Some(i) = self.local(cell_of(x), cell_of(z)) else {
+                return false;
+            };
+            if self.cell(gr, i, cell_of(x), cell_of(z)) & F_BLOCKED != 0 {
+                return false;
+            }
+            if boxed(gr, x, z, self.y[i], BRUSH_M) {
                 return false;
             }
         }
@@ -812,12 +936,36 @@ impl Nav {
     }
 }
 
+/// How far apart a lab route's straight legs are looked at, metres: under
+/// the capsule's radius.
+const LINE_SAMPLE_M: f32 = 0.3;
+/// How far clear of a wall a leg is kept, metres: past what a quantized step
+/// and a heading's 1/256 turn drift.
+const BRUSH_M: f32 = 0.08;
+
+/// Whether a lab's walls, or anything standing by them, stop a body at (`x`,
+/// `z`) standing on whatever is under it at or below `y` (a flight's treads
+/// between two cells): the walls `brush` wider than it is.
+fn boxed(gr: &mut Ground, x: f32, z: f32, y: f32, brush: f32) -> bool {
+    use collide::{CAPSULE_HEIGHT_M, CAPSULE_RADIUS_M};
+    let (marks, doors) = (&gr.haven.marks, gr.occ.doors);
+    let floor = crate::lab::ground(marks, doors, x, z, y, CAPSULE_RADIUS_M);
+    let feet = if floor > y - MAX_DROP_M { floor } else { y };
+    let r = CAPSULE_RADIUS_M + brush;
+    crate::lab::blocks(marks, doors, x, z, feet, r, CAPSULE_HEIGHT_M)
+        || gr.occ.blocks(gr.seed, x, z, feet)
+}
+
 /// Probe one nav cell: can a capsule stand at its centre, and at what
 /// height. The standing height is the terrain or a hard top within a step
 /// of it (a foundation, a crate lid), which is `movement::step`'s ground.
 /// With a `deck` ([`Nav::plan_on`]) it is the surface within a step of that
 /// floor instead, and a cell with none is solid.
-fn probe(gr: &mut Ground, cx: i32, cz: i32, deck: Option<f32>) -> (u8, f32) {
+///
+/// Over a lab's cut the ground is not the surface: the court over the rooms
+/// for a search on the island, the rooms and their stair for one down there
+/// (`below`, the feet it started from).
+fn probe(gr: &mut Ground, cx: i32, cz: i32, deck: Option<f32>, below: Option<f32>) -> (u8, f32) {
     let (x, z) = (centre(cx), centre(cz));
     if x < BORDER_MARGIN
         || z < BORDER_MARGIN
@@ -825,6 +973,25 @@ fn probe(gr: &mut Ground, cx: i32, cz: i32, deck: Option<f32>) -> (u8, f32) {
         || z > ISLAND_SIZE - BORDER_MARGIN
     {
         return (F_PROBED | F_BLOCKED, 0.0);
+    }
+    use crate::lab::Cut;
+    match crate::lab::cut(&gr.haven.marks, x, z, below.is_some(), below.unwrap_or(0.0)) {
+        None => {}
+        Some(Cut::Solid) => return (F_PROBED | F_BLOCKED, 0.0),
+        Some(Cut::Lid(base)) => {
+            let y = gr.occ.body_ground(gr.seed, x, z, base).max(base);
+            let shut = gr.occ.blocks(gr.seed, x, z, y);
+            return (F_PROBED | F_HARD | if shut { F_BLOCKED } else { 0 }, y);
+        }
+        Some(Cut::Floor(about)) => {
+            // The tread the disc stands on, within a step of the flight's
+            // line. Not `F_HARD`: a flight rises a metre in a metre, inside
+            // the cliff ratio and over one step.
+            let y = gr.occ.body_ground(gr.seed, x, z, about + 0.1);
+            let y = if y < about - 1.0 { about } else { y };
+            let shut = gr.occ.blocks(gr.seed, x, z, y) || boxed(gr, x, z, y, BRUSH_M);
+            return (F_PROBED | if shut { F_BLOCKED } else { 0 }, y);
+        }
     }
     let gy = crate::face::drawn_surface(gr.occ, gr.seed, gr.haven, x, z);
     if let Some(d) = deck {
@@ -901,6 +1068,7 @@ fn write_path(
     out.stop_cm = stop_cm;
     out.partial = partial;
     out.arrived = false;
+    out.tight = false;
 }
 
 /// Where the body should head now: the current corner (the exact goal for
@@ -921,6 +1089,8 @@ pub fn waypoint(path: &mut NavPath, qx: i32, qz: i32) -> Option<(i32, i32)> {
         let d2 = dist2_cm(tx - qx, tz - qz);
         let reach = if last {
             (path.stop_cm as i64).max(MIN_STOP_CM)
+        } else if path.tight {
+            TIGHT_REACH_CM
         } else {
             CORNER_REACH_CM
         };

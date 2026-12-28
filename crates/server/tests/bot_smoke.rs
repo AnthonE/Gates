@@ -409,18 +409,9 @@ async fn test_bots_raid_over_the_wire() {
     let mut reports = Vec::with_capacity(RAIDERS);
     for (i, t) in tasks.into_iter().enumerate() {
         let report = t.await.expect("bot task join").unwrap_or_else(|e| {
-            // **The shard's own side of the same moment.** A dial that dies
-            // as `connection closed by peer: 261` (H3_FRAME_UNEXPECTED, and
-            // an empty reason, so not one of our `REFUSE_*` answers — those
-            // are 0..=5 and always carry `refuse_text`) was seen once in a
-            // gate run on 2026-08-30 and never reproduced in ~60 loaded runs
-            // here. It is a DIFFERENT mechanism from the selection race this
-            // suite was just fixed for, it is not diagnosed, and guessing it
-            // into `is_load_shed` would widen a predicate whose own gate
-            // says a widened range is how a refusal starts being retried.
-            // What is cheap is making the next one readable in the log
-            // instead of costing a pass: these three separate "our admission
-            // gate turned it away" from "the H3 layer under both ends did".
+            // The shard's own side of the same moment: these three separate
+            // "our admission gate turned it away" from "the H3 layer under
+            // both ends did", which `client::dial` dials again.
             let st = &handle.stats;
             panic!(
                 "raider {i} failed: {e} (shard: handshake_errors {}, \
@@ -990,13 +981,11 @@ async fn test_welcome_dev_bit_tracks_dev_spawn() {
 /// same problem rather than laziness. `bot_frame` re-rolls `sel` across all
 /// six slots every frame on purpose, so one revolver in slot 0 is held a
 /// sixth of the time and fired a eighteenth — the run would measure the
-/// wander and not the reload. Filling the bar also exercises a property the
-/// sim states and nothing over the wire had checked: `two_of_a_kind_share_
-/// one_magazine`, six stacks and one cylinder, because the magazine is keyed
-/// by weapon row.
+/// wander and not the reload. Each of the six keeps its own rounds, so an ask
+/// can land on one the bot has filled already.
 ///
-/// The magazine starts **empty** — `grant_kit` fills `inv`, never `mag` — so
-/// the first trigger pull is a dry click and the cycle starts on its own.
+/// Every magazine starts **empty**, so the first trigger pull is a dry click
+/// and the cycle starts on its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_bots_reload_over_the_wire() {
     /// Four. This suite is about one lane's round trip; the herd size is
@@ -1195,10 +1184,11 @@ async fn test_bots_reload_over_the_wire() {
             r.rounds_loaded,
             def.magazine
         );
-        // Nothing was asked that could not be answered. FULL, HAND and DRY
-        // all mean the lane asked for something impossible: it only ever
-        // asks off a dry click, holding the weapon that raised it, with a
-        // pack that funds several cylinders.
+        // Nothing was asked that could not be answered. HAND and DRY mean the
+        // lane asked for something impossible: every slot holds a gun, and the
+        // pack funds several cylinders. So does FULL before any fill. After
+        // one it is an answer (`reloads_full`): the bot's hand moved on to the
+        // gun it had filled, which a slower machine gives it time to do.
         assert_eq!(
             r.reloads_refused, 0,
             "shooter {i}: {} reloads refused for something other than busy \

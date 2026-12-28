@@ -312,6 +312,14 @@ impl Hands {
         self.on_streak >= SETTLE_FRAMES
     }
 
+    /// [`Self::settled`] on a point in the world: what a press of `E` wants.
+    /// Eyes held by somebody passing (`Combat::watch`) are settled too, and
+    /// say nothing of the door at one's elbow, which the flat pick
+    /// (`build::e_picks_by`) finds within its metre at almost any bearing.
+    pub fn settled_on_point(&self) -> bool {
+        self.key == Key::Point && self.settled()
+    }
+
     /// How far the aim, wobble included, is from where the target truly
     /// is, degrees. Zero with no target.
     pub fn aim_error_deg(&self) -> f32 {
@@ -746,6 +754,32 @@ mod tests {
             assert!(frames >= fastest, "{:?} turned in {frames}", skill.preset);
             assert!(past, "{:?} landed short", skill.preset);
         }
+    }
+
+    /// Eyes that came to rest on something else are not on the door beside
+    /// them, however near: a press waits until they are.
+    #[test]
+    fn a_press_wants_the_eyes_on_the_thing_itself() {
+        let tracks = Tracks::new();
+        let mark = bearing(40.0);
+        let mut h = hands(Skill::GOOD, 3);
+        let aside = Intent {
+            look: Look::Heading(0x4500),
+            ..Intent::IDLE
+        };
+        for _ in 0..120 {
+            h.drive(&aside, &tracks, EYE, base());
+        }
+        assert!(h.settled() && !h.settled_on_point());
+        let first = (0..120)
+            .find(|_| {
+                h.drive(&at(mark), &tracks, EYE, base());
+                h.settled_on_point()
+            })
+            .expect("it never settled on the mark");
+        assert!(first > 3, "at once, from {first} frames of looking");
+        let want = yaw_toward(mark[0] - EYE[0], mark[2] - EYE[2]);
+        assert!(turned(h.view().0, want) < 0x0600, "pressed looking aside");
     }
 
     #[test]

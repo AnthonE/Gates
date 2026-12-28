@@ -561,7 +561,7 @@ fn render_take(cue: Cue, take: u8) -> Vec<f32> {
         Cue::Drink => munch(&mut r),
         Cue::Land => render_take(Cue::StepSand, take),
         Cue::FireCrackle => rustle(&mut r),
-        Cue::Fuse => rustle(&mut r),
+        Cue::Fuse | Cue::Sizzle => rustle(&mut r),
         Cue::Flyby => ricochet(&mut r),
         Cue::Learn => rustle(&mut r),
         Cue::CollapseWood => collapse(&mut r),
@@ -646,6 +646,14 @@ fn render_take(cue: Cue, take: u8) -> Vec<f32> {
         Cue::PlaceMetal => render_take(Cue::ImpactMetal, take),
         Cue::RecyclerStart | Cue::RecyclerStop => render_take(Cue::Collapse, take),
         Cue::KnockMetal => render_take(Cue::ImpactMetal, take),
+        // A blow on you: the body's wet hit, by delegation. What makes it
+        // yours is its row.
+        Cue::FleshHitOwn => render_take(Cue::FleshHit, take),
+        Cue::CrownGoes => render_take(Cue::Thunder, take),
+        // The labs' two are recordings; their fallbacks, by delegation.
+        Cue::LurcherClick => render_take(Cue::Knock, take),
+        Cue::WardenGrunt => render_take(Cue::Growl, take),
+        Cue::WardenStep => render_take(Cue::ImpactStone, take),
 
         // **The one wildcard arm in this match, and it is gated rather than
         // trusted.** A cue added to the enum and forgotten everywhere else

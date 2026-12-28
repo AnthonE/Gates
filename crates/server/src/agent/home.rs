@@ -24,7 +24,7 @@ use protocol::EntityState;
 use sim_core::backpack::LOOT_REACH_M;
 use sim_core::build::{anchor, build_cell_of, BUILD_REACH_M, LOC_PLANE};
 use sim_core::deploy::{
-    cell_center, is_edge_loc, BagAnchor, ARCH_BAG, ARCH_BOX, BAG_CAP, BODY_LOCS, FEED_CHUNK,
+    cell_center, is_chest, is_edge_loc, BagAnchor, ARCH_BAG, BAG_CAP, BODY_LOCS, FEED_CHUNK,
     REFUSE_D_BAG_CAP, REFUSE_D_CLAIM, REFUSE_D_COST, UPKEEP_PERIOD_TICKS,
 };
 use sim_core::footprint::Pose;
@@ -55,7 +55,7 @@ pub const LOOT_STAND_M: f32 = 2.0;
 /// Loot presses answered by nothing before the recovery gives up.
 pub const LOOT_TRIES: u8 = 3;
 /// An action's answer arrives within this long (`explorer::VERDICT_SECS`).
-const VERDICT_TICKS: u32 = 3 * TICK_HZ;
+pub const VERDICT_TICKS: u32 = 3 * TICK_HZ;
 /// A bag that failed to go down is not tried again until the body has
 /// walked this far from where it failed...
 pub const BAG_RETRY_M: f32 = 10.0;
@@ -617,7 +617,7 @@ pub fn box_row(core: &ClientCore) -> Option<(u16, u16)> {
     let defs = &core.deploy_defs;
     (0..core.deploy_defs_have.min(defs.def_count)).find_map(|row| {
         let def = defs.defs[row as usize];
-        (def.arch == ARCH_BOX && def.hp > 0 && def.item != 0 && count_of(core, def.item) > 0)
+        (is_chest(def.arch) && def.hp > 0 && def.item != 0 && count_of(core, def.item) > 0)
             .then_some((row, def.item))
     })
 }
@@ -648,12 +648,12 @@ pub fn death_bag(core: &ClientCore) -> Option<[f32; 3]> {
         })
 }
 
-/// Would the shard's loot hand reach the death backpack from where the body
-/// stands: the same storey and a clear line, the test `Command::Loot` asks
-/// of each bag (`reach::clear_from` over `Target::lying`). `true` when
-/// there is no death backpack to ask about.
-fn hand_reaches_bag(core: &ClientCore, body: &EntityState) -> bool {
-    let Some(bag) = core.bags.entries().iter().find(|b| b.id == core.own_bag) else {
+/// Would the shard's loot hand reach bag `id` from where the body stands:
+/// the same storey and a clear line, the test `Command::Loot` asks of each
+/// bag (`reach::clear_from` over `Target::lying`). `true` when there is no
+/// such bag to ask about.
+pub fn hand_reaches(core: &ClientCore, body: &EntityState, id: u32) -> bool {
+    let Some(bag) = core.bags.entries().iter().find(|b| b.id == id) else {
         return true;
     };
     let (seed, haven, cols) = (core.predict.seed(), core.haven(), core.pieces.cols());
@@ -1068,7 +1068,7 @@ impl BagJob {
             ..Intent::IDLE
         };
         let held = *self.held.get_or_insert(tick);
-        if tick.wrapping_sub(held) >= HOLD_TICKS && hands.settled() {
+        if tick.wrapping_sub(held) >= HOLD_TICKS && hands.settled_on_point() {
             return Do::Deploy {
                 row,
                 cx,
@@ -1114,7 +1114,7 @@ impl RecoverJob {
         let step = self.next(core, body, route, hands, hostile, gained, tick);
         let ended = matches!(
             step,
-            Do::Done | Do::Fail(Why::Refused | Why::Stuck | Why::Blocked)
+            Do::Done | Do::Fail(Why::Refused | Why::Stuck | Why::NoPath | Why::Blocked)
         );
         if ended && death_bag(core).is_some() {
             home.pack_tried(core);
@@ -1170,7 +1170,7 @@ impl RecoverJob {
                     return Do::Go(step.walk().unwrap_or(Intent::IDLE));
                 }
                 Step::Wait => return Do::Go(Intent::walk(yaw_toward(bx - x, bz - z))),
-                Step::Blocked if d > LOOT_REACH_M - 0.5 => return Do::Fail(Why::Stuck),
+                Step::Blocked if d > LOOT_REACH_M - 0.5 => return Do::Fail(route.blocked_why()),
                 Step::Arrived | Step::Blocked => {}
             }
         }
@@ -1181,11 +1181,11 @@ impl RecoverJob {
         // in the way, or the press takes nothing, three times over, and the
         // walk back was for nothing (a bag fallen on another floor, or
         // behind a wall). Not pressed, then.
-        if !hand_reaches_bag(core, body) {
+        if !hand_reaches(core, body, core.own_bag) {
             return Do::Fail(Why::Blocked);
         }
         // The press a person makes once the prompt is on the bag.
-        if hands.settled() {
+        if hands.settled_on_point() {
             Do::Loot(look)
         } else {
             Do::Go(look)

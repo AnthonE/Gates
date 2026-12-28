@@ -375,6 +375,9 @@ pub const PENDING_REMOVALS_CAP: usize = 256;
 /// beside its empty-hand code (`protocol::HELD_NONE`). Every per-item table
 /// in `World` grows with it.
 pub const MAX_ITEM_DEFS: usize = 192;
+/// Items refilled by a cell rather than mended (`craft::ChargeDef`). The bake
+/// refuses a fifth.
+pub const MAX_CHARGED: usize = 4;
 
 /// Rounds one weapon may list in `weapons.toml`'s `ammo` (`RangedDef::ammo`).
 ///
@@ -465,9 +468,9 @@ pub const MAX_RECIPE_INPUTS: usize = 4;
 
 /// Per-player craft queue jobs (the reference crafting screen's queue
 /// strip). Overflow policy: **refuse** — the enqueue bounces with an
-/// integer reason code (EV_CRAFT_REFUSED). Proposed default, DECISIONS.md
-/// §open (craft verb row).
-pub const CRAFT_QUEUE: usize = 4;
+/// integer reason code (EV_CRAFT_REFUSED). Seven is all the wire's three-bit
+/// count holds.
+pub const CRAFT_QUEUE: usize = 7;
 
 /// Units one craft request may ask for (the quantity stepper's ceiling).
 /// Overflow policy: **refuse** the request. Proposed default, DECISIONS.md
@@ -679,8 +682,8 @@ pub const MAX_DEPLOY_COSTS: usize = MAX_RECIPE_INPUTS;
 /// (deployables row).
 pub const MAX_DEPLOYS: usize = 4_096;
 
-/// Slots in the collision index's table of blocking deployables
-/// (`collide::SolidPose`): every free-placed solid deployable has its own
+/// Slots in the collision index's table of free-placed deployables
+/// (`collide::SolidPose`), blocking or walked over: every one has its own
 /// row, keyed by its cell, so a cell may hold several. Power of two and
 /// 2 × `MAX_DEPLOYS`, so it never passes half load. Structural, not a knob.
 pub const SOLID_SLOTS: usize = 2 * MAX_DEPLOYS;
@@ -1009,6 +1012,13 @@ pub const MAX_CROPS: usize = 8;
 /// Proposed default, DECISIONS.md §open (world containers v0).
 pub const MAX_WORLD_CONTS: usize = 256;
 
+/// Sealed vaults (`Occupant::Vault`) one island may author: one at every
+/// landmark (`landmark::anchors`, a const block holds each kit to exactly
+/// one), one outside the town's walls (`town::VAULT`), the ziggurat's
+/// (`monument::CRATES`) and the deep lab's (`lab::LABS`). That ceiling is
+/// 67; `landmark.rs` asserts it fits here, and that the vaults leave most of [`MAX_WORLD_CONTS`] to the rest.
+pub const MAX_VAULTS: usize = 72;
+
 /// Vendor offers on the island, all kiosks together (`vend.rs`). Refused
 /// past at bake.
 pub const MAX_VEND_OFFERS: usize = 64;
@@ -1039,13 +1049,18 @@ pub const MAX_GLYPHS: usize = 64;
 pub const MAX_MECHS: usize = 8;
 pub const MAX_DIALS: usize = 4;
 
-/// Slots inside one deployed box. Deliberately under `INV_SLOTS`: a box
-/// is a place to put things down, not a second inventory, and the whole
-/// store is sized against this (`MAX_BOXES * BOX_SLOTS` stacks). Both
-/// box rows in `content/deployables.toml` share it — a per-row slot
-/// count is a content field and an open question, not a constant.
-/// Proposed default, DECISIONS.md §open (box v0).
-pub const BOX_SLOTS: usize = 12;
+/// Slots of the widest box, the large one, and so the width every container
+/// record is stored at (`MAX_BOXES * BOX_SLOTS` stacks). How many of them a
+/// given box has is `deploy::box_slots`: a stack past that would be in a slot
+/// nobody can see. No wider than `INV_SLOTS`, or a broken box's spill would
+/// not fit its bag and a slot would not fit the wire's field.
+pub const BOX_SLOTS: usize = 30;
+const _: () = assert!(BOX_SLOTS <= INV_SLOTS);
+/// Slots of the small box.
+pub const BOX_SMALL_SLOTS: usize = 18;
+/// Slots of every other container: a fire, a furnace, a recycler, a vending
+/// machine and the rest.
+pub const STATION_SLOTS: usize = 12;
 
 /// Vending machines with offers set, shard-wide (`shop.rs`). A machine with
 /// no offers holds no record; past the cap a first `SET` refuses.
@@ -1553,6 +1568,48 @@ pub const MAX_HITSCAN_MARK_SAMPLES: usize = 600;
 pub const MAX_MOBS: usize = 256;
 // Slots travel as `u8` (`brain.rs` howls, `mob.rs`), so 256 is the ceiling.
 const _: () = assert!(MAX_MOBS <= 256);
+
+/// The strays (`mob::MOB_STRAY`): what leaks out of the sealed vaults once
+/// THE SEVERED GATE opens (`ARC.md` §2 act III) and roams toward the
+/// island's noisiest bases. A block of roster slots of its own, just below
+/// the turrets' (`mob::STRAY_SLOT0`), so this is the population's hard cap:
+/// the row's density (`content/mobs.toml` `per_km2`) asks for some number
+/// and the block clamps it here. A dead stray respawns into its own slot, so
+/// no spawn path can ask for a thirteenth. Proposed default.
+pub const MAX_STRAYS: usize = 12;
+
+/// What is kept in the labs under the island (`lab.rs`, `ARC.md` act IV):
+/// a block of slots at the top of the strays' (`mob::LAB_SLOT0`), each of
+/// the species its room keeps, homed there and leashed to its lab, standing
+/// up only once THE SEVERED GATE opens the doors. On top of [`MAX_STRAYS`],
+/// so the roaming count is unmoved. The prefabs use 14 (`lab::dweller`; a const block there holds
+/// them to this). Proposed default.
+pub const MAX_LAB_DWELLERS: usize = 16;
+
+/// One lab's own containers (`lab::Lab::crates`), seated on its floor. The
+/// const block in `lab.rs` holds every table to it.
+pub const MAX_LAB_CRATES: usize = 3;
+/// Lab prefabs, one of each on an island that has its host.
+pub const MAX_LABS: usize = 3;
+
+/// The carriers of one convoy (`convoy.rs`, `mob::MOB_CARRIER`): the pack
+/// beasts that haul salvage in off the ring road to THE SEVERED GATE while
+/// it takes deposits (`ARC.md` §5 M2, "convoys"). A block of roster slots
+/// of its own, just below the strays' (`mob::CARRIER_SLOT0`), and only one
+/// column is ever out, so this is the cap on both: a work row's
+/// `convoy_carriers` asks for some number and the bake refuses more.
+/// Proposed default.
+pub const MAX_CONVOY: usize = 4;
+
+/// The players a convoy's carrier remembers walking beside it
+/// (`convoy::Escorts`), for the credit when it comes in. A full list turns
+/// away whoever joins later.
+pub const MAX_ESCORTS: usize = 16;
+
+/// The announced things out at once (`beacon.rs`): one slot per kind — the
+/// scheduled supply drop, a called one, the ziggurat's coffer, a fallen star.
+/// A kind whose slot is in use is refused, so nothing is ever evicted.
+pub const MAX_BEACONS: usize = 4;
 
 /// The bit that says *this class-D entity is not a player*.
 ///

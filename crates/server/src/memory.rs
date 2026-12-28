@@ -28,6 +28,10 @@ use std::time::{Duration, Instant};
 pub const SEEN_PEOPLE: usize = 8;
 pub const SEEN_PLACES: usize = 16;
 pub const SEEN_EVENTS: usize = 6;
+/// The last event slots a heal or a bag never takes.
+pub const SEEN_EVENTS_KEPT: usize = 2;
+/// What a death took that one look carries: the pack's heaviest kinds.
+pub const SEEN_LOST: usize = 3;
 /// What the memory keeps, newest first out when full (the contract's caps).
 pub const PLACES_MAX: usize = 24;
 pub const PEOPLE_MAX: usize = 24;
@@ -172,6 +176,27 @@ pub enum EventKind {
     Died,
     /// It killed `who`.
     Killed,
+    /// Its death backpack went before it walked back for it: it rotted,
+    /// or somebody looted it. What was in it is the look's `gone_lost`.
+    BagGone,
+    /// It walked back to its death backpack and emptied it.
+    BagBack,
+    /// It took what fitted from its death backpack; the rest lies there.
+    BagPart,
+    /// `who` healed it, standing (`EventMsg::Healed`).
+    HealedBy,
+    /// It healed `who`, standing (the same `EventMsg::Healed`).
+    Healed,
+    /// `who` gave it one of their sleeping bags (`EventMsg::BagGiven`).
+    BagFrom,
+}
+
+impl EventKind {
+    /// What another player did for it or it for them (a heal, a bag):
+    /// frequent, so merged per person and kept out of the last slots.
+    pub fn told(self) -> bool {
+        matches!(self, Self::HealedBy | Self::Healed | Self::BagFrom)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -197,6 +222,14 @@ pub struct Perceived {
     pub places_len: u8,
     pub events: [EventSeen; SEEN_EVENTS],
     pub events_len: u8,
+    /// What the pack held at the death its `Died` tells: `(item, units)`,
+    /// heaviest first.
+    pub died_lost: [(Name, u32); SEEN_LOST],
+    pub died_lost_len: u8,
+    /// What went with the backpack its `BagGone` tells, when it was known
+    /// to be that death's (`explorer`'s `note_backpack`); else nothing.
+    pub gone_lost: [(Name, u32); SEEN_LOST],
+    pub gone_lost_len: u8,
 }
 
 impl Default for Perceived {
@@ -219,6 +252,10 @@ impl Perceived {
             who: None,
         }; SEEN_EVENTS],
         events_len: 0,
+        died_lost: [(Name::EMPTY, 0); SEEN_LOST],
+        died_lost_len: 0,
+        gone_lost: [(Name::EMPTY, 0); SEEN_LOST],
+        gone_lost_len: 0,
     };
 
     pub fn people(&self) -> &[PersonSeen] {
@@ -231,6 +268,33 @@ impl Perceived {
 
     pub fn events(&self) -> &[EventSeen] {
         &self.events[..usize::from(self.events_len)]
+    }
+
+    /// What the pack held at the death a `Died` tells.
+    pub fn died_lost(&self) -> &[(Name, u32)] {
+        &self.died_lost[..usize::from(self.died_lost_len)]
+    }
+
+    /// What went with the backpack a `BagGone` tells.
+    pub fn gone_lost(&self) -> &[(Name, u32)] {
+        &self.gone_lost[..usize::from(self.gone_lost_len)]
+    }
+
+    /// What a death took (`gone` false), or a backpack went with (`gone`
+    /// true): the first [`SEEN_LOST`] rows, heaviest first. Each event
+    /// reads its own, so a death and an older backpack's going in one
+    /// look never tell each other's rows.
+    pub fn set_lost(&mut self, gone: bool, rows: impl IntoIterator<Item = (Name, u32)>) {
+        let (out, len) = if gone {
+            (&mut self.gone_lost, &mut self.gone_lost_len)
+        } else {
+            (&mut self.died_lost, &mut self.died_lost_len)
+        };
+        *len = 0;
+        for row in rows.into_iter().take(SEEN_LOST) {
+            out[usize::from(*len)] = row;
+            *len += 1;
+        }
     }
 
     /// Player `from`'s row, made if there is room: its index.
@@ -270,11 +334,18 @@ impl Perceived {
 
     pub fn event(&mut self, kind: EventKind, who: Option<usize>) {
         let i = usize::from(self.events_len);
+        let who = who.map(|w| w as u8);
+        if kind.told() {
+            // A medic's round of bandages is one line per person, and never
+            // takes the last slots: a death or a kill after it still fits.
+            if i >= SEEN_EVENTS - SEEN_EVENTS_KEPT
+                || self.events().iter().any(|e| e.kind == kind && e.who == who)
+            {
+                return;
+            }
+        }
         if i < SEEN_EVENTS {
-            self.events[i] = EventSeen {
-                kind,
-                who: who.map(|w| w as u8),
-            };
+            self.events[i] = EventSeen { kind, who };
             self.events_len += 1;
         }
     }
@@ -579,13 +650,26 @@ impl Memory {
     }
 
     fn event(&mut self, what: String, now: u64) {
+        self.push_event(what, now, false);
+    }
+
+    /// A heal or a bag: the same line again moves the old one to now, so
+    /// "Ash healed me" ten times never evicts a death.
+    fn told(&mut self, what: String, now: u64) {
+        self.push_event(what, now, true);
+    }
+
+    fn push_event(&mut self, what: String, now: u64, fold: bool) {
+        let what = clean(&what, EVENT_MAX);
+        if fold {
+            if let Some(i) = self.events.iter().position(|e| e.what == what) {
+                self.events.remove(i);
+            }
+        }
         if self.events.len() >= EVENTS_MAX {
             self.events.pop_front();
         }
-        self.events.push_back(EventMem {
-            at: now,
-            what: clean(&what, EVENT_MAX),
-        });
+        self.events.push_back(EventMem { at: now, what });
     }
 
     fn place(&mut self, kind: PlaceKind, name: &str, at: [f32; 2], now: u64, note: &str) {
@@ -662,19 +746,62 @@ impl Memory {
             m.about(now);
         }
         let who = |e: &EventSeen| e.who.and_then(|w| labels.get(usize::from(w))).cloned();
+        // "16206 Wood, 44 Stone": what the pack held, so a mind that kept
+        // counts in its notes learns they went with the body; and what went
+        // with the backpack, each told by its own event.
+        let rows = |rows: &[(Name, u32)]| {
+            rows.iter()
+                .map(|(name, units)| format!("{units} {}", name.as_str()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let (lost, gone) = (rows(seen.died_lost()), rows(seen.gone_lost()));
         let mut death_told = false;
         for e in seen.events() {
             match (e.kind, who(e)) {
                 (EventKind::Died, Some(name)) => {
                     death_told = true;
-                    self.event(format!("I was killed by {name}"), now)
+                    let what = if lost.is_empty() {
+                        format!("I was killed by {name}")
+                    } else {
+                        format!("I was killed by {name} while carrying {lost}")
+                    };
+                    self.event(what, now)
                 }
                 (EventKind::Died, None) => {
                     death_told = true;
-                    self.event("I died, and no player did it".into(), now)
+                    let what = if lost.is_empty() {
+                        "I died, and no player did it".into()
+                    } else {
+                        format!("I died carrying {lost}")
+                    };
+                    self.event(what, now)
                 }
                 (EventKind::Killed, Some(name)) => self.event(format!("I killed {name}"), now),
                 (EventKind::Killed, None) => {}
+                (EventKind::BagGone, _) => {
+                    let what = if gone.is_empty() {
+                        "my death backpack is gone (rotted or looted)".into()
+                    } else {
+                        format!("my death backpack is gone (rotted or looted): {gone} lost")
+                    };
+                    self.event(what, now)
+                }
+                (EventKind::BagBack, _) => self.event("I got my backpack back".into(), now),
+                (EventKind::BagPart, _) => self.event(
+                    "I took what fitted from my backpack; the rest is still in it".into(),
+                    now,
+                ),
+                (EventKind::HealedBy, Some(name)) => self.told(format!("{name} healed me"), now),
+                (EventKind::HealedBy, None) => self.told("another player healed me".into(), now),
+                (EventKind::Healed, Some(name)) => self.told(format!("I healed {name}"), now),
+                (EventKind::Healed, None) => self.told("I healed another player".into(), now),
+                (EventKind::BagFrom, Some(name)) => {
+                    self.told(format!("{name} gave me a sleeping bag"), now)
+                }
+                (EventKind::BagFrom, None) => {
+                    self.told("another player gave me a sleeping bag".into(), now)
+                }
             }
         }
         for p in seen.places() {
@@ -943,68 +1070,78 @@ impl Memory {
         Ok(m)
     }
 
-    /// Read `path`: a missing file is a fresh memory; a corrupt one is said
-    /// once and a fresh memory too, since a body that forgets is better than
-    /// one that never plays.
+    /// The memory in `path`, or a fresh one ([`load_file`]).
     pub fn load(path: &Path) -> Memory {
-        use std::io::Read;
-        let mut text = String::new();
-        let read = std::fs::File::open(path)
-            .and_then(|f| f.take(FILE_MAX_BYTES + 1).read_to_string(&mut text));
-        match read {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Memory::default(),
-            Err(e) => {
-                eprintln!(
-                    "memory: {} unreadable ({e}); starting fresh",
-                    path.display()
-                );
-                return Memory::default();
-            }
-            Ok(_) => {}
-        }
-        let parsed = (text.len() as u64 <= FILE_MAX_BYTES)
-            .then_some(())
-            .ok_or_else(|| "too big".to_string())
-            .and_then(|()| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
-            .and_then(|v| Memory::from_save(&v));
-        match parsed {
-            Ok(m) => {
-                eprintln!(
-                    "memory: {} places, {} people, {} events from {}",
-                    m.places.len(),
-                    m.people.len(),
-                    m.events.len(),
-                    path.display()
-                );
-                m
-            }
-            Err(e) => {
-                // Set aside, not overwritten: what went wrong stays to look at.
-                let mut aside = path.as_os_str().to_owned();
-                aside.push(".corrupt");
-                let _ = std::fs::rename(path, &aside);
-                eprintln!(
-                    "memory: {} is corrupt ({e}); set aside as .corrupt, starting fresh",
-                    path.display()
-                );
-                Memory::default()
-            }
-        }
+        let Some(m) = load_file(path, Memory::from_save) else {
+            return Memory::default();
+        };
+        eprintln!(
+            "memory: {} places, {} people, {} events from {}",
+            m.places.len(),
+            m.people.len(),
+            m.events.len(),
+            path.display()
+        );
+        m
     }
 
-    /// Write `path` whole and atomically: a temporary beside it, renamed
-    /// over it, so a crash leaves the old memory or the new, never half.
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        }
-        let mut tmp = path.as_os_str().to_owned();
-        tmp.push(".tmp");
-        let tmp = PathBuf::from(tmp);
-        std::fs::write(&tmp, self.save_json().to_string())
-            .and_then(|()| std::fs::rename(&tmp, path))
-            .map_err(|e| format!("{}: {e}", path.display()))
+        save_file(path, &self.save_json())
     }
+}
+
+/// Read a save at `path` with `parse`: a missing file is `None`; a corrupt
+/// one is said once and `None` too, since a body that forgets is better than
+/// one that never plays.
+pub fn load_file<T>(path: &Path, parse: impl FnOnce(&Value) -> Result<T, String>) -> Option<T> {
+    use std::io::Read;
+    let mut text = String::new();
+    let read = std::fs::File::open(path)
+        .and_then(|f| f.take(FILE_MAX_BYTES + 1).read_to_string(&mut text));
+    match read {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            eprintln!(
+                "memory: {} unreadable ({e}); starting fresh",
+                path.display()
+            );
+            return None;
+        }
+        Ok(_) => {}
+    }
+    let parsed = (text.len() as u64 <= FILE_MAX_BYTES)
+        .then_some(())
+        .ok_or_else(|| "too big".to_string())
+        .and_then(|()| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
+        .and_then(|v| parse(&v));
+    match parsed {
+        Ok(m) => Some(m),
+        Err(e) => {
+            // Set aside, not overwritten: what went wrong stays to look at.
+            let mut aside = path.as_os_str().to_owned();
+            aside.push(".corrupt");
+            let _ = std::fs::rename(path, &aside);
+            eprintln!(
+                "memory: {} is corrupt ({e}); set aside as .corrupt, starting fresh",
+                path.display()
+            );
+            None
+        }
+    }
+}
+
+/// Write `path` whole and atomically: a temporary beside it, renamed over
+/// it, so a crash leaves the old save or the new, never half.
+pub fn save_file(path: &Path, save: &Value) -> Result<(), String> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, save.to_string())
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The distance and bearing sector (0 ahead, clockwise in eighths) of `to`
@@ -1272,6 +1409,179 @@ pub(crate) mod tests {
         assert_eq!(
             what,
             ["I was killed by Ash", "my home was attacked", "I died"]
+        );
+    }
+
+    /// A death says what the pack held, so counts kept in notes are known
+    /// to have gone with the body; the backpack's end is told after it.
+    #[test]
+    fn a_death_says_what_it_carried_and_the_backpack_how_it_ended() {
+        let wood = Name::new(b"Wood").unwrap();
+        let stone = Name::new(b"Stone").unwrap();
+        let mut s = Summary::EMPTY;
+        s.seen.event(EventKind::Died, None);
+        s.seen.set_lost(false, [(wood, 16206), (stone, 44)]);
+        let mut m = Memory::default();
+        m.ingest(&s, 10);
+        let mut later = Summary::EMPTY;
+        let ash = later
+            .seen
+            .person(9, tag("Ash"), protocol::Address::GUEST, false)
+            .unwrap();
+        later.seen.event(EventKind::Died, Some(ash));
+        later.seen.set_lost(false, [(wood, 5000)]);
+        m.ingest(&later, 20);
+        for kind in [EventKind::BagGone, EventKind::BagBack, EventKind::BagPart] {
+            let mut s = Summary::EMPTY;
+            s.seen.event(kind, None);
+            m.ingest(&s, 30);
+        }
+        let what: Vec<&str> = m.events.iter().map(|e| e.what.as_str()).collect();
+        assert_eq!(
+            what,
+            [
+                "I died carrying 16206 Wood, 44 Stone",
+                "I was killed by Ash while carrying 5000 Wood",
+                "my death backpack is gone (rotted or looted)",
+                "I got my backpack back",
+                "I took what fitted from my backpack; the rest is still in it",
+            ]
+        );
+        // Three long rows still make one line within its bound.
+        let long = Name::new(&[b'x'; protocol::MAX_ITEM_NAME_BYTES]).unwrap();
+        let mut s = Summary::EMPTY;
+        s.seen.event(EventKind::BagGone, None);
+        s.seen.set_lost(true, [(long, u32::MAX); 4]);
+        assert_eq!(s.seen.gone_lost().len(), SEEN_LOST);
+        m.ingest(&s, 40);
+        let last = &m.events.back().unwrap().what;
+        assert!(last.len() <= EVENT_MAX, "{last}");
+        assert!(last.starts_with("my death backpack is gone (rotted or looted): 4294967295 x"));
+    }
+
+    /// A heal and a bag from another player are told by name, and so is a
+    /// heal this body landed; one whose person found no row still says
+    /// what happened.
+    #[test]
+    fn a_heal_and_a_bag_from_a_player_are_told_by_name() {
+        let mut s = Summary::EMPTY;
+        let ash = s
+            .seen
+            .person(9, tag("Ash"), protocol::Address::GUEST, false)
+            .unwrap();
+        let rowan = s
+            .seen
+            .person(10, tag("Rowan"), protocol::Address::GUEST, false)
+            .unwrap();
+        s.seen.event(EventKind::HealedBy, Some(ash));
+        s.seen.event(EventKind::Healed, Some(rowan));
+        s.seen.event(EventKind::BagFrom, Some(ash));
+        let mut m = Memory::default();
+        m.ingest(&s, 10);
+        s.seen.clear();
+        for kind in [EventKind::HealedBy, EventKind::Healed, EventKind::BagFrom] {
+            s.seen.event(kind, None);
+        }
+        m.ingest(&s, 11);
+        let what: Vec<&str> = m.events.iter().map(|e| e.what.as_str()).collect();
+        assert_eq!(
+            what,
+            [
+                "Ash healed me",
+                "I healed Rowan",
+                "Ash gave me a sleeping bag",
+                "another player healed me",
+                "I healed another player",
+                "another player gave me a sleeping bag",
+            ]
+        );
+    }
+
+    /// A teammate wrapping bandages all fight is one line, and the death
+    /// after it in the same look is still told by its killer; in the book,
+    /// "Ash healed me" again moves to now and evicts nothing.
+    #[test]
+    fn a_round_of_heals_never_crowds_out_a_death() {
+        let mut s = Summary::EMPTY;
+        let ash = s
+            .seen
+            .person(9, tag("Ash"), protocol::Address::GUEST, false)
+            .unwrap();
+        let rowan = s
+            .seen
+            .person(10, tag("Rowan"), protocol::Address::GUEST, false)
+            .unwrap();
+        let mut m = Memory::default();
+        m.event("my home was attacked".into(), 1);
+        for _ in 0..10 {
+            s.seen.event(EventKind::HealedBy, Some(ash));
+        }
+        for who in [Some(rowan), None, Some(ash)] {
+            s.seen.event(EventKind::Healed, who);
+        }
+        s.seen.event(EventKind::Died, Some(rowan));
+        s.seen.event(EventKind::Killed, Some(rowan));
+        m.ingest(&s, 10);
+        for now in 11..40 {
+            s.seen.clear();
+            let ash = s
+                .seen
+                .person(9, tag("Ash"), protocol::Address::GUEST, false)
+                .unwrap();
+            s.seen.event(EventKind::HealedBy, Some(ash));
+            m.ingest(&s, now);
+        }
+        let what: Vec<&str> = m.events.iter().map(|e| e.what.as_str()).collect();
+        assert_eq!(
+            what,
+            [
+                "my home was attacked",
+                "I healed Rowan",
+                "I healed another player",
+                "I healed Ash",
+                "I was killed by Rowan",
+                "I killed Rowan",
+                "Ash healed me",
+            ]
+        );
+        assert_eq!(m.events.back().unwrap().at, 39);
+    }
+
+    /// A death and an older backpack's going in one look: each says only
+    /// its own rows, and a backpack not known to be that death's says
+    /// nothing of what the death took.
+    #[test]
+    fn a_death_and_a_backpack_gone_in_one_look_keep_their_own_rows() {
+        let wood = Name::new(b"Wood").unwrap();
+        let stone = Name::new(b"Stone").unwrap();
+        let mut s = Summary::EMPTY;
+        s.seen.event(EventKind::Died, None);
+        s.seen.set_lost(false, [(wood, 300), (stone, 20)]);
+        s.seen.event(EventKind::BagGone, None);
+        let mut m = Memory::default();
+        m.ingest(&s, 10);
+        let what: Vec<&str> = m.events.iter().map(|e| e.what.as_str()).collect();
+        assert_eq!(
+            what,
+            [
+                "I died carrying 300 Wood, 20 Stone",
+                "my death backpack is gone (rotted or looted)",
+            ]
+        );
+        // One that was: its own rows, not the death's.
+        let mut s = Summary::EMPTY;
+        s.seen.event(EventKind::Died, None);
+        s.seen.set_lost(false, [(wood, 300)]);
+        s.seen.event(EventKind::BagGone, None);
+        s.seen.set_lost(true, [(stone, 9)]);
+        m.ingest(&s, 20);
+        let what: Vec<&str> = m.events.iter().skip(2).map(|e| e.what.as_str()).collect();
+        assert_eq!(
+            what,
+            [
+                "I died carrying 300 Wood",
+                "my death backpack is gone (rotted or looted): 9 Stone lost",
+            ]
         );
     }
 

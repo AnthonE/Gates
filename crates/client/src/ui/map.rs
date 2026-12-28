@@ -21,7 +21,7 @@
 
 use protocol::event::WireBag;
 use sim_core::build::BUILD_CELL_M;
-use sim_core::deploy::{BagAnchor, DeployContent, DeployRec, ARCH_BAG, ARCH_HEARTH, BAG_CAP};
+use sim_core::deploy::{BagAnchor, DeployContent, DeployRec, ARCH_BAG, ARCH_VENDING, BAG_CAP};
 use sim_core::movement::POS_XZ_Q;
 use sim_core::terrain::{self, Haven, ISLAND_SIZE, MINOR_SITES, SEA_LEVEL};
 
@@ -390,8 +390,9 @@ impl MapView {
     }
 }
 
-/// How many marks a player can put on their map (Rust's five).
-pub const PINS_MAX: usize = 5;
+/// How many marks a player can put on their map (Rust's five): the wire's
+/// cap, since a teammate is shown the whole set (`protocol::pins`, v157).
+pub const PINS_MAX: usize = protocol::PINS_MAX;
 
 /// How close a click must land to a mark to mean that mark, as a fraction
 /// of the map's side: about the badge's own size at 640 px.
@@ -409,6 +410,7 @@ pub const PIN_COLOURS: [[u8; 3]; 6] = [
     [255, 148, 199], // rose
     [242, 242, 235], // white
 ];
+const _: () = assert!(PIN_COLOURS.len() == protocol::PIN_COLOURS as usize);
 
 /// The pictures a mark cycles through: `None` is its number, the rest are
 /// white silhouettes from the icon atlas (`ui::icons::STEMS`), tinted dark
@@ -421,9 +423,10 @@ pub const PIN_ICONS: [Option<&str>; 6] = [
     Some("ui_lock"),
     Some("ui_clock"),
 ];
+const _: () = assert!(PIN_ICONS.len() == protocol::PIN_ICONS as usize);
 
 /// A mark's label, characters. Short, because it prints under a 16 px badge.
-pub const PIN_LABEL_MAX: usize = 10;
+pub const PIN_LABEL_MAX: usize = protocol::PIN_LABEL_MAX;
 
 /// What a label prints as on the compass: the reference's three characters
 /// (*"slimmed down to three characters when displayed on the compass"*,
@@ -431,8 +434,8 @@ pub const PIN_LABEL_MAX: usize = 10;
 pub const PIN_COMPASS_CHARS: usize = 3;
 
 /// How a mark looks: its colour, its picture and its label, as indexes into
-/// [`PIN_COLOURS`] and [`PIN_ICONS`] and ASCII bytes. Client-only like the
-/// mark itself.
+/// [`PIN_COLOURS`] and [`PIN_ICONS`] and ASCII bytes. Shown to the team as
+/// it is (`Pins::wire`, [`Self::from_wire`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PinStyle {
     pub colour: u8,
@@ -482,6 +485,21 @@ impl PinStyle {
         ok
     }
 
+    /// A teammate's mark's look off the wire: its colour and picture, and its
+    /// label typed in the way [`Self::push_label`] takes one, so it is
+    /// upper-cased like every other name on the map.
+    pub fn from_wire(pin: &protocol::WirePin) -> Self {
+        let mut s = Self {
+            colour: pin.colour % PIN_COLOURS.len() as u8,
+            icon: pin.icon % PIN_ICONS.len() as u8,
+            ..Self::default()
+        };
+        for c in pin.label().chars() {
+            s.push_label(c);
+        }
+        s
+    }
+
     /// Rub out the last character. False when there was none. The byte is
     /// zeroed too, so two looks with the same label compare equal.
     pub fn pop_label(&mut self) -> bool {
@@ -501,7 +519,7 @@ fn cycled(i: u8, step: i32, n: usize) -> u8 {
 
 /// The marks a player put on their own map: world XZ and how each looks,
 /// oldest first, for one island (`seed`) — a new island starts with none.
-/// Client-only: no one else sees them, and they are not saved.
+/// Not saved; the team sees them (`Self::wire`, [`PinShare`]), nobody else.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pins {
     seed: u64,
@@ -511,6 +529,11 @@ pub struct Pins {
 }
 
 impl Pins {
+    /// The island these marks were made on.
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+
     /// Forget the marks if they were made on another island.
     pub fn for_seed(&mut self, seed: u64) {
         if self.seed != seed {
@@ -615,6 +638,223 @@ impl Pins {
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, d, dx, dz)| (i + 1, self.style[i], d, crate::look::bearing_of(dx, dz)))
+    }
+
+    /// The whole set as the team is shown it (`ActionMsg::Pins`, v157): each
+    /// mark to the whole metre it is in, held on the island, with its
+    /// colour, picture and label (trimmed).
+    pub fn wire(&self) -> protocol::PinSet {
+        let m = |v: f32| (v.max(0.0) as u32).min(protocol::PIN_POS_MAX_M as u32) as u16;
+        let mut set = protocol::PinSet::NONE;
+        for (&(x, z), s) in self.marks().iter().zip(self.styles()) {
+            // `push_label` takes printable ASCII only, so a label always fits.
+            if let Some(p) = protocol::WirePin::new(m(x), m(z), s.colour, s.icon, s.label()) {
+                set.push(p);
+            }
+        }
+        set
+    }
+}
+
+/// Where a teammate's mark stands, world XZ: the middle of its metre, as a
+/// mate's dot is drawn (`render::map::mates`).
+pub fn wire_pin_at(pin: &protocol::WirePin) -> (f32, f32) {
+    (f32::from(pin.x_m) + 0.5, f32::from(pin.z_m) + 0.5)
+}
+
+/// The most teammates' marks drawn: every mate's whole set.
+pub const TEAM_PINS_MAX: usize = PINS_MAX * (protocol::TEAM_MAX - 1);
+
+/// One teammate's mark as the map and the compass draw it: whose, where
+/// (world XZ) and how it looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TeamPin {
+    pub owner: u32,
+    pub at: (f32, f32),
+    pub style: PinStyle,
+}
+
+/// Teammates' marks, every mate's set one after another in the order they
+/// came (`ClientCore::team_pins`), at most [`TEAM_PINS_MAX`]; never your
+/// own, even if a set of yours came back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TeamPins {
+    pins: [TeamPin; TEAM_PINS_MAX],
+    len: usize,
+}
+
+impl Default for TeamPins {
+    fn default() -> Self {
+        Self {
+            pins: [TeamPin::default(); TEAM_PINS_MAX],
+            len: 0,
+        }
+    }
+}
+
+impl TeamPins {
+    /// Flatten each mate's set (`(id, set)`) into marks, skipping `me`'s.
+    pub fn gather<'a>(
+        sets: impl IntoIterator<Item = (u32, &'a protocol::PinSet)>,
+        me: u32,
+    ) -> Self {
+        let mut out = Self::default();
+        for (owner, set) in sets {
+            if owner == 0 || owner == me {
+                continue;
+            }
+            for pin in set.pins() {
+                if out.len == TEAM_PINS_MAX {
+                    return out;
+                }
+                out.pins[out.len] = TeamPin {
+                    owner,
+                    at: wire_pin_at(pin),
+                    style: PinStyle::from_wire(pin),
+                };
+                out.len += 1;
+            }
+        }
+        out
+    }
+
+    pub fn pins(&self) -> &[TeamPin] {
+        &self.pins[..self.len]
+    }
+
+    /// The nearest to world `(x, z)`, and how far in metres.
+    pub fn nearest(&self, x: f32, z: f32) -> Option<(TeamPin, f32)> {
+        self.pins()
+            .iter()
+            .map(|p| (*p, (p.at.0 - x).hypot(p.at.1 - z)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+}
+
+/// One mark the map draws.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DrawnPin {
+    /// Your own `n`th (1-based, oldest first): the one a click edits.
+    Own {
+        n: usize,
+        at: (f32, f32),
+        style: PinStyle,
+    },
+    /// A teammate's.
+    Mate(TeamPin),
+}
+
+/// Every mark on the map in draw order, your own and your team's, each set
+/// under its own cap ([`PINS_MAX`], [`TEAM_PINS_MAX`]): teammates' first, so
+/// yours — the ones a click takes off or recolours — draw on top of a
+/// mate's in the same place.
+pub fn drawn_pins<'a>(own: &'a Pins, team: &'a TeamPins) -> impl Iterator<Item = DrawnPin> + 'a {
+    let mates = team.pins().iter().map(|p| DrawnPin::Mate(*p));
+    let own = own
+        .marks()
+        .iter()
+        .zip(own.styles())
+        .enumerate()
+        .map(|(i, (&at, &style))| DrawnPin::Own {
+            n: i + 1,
+            at,
+            style,
+        });
+    mates.chain(own)
+}
+
+/// The letter a teammate's mark carries: the first letter or digit of their
+/// name as drawn, past a guild tag, upper-cased; `?` for a name with none.
+pub fn mate_initial(name: &str) -> char {
+    let bare = name
+        .strip_prefix('[')
+        .and_then(|r| r.split_once("] "))
+        .map_or(name, |(_, n)| n);
+    bare.chars()
+        .find(|c| c.is_alphanumeric())
+        .and_then(|c| c.to_uppercase().next())
+        .unwrap_or('?')
+}
+
+/// How often your marks may go to the team, seconds: a burst of edits (a
+/// label typed, a colour cycled round) goes as a set or two, not one a key.
+pub const PIN_SHARE_S: f64 = 0.5;
+
+/// When your marks go to your team (v157). The whole set goes whenever it
+/// changes, no oftener than [`PIN_SHARE_S`], and again when somebody comes
+/// onto the team awake. The shard keeps your last set while you play and
+/// sends it to a joiner itself (`ShardCore::drip_team_pins`); the resend
+/// only repeats it. With no team nothing goes, and the
+/// next team starts from none of yours.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PinShare {
+    /// What this team was last sent of yours.
+    sent: protocol::PinSet,
+    /// When the last send was tried, seconds.
+    at: Option<f64>,
+    /// The mates awake at the last look.
+    awake: [u32; protocol::TEAM_MAX],
+    /// Somebody came on awake since the last send.
+    owed: bool,
+}
+
+impl PinShare {
+    /// The set to send now, if any: `own` is your marks as the wire has them
+    /// ([`Pins::wire`]), `team` the shard's last team view, `me` your id and
+    /// `now` the time, seconds. Say how the send went with [`Self::sent`]
+    /// or [`Self::refused`].
+    pub fn due(
+        &mut self,
+        own: &protocol::PinSet,
+        team: &protocol::TeamView,
+        me: u32,
+        now: f64,
+    ) -> Option<protocol::PinSet> {
+        let mut awake = [0u32; protocol::TEAM_MAX];
+        let up = team
+            .members()
+            .iter()
+            .filter(|m| m.id != me && m.state != protocol::TEAM_ASLEEP);
+        for (slot, m) in awake.iter_mut().zip(up) {
+            *slot = m.id;
+        }
+        if awake.iter().any(|&id| id != 0 && !self.awake.contains(&id)) {
+            self.owed = true;
+        }
+        self.awake = awake;
+        if team.count == 0 {
+            self.sent = protocol::PinSet::NONE;
+            self.owed = false;
+            return None;
+        }
+        // Nobody awake to hear it: a mate who wakes is owed the set then.
+        if awake.iter().all(|&id| id == 0) {
+            return None;
+        }
+        let changed = *own != self.sent;
+        if !changed && own.n == 0 {
+            // Nothing of yours for a joiner to see.
+            self.owed = false;
+        }
+        if !changed && !self.owed {
+            return None;
+        }
+        if self.at.is_some_and(|t| now - t < PIN_SHARE_S) {
+            return None;
+        }
+        Some(*own)
+    }
+
+    /// `set` is away, at `now`.
+    pub fn sent(&mut self, set: protocol::PinSet, now: f64) {
+        self.sent = set;
+        self.at = Some(now);
+        self.owed = false;
+    }
+
+    /// The send at `now` did not go: try again after [`PIN_SHARE_S`].
+    pub fn refused(&mut self, now: f64) {
+        self.at = Some(now);
     }
 }
 
@@ -919,7 +1159,8 @@ pub struct BlightCache {
 
 impl BlightCache {
     /// The cache for `seed`, at the carved ground the sim reads the spread
-    /// at (`terrain::ground`), not the raw surface the base map shades.
+    /// at, not the raw surface the base map shades, and over a lab the lid
+    /// (`terrain::ground_lid`): a map draws the island's surface.
     pub fn new(seed: u64, haven: &Haven, size: usize) -> Self {
         let step = ISLAND_SIZE / size as f32;
         let half = step * 0.5;
@@ -931,7 +1172,7 @@ impl BlightCache {
             for i in 0..size {
                 let x = half + i as f32 * step;
                 let k = j * size + i;
-                h[k] = terrain::ground_memo(&mut lat, seed, haven, x, z);
+                h[k] = terrain::ground_lid_memo(&mut lat, seed, haven, x, z);
                 if h[k] > SEA_LEVEL {
                     n[k] = terrain::fel_wander_memo(&mut lat, seed, x, z);
                 }
@@ -1025,20 +1266,21 @@ pub fn paint_blight(cache: &BlightCache, now: &sim_core::blight::Now, out: &mut 
 // change. `NOW.md` §0a's "systems lane, one export please" is this, answered.
 //
 // Everything else here comes off data the client already holds: the deploy
-// mirror and the standing death bags, both streamed island-wide for the 3D
-// scene and `interact::resolve`. Nothing new crosses the wire.
+// mirror and the standing death bags, which hold what it has come within
+// `interest::PIECE_INTEREST_CM` of, its own from anywhere, and every machine
+// with something for sale.
 //
-// What it deliberately does NOT mark: boxes, doors, fires, furnaces,
-// workbenches, locks. A base is a dozen boxes and a door per room, and
-// marking them buries the two anchors a player is actually looking for
-// (`DECISIONS.md`, map marker cap v0 — retired with the browser, defaults
-// carried forward here). The death marker stays unbuilt: an operator call
+// What it deliberately does NOT mark: a stranger's hearth, bed or bag. The
+// browser's map did, at the exact cell, so a raider who had walked past a base
+// once could read where its hearth stood without breaking in. Nor boxes, doors,
+// fires, furnaces, workbenches, locks: a base is a dozen boxes and a door per
+// room, and marking them buries the anchors a player is looking for. The death marker stays unbuilt: an operator call
 // (`ALPHA.md` §1 has the death screen's position rule), not a lane's.
 
 /// The most markers the map will draw. A wall (`CLAUDE.md` §4: bounded
 /// everything, with a stated overflow policy), not a budget a player meets —
-/// the marked archetypes are the two a base has one of, so a real map draws
-/// a handful. Overflow policy: drop-newest, and the refused count is kept on
+/// a real map draws the named places, your own few things and the island's
+/// shops. Overflow policy: drop-newest, and the refused count is kept on
 /// [`Marks`] rather than discarded — a cap that truncates silently reads as
 /// "everything is drawn" when it is not. `DECISIONS.md` §open, map markers v1.
 pub const MAP_MARKS_MAX: usize = 128;
@@ -1053,13 +1295,14 @@ const _: () = assert!(
     "BAG_CAP outgrew the map's marker cap — a player's own bag would be dropped"
 );
 /// …and the whole OWN tier of [`resolve_marks`] — authored destinations,
-/// the own death bag, and every own bed (at most `BAG_CAP`) — fits ahead
+/// the own death bag, the own hearth, and every own bed (at most `BAG_CAP`) —
+/// fits ahead
 /// of the cap. This is what makes "the cap can never eat what is yours" a
 /// property rather than a probability, and it is compile-time for the
-/// assert above's reason: two of the three terms are other crates'
+/// assert above's reason: all but one of the terms are other crates'
 /// constants.
 const _: () = assert!(
-    3 + MINOR_SITES + sim_core::landmark::LANDMARKS + sim_core::limits::MAX_WORKS + 1 + BAG_CAP
+    3 + MINOR_SITES + sim_core::landmark::LANDMARKS + sim_core::limits::MAX_WORKS + 2 + BAG_CAP
         <= MAP_MARKS_MAX,
     "the own tier outgrew the marker cap — a player's own bed would be dropped"
 );
@@ -1096,15 +1339,17 @@ pub enum MarkKind {
     /// it — readiness is an own-fact and the island-wide deploy mirror
     /// does not carry it (`protocol`'s `SUB_BAGS`).
     BedSpent,
-    /// A hearth: the base's anchor, and what its upkeep is paid into.
+    /// Your hearth: the base's anchor, and what its upkeep is paid into.
     Hearth,
-    /// A standing death backpack: where your stuff is.
+    /// Your standing death backpack: where your stuff is.
     Backpack,
     /// A work's terminal (`ARC.md` F1): where the island is fed. Named by
     /// the work ([`Mark::label`]).
     Work,
     /// An inscribed stone (`ARC.md` F6): where glyphs are learned.
     Stone,
+    /// A player's or an agent's vending machine: somewhere to trade.
+    Shop,
 }
 
 impl MarkKind {
@@ -1139,6 +1384,8 @@ impl MarkKind {
             MarkKind::Work => [250.0, 176.0, 64.0],
             // Jade: the ancients' writing.
             MarkKind::Stone => [110.0, 220.0, 200.0],
+            // Money green.
+            MarkKind::Shop => [120.0, 200.0, 96.0],
         }
     }
 
@@ -1183,13 +1430,14 @@ impl MarkKind {
             MarkKind::Backpack => Some("backpack"),
             MarkKind::Work => Some("ui_star"),
             MarkKind::Stone => Some("map_site"),
+            MarkKind::Shop => Some("map_shop"),
         }
     }
 
     /// The word printed under a mark, or `None` for a mark that gets none.
     ///
-    /// **Only the authored tier is named, and that is the rule rather than a
-    /// budget.** The reference game labels its monuments and nothing else
+    /// **Only the authored tier and the shops are named, and that is the rule
+    /// rather than a budget.** The reference game labels its monuments and nothing else
     /// (Devblog 149, *"Monuments are labeled on the map"*), and the reason is
     /// the one that applies here: a name is worth its clutter when it is the
     /// same name on every player's map — something you can say out loud to
@@ -1206,6 +1454,8 @@ impl MarkKind {
             MarkKind::Monument => Some("BLACK ZIGGURAT"),
             MarkKind::Waystation => Some("WAYSTATION"),
             MarkKind::Depot => Some("DEPOT"),
+            // Not authored, but the same shop on every player's map.
+            MarkKind::Shop => Some("SHOP"),
             // A landmark's name is its own, on the mark (`Mark::name`), and
             // a work's is the work's (`Mark::label`). A stone is unnamed:
             // there are many, and what one says is the reason to walk there.
@@ -1265,21 +1515,21 @@ pub fn clear_labels(
     let mut keep = [false; MAP_MARKS_MAX];
     let mut placed: [(f32, f32, f32, f32); MAP_MARKS_MAX] = [(0.0, 0.0, 0.0, 0.0); MAP_MARKS_MAX];
     let mut n = 0;
-    // Two passes: every named place first, then the scenery landmarks — a
-    // work's name or THE GATE beats an Old Keep that happens to sit beside
-    // it, whatever their rank under the cap.
-    let order = marks
-        .iter()
-        .enumerate()
-        .take(MAP_MARKS_MAX)
-        .filter(|(_, m)| m.kind != MarkKind::Landmark)
-        .chain(
-            marks
-                .iter()
-                .enumerate()
-                .take(MAP_MARKS_MAX)
-                .filter(|(_, m)| m.kind == MarkKind::Landmark),
-        );
+    // Four passes: THE GATE and the works, then every other named place,
+    // then the scenery landmarks — a work's name beats the ziggurat it
+    // stands on and an Old Keep that happens to sit beside it, whatever
+    // their rank under the cap — and the shops, whose picture says it
+    // already, last.
+    let pass = |k: MarkKind| match k {
+        MarkKind::Town | MarkKind::Work => 0,
+        MarkKind::Landmark => 2,
+        MarkKind::Shop => 3,
+        _ => 1,
+    };
+    let order = (0..4).flat_map(|p| {
+        let marks = marks.iter().enumerate().take(MAP_MARKS_MAX);
+        marks.filter(move |(_, m)| pass(m.kind) == p)
+    });
     for (i, m) in order {
         let Some(text) = m.label_text() else {
             continue;
@@ -1343,6 +1593,16 @@ pub struct ArcMarks {
 }
 
 impl ArcMarks {
+    /// Every work whose row has arrived. The finale only while it is awake:
+    /// before its last day the ziggurat it stands on keeps its own name.
+    pub fn add_works(&mut self, arc: &client_core::arc::ArcView) {
+        for (_, w) in arc.known() {
+            if !w.def.is_finale() || w.state != sim_core::works::WORK_SEALED {
+                self.add_work(w.def.spot, w.name());
+            }
+        }
+    }
+
     pub fn add_work(&mut self, spot: sim_core::spot::Spot, name: &str) {
         if self.n_works < self.works.len() {
             self.works[self.n_works] = (spot, MarkLabel::new(name));
@@ -1446,40 +1706,29 @@ pub fn resolve_sites(out: &mut Marks, haven: &Haven, arc: &ArcMarks) {
 ///
 /// Push ORDER is the drop policy: authored destinations first, so the cap
 /// (drop-newest) can never cost the haven; then what is YOURS — the own
-/// death bag, then your own beds; then the standing bags; then the anchors
-/// off the deploy mirror. Both maps draw in reverse resolve order, so cap
-/// rank and draw-on-top rank stay one rule.
+/// death bag, your own beds, your hearth — inside the compile-time budget
+/// above, so no flood behind them can cost one; then the stones; then the
+/// shops. Both maps draw in reverse resolve order, so cap rank and
+/// draw-on-top rank stay one rule.
 ///
-/// Bags outrank the anchor tier deliberately (`NOW.md` §0die): the deploy
-/// mirror is island-wide, so on a busy shard beds and hearths alone can fill
-/// the cap — and a bag is the one mark on a clock, dropped newest, which
-/// made your own bag the first thing the cap ate. `WireBag` carries no owner
-/// (the server's broadcast drops the victim id at `WireBag::of`), so the map
-/// cannot rank a STRANGER'S bag by whose it is — but the client can tag its
-/// OWN (`ClientCore::own_bag`, the death-position join), and `own_bag` here
-/// is that tag: the one bag pushed ahead of every other, directly behind the
-/// authored tier, so it survives any cap the authored marks leave room in —
-/// which is all of them, the compile-time assert above [`MarkKind`].
-/// Stranger bags still pay the cap against each other, newest first among
-/// the marks behind them. The cap itself does not move and drop-newest
-/// stays stated.
+/// Whose a thing is comes from own-facts, because neither mirror says:
+/// `own_bag` is `ClientCore::own_bag` (the death-position join), `own_beds`
+/// `ClientCore::own_bags()` (`SUB_BAGS`), and `own_hearth` the hearth whose
+/// stock the shard told you, which it tells only its crew and takes back when
+/// you are off it or it falls. The hearth is drawn off that address alone: a
+/// crew mate far from home holds no record of a hearth they did not place.
+/// For a bed and a bag the mirror stays the truth: an address with no record
+/// draws nothing (the thing was destroyed since), and a bed's readiness stays
+/// the death screen's fact — [`MarkKind::BedSpent`] is only
+/// [`resolve_wake_marks`]'s to make.
 ///
-/// `own_beds` is the same fix for the anchor tier (`NOW.md` §0die remainder
-/// 1: beds did not get the ranking backpacks did). `DeployRec::owner` is
-/// deliberately not on the wire, so the mirror cannot say whose a bed is —
-/// but `ClientCore::own_bags()` (the `SUB_BAGS` own-fact, the death map's
-/// data) can, and a mirror record matching an anchor by address
-/// `(cx, cz, level)` is tagged as yours and pushed directly behind the own
-/// bag, ahead of every stranger's bag and bed. The mirror stays the truth:
-/// an anchor with no mirror record draws nothing (the bed was destroyed
-/// since the list was sent), and readiness stays the death screen's fact —
-/// [`MarkKind::BedSpent`] is still only [`resolve_wake_marks`]'s to make.
+/// Every vending machine in the mirror is a shop: the shard sends one with
+/// something for sale from anywhere, and one with nothing only from near.
 ///
 /// `have` is `ClientCore::deploy_defs_have`, and the guard is load-bearing:
-/// an undripped row reads as `DeployDef::INERT`, whose arch is `ARCH_BAG` —
-/// so without it a not-yet-known deployable is drawn as somebody's bed.
+/// an undripped row reads as `DeployDef::INERT`, whose arch is `ARCH_BAG`.
 /// `interact::resolve` skips for the same reason.
-#[allow(clippy::too_many_arguments)] // two own-fact tags rode in on one fix each
+#[allow(clippy::too_many_arguments)] // one own-fact tag a parameter
 pub fn resolve_marks(
     out: &mut Marks,
     haven: &Haven,
@@ -1489,6 +1738,7 @@ pub fn resolve_marks(
     bags: &[WireBag],
     own_bag: u32,
     own_beds: &[BagAnchor],
+    own_hearth: Option<(u16, u16, u8)>,
     arc: &ArcMarks,
 ) {
     out.count = 0;
@@ -1497,18 +1747,14 @@ pub fn resolve_marks(
 
     let have = have.min(defs.def_count);
     let half = BUILD_CELL_M * 0.5;
-    // A mirror record that one of YOUR anchors names — same address, and
-    // only for the bag archetype, so a hearth sharing the cell is not
-    // swept into the tier.
-    let is_own_bed = |rec: &DeployRec| {
-        defs.defs[rec.row as usize].arch == ARCH_BAG
-            && own_beds
-                .iter()
-                .any(|b| b.cx == rec.cx && b.cz == rec.cz && b.level == rec.level)
+    let known = |arch: u8| {
+        deploys
+            .iter()
+            .filter(move |r| (r.row as u16) < have && defs.defs[r.row as usize].arch == arch)
     };
 
-    // The own bag first (zero = none, the store's own sentinel), so the cap
-    // can never eat it behind a shard's worth of strangers.
+    // Zero = none, the store's own sentinel. A bag carries a quantized world
+    // position, not a grid cell; y is the one term a map has no axis for.
     if own_bag != 0 {
         if let Some(bag) = bags.iter().find(|b| b.id == own_bag) {
             out.push(
@@ -1518,59 +1764,35 @@ pub fn resolve_marks(
             );
         }
     }
-    // Your own beds next — at most `BAG_CAP` of them, inside the compile-time
-    // budget above, so the cap can never eat one behind a busy shard's mirror.
-    for rec in deploys {
-        if (rec.row as u16) >= have || !is_own_bed(rec) {
-            continue;
-        }
+    let own_bed = |rec: &&DeployRec| {
+        own_beds
+            .iter()
+            .any(|b| (b.cx, b.cz, b.level) == (rec.cx, rec.cz, rec.level))
+    };
+    for rec in known(ARCH_BAG).filter(own_bed) {
+        // The cell CENTRE, `resolve_wake_marks`' metric: its list names a
+        // bed by cell.
         out.push(
             MarkKind::Bed,
             rec.cx as f32 * BUILD_CELL_M + half,
             rec.cz as f32 * BUILD_CELL_M + half,
         );
     }
-    // The stones, behind what is yours and ahead of strangers' things.
+    if let Some((cx, cz, _)) = own_hearth {
+        out.push(
+            MarkKind::Hearth,
+            cx as f32 * BUILD_CELL_M + half,
+            cz as f32 * BUILD_CELL_M + half,
+        );
+    }
     for spot in arc.stones.iter().take(arc.n_stones) {
         if let Some((x, _, z)) = sim_core::spot::world(haven, spot) {
             out.push(MarkKind::Stone, x, z);
         }
     }
-    for bag in bags {
-        if own_bag != 0 && bag.id == own_bag {
-            continue; // already pushed, ahead of the cap
-        }
-        // A bag carries a quantized world position, not a grid cell — it is
-        // dropped where its owner died. y is the one term a map has no axis
-        // for.
-        out.push(
-            MarkKind::Backpack,
-            bag.qx as f32 * POS_XZ_Q,
-            bag.qz as f32 * POS_XZ_Q,
-        );
-    }
-
-    for rec in deploys {
-        if (rec.row as u16) >= have {
-            continue;
-        }
-        let kind = match defs.defs[rec.row as usize].arch {
-            ARCH_BAG => MarkKind::Bed,
-            ARCH_HEARTH => MarkKind::Hearth,
-            // Everything else is deliberately unmarked — see the module note.
-            _ => continue,
-        };
-        if kind == MarkKind::Bed && is_own_bed(rec) {
-            continue; // already pushed, ahead of the cap
-        }
-        // The cell CENTRE — where `interact::resolve` measures reach to and
-        // where the mesh stands. A marker on the corner sits up to half a
-        // cell off the thing it names.
-        out.push(
-            kind,
-            rec.cx as f32 * BUILD_CELL_M + half,
-            rec.cz as f32 * BUILD_CELL_M + half,
-        );
+    for rec in known(ARCH_VENDING) {
+        let (x, z) = rec.xz();
+        out.push(MarkKind::Shop, x, z);
     }
 }
 
@@ -1578,9 +1800,8 @@ pub fn resolve_marks(
 /// screen's buttons on its map (bag choice v0).
 ///
 /// A different function from [`resolve_marks`] rather than a flag on it:
-/// that one draws every bed anyone placed, off the broadcast deploy mirror,
-/// which cannot say whose they are; this draws the **answers to the question
-/// on screen**, off the own-fact bag list, which is the only thing that can.
+/// that one draws only the beds its mirror still holds; this draws the
+/// **answers to the question on screen**, off the own-fact bag list.
 /// The death screen draws [`resolve_sites`] and its own skull where you
 /// fell under these (`render::death`); neither is a `Mark` here, so this
 /// list stays exactly the set of buttons.
@@ -1658,6 +1879,34 @@ mod tests {
         work.kind = MarkKind::Work;
         let keep = clear_labels(&[at(0.50, 0.50, "Old Keep"), work], 640.0, 18.0, 10.0, 84.0);
         assert_eq!(&keep[..2], &[false, true]);
+        // And the ziggurat it stands on top of.
+        let mut zig = at(0.505, 0.505, "BLACK ZIGGURAT");
+        zig.kind = MarkKind::Monument;
+        let keep = clear_labels(&[zig, work], 640.0, 18.0, 10.0, 84.0);
+        assert_eq!(&keep[..2], &[false, true]);
+    }
+
+    #[test]
+    fn a_sleeping_finale_is_not_on_the_map() {
+        use sim_core::works::{WORK_COUNTDOWN, WORK_OPEN, WORK_SEALED};
+        let mut view = client_core::arc::ArcView {
+            count: 2,
+            ..Default::default()
+        };
+        for w in &mut view.works[..2] {
+            w.known = true;
+        }
+        view.works[1].def.act = 4;
+        let marked = |view: &client_core::arc::ArcView| {
+            let mut m = ArcMarks::default();
+            m.add_works(view);
+            m.n_works
+        };
+        assert_eq!(marked(&view), 1, "asleep, it is only the ziggurat");
+        for (state, n) in [(WORK_OPEN, 2), (WORK_COUNTDOWN, 2), (WORK_SEALED, 1)] {
+            view.works[1].state = state;
+            assert_eq!(marked(&view), n, "state {state}");
+        }
     }
 
     #[test]
@@ -2113,7 +2362,7 @@ mod tests {
 
     // ---- the markers ----------------------------------------------------
 
-    use sim_core::deploy::{DeployDef, ARCH_BOX, ARCH_DOOR, ARCH_FIRE};
+    use sim_core::deploy::{DeployDef, ARCH_BOX, ARCH_DOOR, ARCH_FIRE, ARCH_HEARTH};
     use sim_core::terrain::MINOR_SITES;
 
     /// `1 + MINOR_SITES` site marks lead every resolve — the pad plus
@@ -2175,7 +2424,7 @@ mod tests {
         arc.add_work(nowhere, "THE LOST");
         arc.add_stone(at_town);
         let mut out = Marks::default();
-        resolve_marks(&mut out, &haven, &[], &defs, have, &[], 0, &[], &arc);
+        resolve_marks(&mut out, &haven, &[], &defs, have, &[], 0, &[], None, &arc);
 
         let works: Vec<&Mark> = out.a[..out.count]
             .iter()
@@ -2215,6 +2464,7 @@ mod tests {
             &[],
             0,
             &[],
+            None,
             &ArcMarks::default(),
         );
 
@@ -2256,22 +2506,84 @@ mod tests {
         }
     }
 
-    /// A bed marks the cell CENTRE — `interact::resolve`'s metric — and a bag
-    /// marks its dequantized drop position, both through `world_to_map`. The
-    /// bag lands FIRST after the authored tier — the rank the cap enforces.
+    /// What is yours, where it stands, behind the authored tier and in rank
+    /// order; the shops last. A stranger's bed, hearth and bag are in the same
+    /// mirrors and draw nothing, whoever's cell they share.
     #[test]
-    fn anchors_mark_where_the_thing_stands() {
+    fn the_map_marks_yours_and_the_shops_and_no_strangers_base() {
         let haven = terrain::haven(42);
-        let (defs, have) = defs_with(&[ARCH_BAG, ARCH_HEARTH]);
-        let deploys = [rec_at(100, 200, 0), rec_at(300, 400, 1)];
-        let bags = [WireBag {
-            id: 9,
-            qx: 40_000,
+        let (defs, have) = defs_with(&[ARCH_BAG, ARCH_HEARTH, ARCH_VENDING]);
+        // A stranger's bed, hearth and bag first in every list.
+        let deploys = [
+            rec_at(700, 700, 0),
+            rec_at(701, 700, 1),
+            rec_at(100, 200, 0),
+            rec_at(300, 400, 1),
+            // A stranger's hearth on your bed's cell, not swept in with it.
+            rec_at(100, 200, 1),
+            rec_at(500, 600, 2),
+        ];
+        let bag = |id, qx| WireBag {
+            id,
+            qx,
             qy: 123_456, // y has no map axis; a wild value must not matter
             qz: 20_000,
             kind: 0,
-        }];
+        };
+        let bags = [bag(3, 30_000), bag(9, 40_000)];
+        // The second bed was destroyed since the list was sent.
+        let own = [anchor(100, 200, true), anchor(900, 900, true)];
         let mut out = Marks::default();
+        resolve_marks(
+            &mut out,
+            &haven,
+            &deploys,
+            &defs,
+            have,
+            &bags,
+            9,
+            &own,
+            Some((300, 400, 0)),
+            &ArcMarks::default(),
+        );
+        let mid = |c: u16| c as f32 * BUILD_CELL_M + BUILD_CELL_M * 0.5;
+        let at = |cx, cz| world_to_map(mid(cx), mid(cz), 1);
+        let want = [
+            (
+                MarkKind::Backpack,
+                world_to_map(40_000.0 * POS_XZ_Q, 20_000.0 * POS_XZ_Q, 1),
+            ),
+            (MarkKind::Bed, at(100, 200)),
+            (MarkKind::Hearth, at(300, 400)),
+            (MarkKind::Shop, at(500, 600)),
+        ];
+        let got: Vec<_> = out.a[authored(&haven)..out.count]
+            .iter()
+            .map(|m| (m.kind, (m.px, m.py)))
+            .collect();
+        assert_eq!(got, want);
+
+        // A crew mate far from home holds no record of the hearth, only the
+        // address it was told.
+        resolve_marks(
+            &mut out,
+            &haven,
+            &[],
+            &defs,
+            have,
+            &[],
+            0,
+            &[],
+            Some((300, 400, 0)),
+            &ArcMarks::default(),
+        );
+        let got: Vec<_> = out.a[authored(&haven)..out.count]
+            .iter()
+            .map(|m| (m.kind, (m.px, m.py)))
+            .collect();
+        assert_eq!(got, [(MarkKind::Hearth, at(300, 400))]);
+
+        // Nothing told: a stranger's map of the same ground holds the shop.
         resolve_marks(
             &mut out,
             &haven,
@@ -2281,24 +2593,14 @@ mod tests {
             &bags,
             0,
             &[],
+            None,
             &ArcMarks::default(),
         );
-
-        assert_eq!(out.count, authored(&haven) + 3);
-        let half = BUILD_CELL_M * 0.5;
-        let bag = &out.a[authored(&haven)];
-        assert_eq!(bag.kind, MarkKind::Backpack);
-        assert_eq!(
-            (bag.px, bag.py),
-            world_to_map(40_000.0 * POS_XZ_Q, 20_000.0 * POS_XZ_Q, 1)
-        );
-        let bed = &out.a[authored(&haven) + 1];
-        assert_eq!(bed.kind, MarkKind::Bed);
-        assert_eq!(
-            (bed.px, bed.py),
-            world_to_map(100.0 * BUILD_CELL_M + half, 200.0 * BUILD_CELL_M + half, 1)
-        );
-        assert_eq!(out.a[authored(&haven) + 2].kind, MarkKind::Hearth);
+        let kinds: Vec<_> = out.a[authored(&haven)..out.count]
+            .iter()
+            .map(|m| m.kind)
+            .collect();
+        assert_eq!(kinds, [MarkKind::Shop]);
     }
 
     /// Boxes, doors and fires stay off the map — the marked set is the two
@@ -2318,6 +2620,7 @@ mod tests {
             &[],
             0,
             &[],
+            None,
             &ArcMarks::default(),
         );
         assert_eq!(out.count, authored(&haven), "only the authored tier");
@@ -2342,76 +2645,27 @@ mod tests {
             &[],
             0,
             &[],
+            None,
             &ArcMarks::default(),
         );
         assert_eq!(out.count, authored(&haven), "an unknown row must not mark");
     }
 
     /// The cap drops NEWEST, counts what it dropped, and can never cost the
-    /// authored tier, which pushes first.
+    /// authored tier or what is yours: a flood of vending machines ahead of
+    /// your bed in the mirror, and the bed is still drawn, once.
     #[test]
-    fn the_cap_drops_newest_and_says_so() {
+    fn the_cap_drops_newest_and_never_what_is_yours() {
         let haven = terrain::haven(42);
-        let (defs, have) = defs_with(&[]);
+        let (defs, have) = defs_with(&[ARCH_VENDING, ARCH_BAG, ARCH_HEARTH]);
         let over = 20;
-        let bags: Vec<WireBag> = (0..MAP_MARKS_MAX + over)
-            .map(|i| WireBag {
-                id: i as u32,
-                qx: 30_000 + i as i32,
-                qy: 0,
-                qz: 30_000,
-                kind: 0,
-            })
+        let mut deploys: Vec<DeployRec> = (0..MAP_MARKS_MAX + over)
+            .map(|i| rec_at(i as u16, 7, 0))
             .collect();
-        let mut out = Marks::default();
-        resolve_marks(
-            &mut out,
-            &haven,
-            &[],
-            &defs,
-            have,
-            &bags,
-            0,
-            &[],
-            &ArcMarks::default(),
-        );
-
-        assert_eq!(out.count, MAP_MARKS_MAX);
-        assert_eq!(out.dropped, authored(&haven) + over);
-        assert_eq!(out.a[0].kind, MarkKind::Haven, "authored is never dropped");
-        // A second resolve on the same `Marks` starts clean — the reuse bug
-        // the browser gated (an accumulating set draws yesterday's bags).
-        resolve_marks(
-            &mut out,
-            &haven,
-            &[],
-            &defs,
-            have,
-            &[],
-            0,
-            &[],
-            &ArcMarks::default(),
-        );
-        assert_eq!(out.count, authored(&haven));
-        assert_eq!(out.dropped, 0);
-    }
-
-    /// `NOW.md` §0die: on a busy shard the deploy mirror alone can fill the
-    /// cap, and bags used to push LAST — so your own bag, arriving newest,
-    /// was the first mark the cap ate. `WireBag` carries no owner (the
-    /// server's broadcast drops the victim id at `WireBag::of`), so the map
-    /// cannot rank YOUR bag above a stranger's; what it can do is rank every
-    /// bag above the anchor tier, and this holds it: the cap full of
-    /// strangers' beds, the owner's bag arriving last, and the bag survives.
-    #[test]
-    fn a_bag_outranks_a_wall_of_strangers_beds() {
-        let haven = terrain::haven(42);
-        let (defs, have) = defs_with(&[ARCH_BAG]);
-        // Enough beds to fill the cap on their own.
-        let deploys: Vec<DeployRec> = (0..MAP_MARKS_MAX).map(|i| rec_at(i as u16, 7, 0)).collect();
-        // The owner's bag: dropped newest, handed to the resolve last.
+        deploys.push(rec_at(500, 400, 1));
+        deploys.push(rec_at(501, 400, 2));
         let bags = [WireBag {
-            id: 1,
+            id: 7,
             qx: 40_000,
             qy: 0,
             qz: 20_000,
@@ -2425,249 +2679,34 @@ mod tests {
             &defs,
             have,
             &bags,
-            0,
-            &[],
-            &ArcMarks::default(),
-        );
-
-        assert_eq!(out.count, MAP_MARKS_MAX);
-        assert_eq!(
-            out.dropped,
-            authored(&haven) + 1 + deploys.len() - MAP_MARKS_MAX
-        );
-        let n = out.a[..out.count]
-            .iter()
-            .filter(|m| m.kind == MarkKind::Backpack)
-            .count();
-        assert_eq!(n, 1, "the bag must survive a cap full of beds");
-    }
-
-    /// The whole of §0die's ask, now that the client can tag its own bag:
-    /// a cap-full of STRANGER BAGS — the one flood the bags-above-anchors
-    /// rank cannot beat — and the owner's, dropped newest and handed to
-    /// the resolve last, still survives, because the tagged bag is pushed
-    /// directly behind the authored tier. Red under the untagged ordering
-    /// (own_bag = 0 drops it: the newest bag is the first one eaten).
-    #[test]
-    fn the_owners_own_bag_outranks_a_shard_of_strangers_bags() {
-        let haven = terrain::haven(42);
-        let (defs, _) = defs_with(&[]);
-        let mut bags: Vec<WireBag> = (0..MAP_MARKS_MAX)
-            .map(|i| WireBag {
-                id: 100 + i as u32,
-                qx: 30_000 + i as i32,
-                qy: 0,
-                qz: 30_000,
-                kind: 0,
-            })
-            .collect();
-        bags.push(WireBag {
-            id: 7,
-            qx: 40_000,
-            qy: 0,
-            qz: 20_000,
-            kind: 0,
-        });
-        let mut out = Marks::default();
-        resolve_marks(
-            &mut out,
-            &haven,
-            &[],
-            &defs,
-            0,
-            &bags,
             7,
-            &[],
-            &ArcMarks::default(),
-        );
-
-        assert_eq!(out.count, MAP_MARKS_MAX);
-        let (px, py) = world_to_map(40_000.0 * POS_XZ_Q, 20_000.0 * POS_XZ_Q, 1);
-        assert!(
-            out.a[..out.count].iter().any(|m| (m.px, m.py) == (px, py)),
-            "the owner's bag must survive a cap full of strangers' bags"
-        );
-    }
-
-    /// The rank is not an exemption: bags still pay the cap against each
-    /// other. A shard with more standing bags than slots drops the newest
-    /// bag — a stranger's, the owner's, the policy cannot tell and does not
-    /// bend (wall 4: the cap does not move, drop-newest stays stated).
-    #[test]
-    fn a_strangers_bag_is_still_cappable() {
-        let haven = terrain::haven(42);
-        let (defs, have) = defs_with(&[]);
-        let bags: Vec<WireBag> = (0..MAP_MARKS_MAX + 1)
-            .map(|i| WireBag {
-                id: i as u32,
-                qx: 30_000 + i as i32,
-                qy: 0,
-                qz: 30_000,
-                kind: 0,
-            })
-            .collect();
-        let mut out = Marks::default();
-        resolve_marks(
-            &mut out,
-            &haven,
-            &[],
-            &defs,
-            have,
-            &bags,
-            0,
-            &[],
-            &ArcMarks::default(),
-        );
-
-        assert_eq!(out.count, MAP_MARKS_MAX);
-        assert_eq!(out.dropped, authored(&haven) + 1, "the overflow is counted");
-        // Drop-newest with the authored tier pushed first: the last
-        // The authored tier + 1 bags are all refused; the very last is the cheapest
-        // to name, so the assert names it.
-        let last = bags.last().unwrap();
-        let (px, py) = world_to_map(last.qx as f32 * POS_XZ_Q, last.qz as f32 * POS_XZ_Q, 1);
-        assert!(
-            !out.a[..out.count].iter().any(|m| (m.px, m.py) == (px, py)),
-            "drop-newest means the LAST bag is the one refused"
-        );
-    }
-
-    /// `NOW.md` §0die remainder 1: beds did not get the ranking backpacks
-    /// did. The deploy mirror cannot say whose a bed is, but the `SUB_BAGS`
-    /// own-fact can — a mirror record matching an own anchor by address is
-    /// pushed ahead of the stranger tier. Here a cap-full of STRANGER beds
-    /// arrives first and the owner's bed is handed to the resolve last;
-    /// under the unranked ordering (own_beds = &[]) it is the first mark
-    /// the cap eats, and the second resolve below proves exactly that.
-    #[test]
-    fn your_own_bed_outranks_a_shard_of_strangers_beds() {
-        let haven = terrain::haven(42);
-        let (defs, have) = defs_with(&[ARCH_BAG]);
-        // Enough stranger beds to fill the cap on their own, then yours.
-        let mut deploys: Vec<DeployRec> =
-            (0..MAP_MARKS_MAX).map(|i| rec_at(i as u16, 7, 0)).collect();
-        deploys.push(rec_at(500, 400, 0));
-        let own = [anchor(500, 400, true)];
-        let half = BUILD_CELL_M * 0.5;
-        let (px, py) = world_to_map(500.0 * BUILD_CELL_M + half, 400.0 * BUILD_CELL_M + half, 1);
-
-        let mut out = Marks::default();
-        resolve_marks(
-            &mut out,
-            &haven,
-            &deploys,
-            &defs,
-            have,
-            &[],
-            0,
-            &own,
+            &[anchor(500, 400, true)],
+            Some((501, 400, 0)),
             &ArcMarks::default(),
         );
         assert_eq!(out.count, MAP_MARKS_MAX);
-        assert_eq!(
-            out.a[..out.count]
-                .iter()
-                .filter(|m| (m.px, m.py) == (px, py))
-                .count(),
-            1,
-            "the owner's bed must survive the cap, drawn exactly once"
-        );
-        // Directly behind the authored tier — the rank that makes the
-        // survival a property, and (reverse draw order) draws it on top.
-        assert_eq!(out.a[authored(&haven)].kind, MarkKind::Bed);
-        assert_eq!(
-            (out.a[authored(&haven)].px, out.a[authored(&haven)].py),
-            (px, py)
-        );
-
-        // The same shard with no tag: drop-newest eats exactly this bed —
-        // the defect this test exists to hold closed.
+        assert_eq!(out.dropped, authored(&haven) + 3 + over);
+        assert_eq!(out.a[0].kind, MarkKind::Haven, "authored is never dropped");
+        for kind in [MarkKind::Backpack, MarkKind::Bed, MarkKind::Hearth] {
+            let n = out.a[..out.count].iter().filter(|m| m.kind == kind).count();
+            assert_eq!(n, 1, "{kind:?} lost to a flood of shops");
+        }
+        // A second resolve on the same `Marks` starts clean — the reuse bug
+        // the browser gated (an accumulating set draws yesterday's marks).
         resolve_marks(
             &mut out,
             &haven,
-            &deploys,
+            &[],
             &defs,
             have,
             &[],
             0,
             &[],
+            None,
             &ArcMarks::default(),
         );
-        assert!(
-            !out.a[..out.count].iter().any(|m| (m.px, m.py) == (px, py)),
-            "untagged, the newest bed is the first mark the cap eats"
-        );
-    }
-
-    /// The tag re-ranks, never duplicates or invents: with room for
-    /// everyone the mark count is unchanged, an own anchor whose bed the
-    /// mirror no longer holds draws nothing (the mirror is the truth), and
-    /// a hearth is not swept into the tier by sharing an address.
-    #[test]
-    fn an_own_bed_is_reranked_not_redrawn() {
-        let haven = terrain::haven(42);
-        let (defs, have) = defs_with(&[ARCH_BAG, ARCH_HEARTH]);
-        // A STRANGER's bed first in the mirror, then yours, then a hearth
-        // on your bed's cell — so "yours is first" below can only pass if
-        // the tag re-ranked it past the stranger's.
-        let mut deploys = [rec_at(11, 20, 0), rec_at(10, 20, 0), rec_at(10, 20, 1)];
-        let own = [anchor(10, 20, true), anchor(900, 900, true)];
-        let mut out = Marks::default();
-        resolve_marks(
-            &mut out,
-            &haven,
-            &deploys,
-            &defs,
-            have,
-            &[],
-            0,
-            &own,
-            &ArcMarks::default(),
-        );
-
-        assert_eq!(out.count, authored(&haven) + 3, "re-ranked, not duplicated");
-        assert_eq!(
-            out.a[authored(&haven)].kind,
-            MarkKind::Bed,
-            "yours is first"
-        );
-        let half = BUILD_CELL_M * 0.5;
-        let (px, py) = world_to_map(10.0 * BUILD_CELL_M + half, 20.0 * BUILD_CELL_M + half, 1);
-        assert_eq!(
-            (out.a[authored(&haven)].px, out.a[authored(&haven)].py),
-            (px, py)
-        );
-        // The destroyed bed's anchor (900, 900) drew nothing: no mark
-        // stands at its cell.
-        let (gx, gy) = world_to_map(900.0 * BUILD_CELL_M + half, 900.0 * BUILD_CELL_M + half, 1);
-        assert!(
-            !out.a[..out.count].iter().any(|m| (m.px, m.py) == (gx, gy)),
-            "an anchor with no mirror record must draw nothing"
-        );
-        // The hearth on the shared cell stayed a hearth in the anchor tier.
-        assert_eq!(
-            out.a[..out.count]
-                .iter()
-                .filter(|m| m.kind == MarkKind::Hearth)
-                .count(),
-            1
-        );
-
-        // An undripped row cannot be tagged either — the INERT-reads-as-bag
-        // guard holds inside the own tier too.
-        deploys[0].row = 1; // hearth row, but pretend the drip is behind
-        resolve_marks(
-            &mut out,
-            &haven,
-            &deploys,
-            &defs,
-            0,
-            &[],
-            0,
-            &own,
-            &ArcMarks::default(),
-        );
-        assert_eq!(out.count, authored(&haven), "an unknown row must not mark");
+        assert_eq!(out.count, authored(&haven));
+        assert_eq!(out.dropped, 0);
     }
 
     /// No marker fill may sit near a ground colour — a marker that shares
@@ -2706,6 +2745,7 @@ mod tests {
             MarkKind::Backpack,
             MarkKind::Work,
             MarkKind::Stone,
+            MarkKind::Shop,
         ] {
             let f = kind.fill();
             for g in grounds {
@@ -2863,7 +2903,7 @@ mod tests {
 
     /// Every kind. The `match` is what keeps it honest: a kind added without
     /// a row here fails to compile rather than going unchecked.
-    fn all_kinds() -> [MarkKind; 13] {
+    fn all_kinds() -> [MarkKind; 14] {
         let all = [
             MarkKind::None,
             MarkKind::Haven,
@@ -2878,6 +2918,7 @@ mod tests {
             MarkKind::Backpack,
             MarkKind::Work,
             MarkKind::Stone,
+            MarkKind::Shop,
         ];
         for k in all {
             match k {
@@ -2893,7 +2934,8 @@ mod tests {
                 | MarkKind::Hearth
                 | MarkKind::Backpack
                 | MarkKind::Work
-                | MarkKind::Stone => {}
+                | MarkKind::Stone
+                | MarkKind::Shop => {}
             }
         }
         all
@@ -2921,11 +2963,11 @@ mod tests {
         assert_eq!(MarkKind::Haven.icon(), MarkKind::Depot.icon());
     }
 
-    /// Only an authored destination is named. A label on a bed or a bag
+    /// Only an authored destination and a shop are named. A label on a bed or a bag
     /// would print the same word a dozen times over the island and bury the
     /// two places that are landmarks.
     #[test]
-    fn only_the_authored_tier_is_named() {
+    fn only_what_is_the_same_on_every_map_is_named() {
         assert_eq!(MarkKind::Depot.site_label(), Some("DEPOT"));
         for k in all_kinds() {
             assert_eq!(
@@ -2937,6 +2979,7 @@ mod tests {
                         | MarkKind::Monument
                         | MarkKind::Waystation
                         | MarkKind::Depot
+                        | MarkKind::Shop
                 ),
                 "{k:?} is the wrong way round about carrying a name"
             );
@@ -3017,7 +3060,8 @@ mod tests {
             have,
             &[],
             0,
-            &[],
+            &[anchor(37, 91, true)],
+            None,
             &ArcMarks::default(),
         );
         let bed = island.a[..island.count]
@@ -3082,6 +3126,162 @@ mod tests {
         // Back out: re-centred on the axis it no longer fills.
         v.zoom_about(w, h, 0.0, 0.0, ZOOM_MIN);
         assert_eq!((v.cx, v.cy), (0.5, 0.5));
+    }
+
+    fn set_of(labels: &[&str]) -> protocol::PinSet {
+        let mut set = protocol::PinSet::NONE;
+        for (i, l) in labels.iter().enumerate() {
+            assert!(set.push(protocol::WirePin::new(10 * i as u16, 7, 1, 2, l).unwrap()));
+        }
+        set
+    }
+
+    fn team_of(ids: &[(u32, u8)]) -> protocol::TeamView {
+        let mut v = protocol::TeamView::NONE;
+        v.leader = ids[0].0;
+        for (i, &(id, state)) in ids.iter().enumerate() {
+            v.members[i] = protocol::TeamMember {
+                id,
+                state,
+                ..Default::default()
+            };
+        }
+        v.count = ids.len() as u8;
+        v
+    }
+
+    /// Your marks go to the team as the wire has them — to the metre, held
+    /// on the island, the label trimmed — and come back looking the same.
+    #[test]
+    fn a_mark_crosses_to_the_team_looking_the_same() {
+        let mut p = Pins::default();
+        p.toggle(0.25, 0.75);
+        p.toggle(0.0, 0.0);
+        p.cycle_colour(0, 2);
+        p.cycle_icon(0, 1);
+        for c in "MEET ".chars() {
+            p.style_mut(0).unwrap().push_label(c);
+        }
+        let set = p.wire();
+        assert!(set.valid());
+        assert_eq!(set.n, 2);
+        let (x, z) = p.marks()[0];
+        let w = set.pins()[0];
+        assert_eq!((w.x_m, w.z_m), (x as u16, z as u16));
+        assert_eq!(w.label(), "MEET", "trimmed");
+        let back = PinStyle::from_wire(&w);
+        assert_eq!(back.label(), "MEET");
+        assert_eq!(
+            (back.colour, back.icon),
+            (p.style(0).colour, p.style(0).icon)
+        );
+        let (bx, bz) = wire_pin_at(&w);
+        assert!((bx - x).abs() <= 1.0 && (bz - z).abs() <= 1.0);
+        // The island's far corner is 4096 m, one past the wire's last metre.
+        assert_eq!(set.pins()[1].x_m, protocol::PIN_POS_MAX_M);
+        // A label off the wire is upper-cased like one typed.
+        let low = protocol::WirePin::new(1, 1, 0, 0, "raid").unwrap();
+        assert_eq!(PinStyle::from_wire(&low).label(), "RAID");
+    }
+
+    /// The map draws every mate's marks under your own, each set under its
+    /// own cap, and never a set of yours that came back.
+    #[test]
+    fn team_marks_draw_under_your_own_within_the_cap() {
+        let me = 0x101;
+        let full = set_of(&["A", "B", "C", "D", "E"]);
+        let sets: Vec<(u32, protocol::PinSet)> = (0..protocol::TEAM_MAX as u32 + 1)
+            .map(|i| (0x200 + i, full))
+            .chain([(me, full)])
+            .collect();
+        let team = TeamPins::gather(sets.iter().map(|(id, s)| (*id, s)), me);
+        assert_eq!(team.pins().len(), TEAM_PINS_MAX, "every mate's, no more");
+        assert!(team.pins().iter().all(|p| p.owner != me));
+        assert_eq!(team.pins()[0].owner, 0x200, "in the order they came");
+        let mut own = Pins::default();
+        own.toggle(0.5, 0.5);
+        let drawn: Vec<DrawnPin> = drawn_pins(&own, &team).collect();
+        assert_eq!(drawn.len(), TEAM_PINS_MAX + 1);
+        assert!(
+            matches!(drawn.last(), Some(DrawnPin::Own { n: 1, .. })),
+            "yours on top"
+        );
+        assert!(drawn[..TEAM_PINS_MAX]
+            .iter()
+            .all(|d| matches!(d, DrawnPin::Mate(_))));
+        // The compass's pick: the nearest of them all.
+        let few = set_of(&["NEAR", "FAR"]);
+        let team = TeamPins::gather([(0x200, &few)], me);
+        let (p, d) = team.nearest(0.0, 7.5).unwrap();
+        assert_eq!(p.style.label(), "NEAR");
+        assert!(d < 1.0);
+        assert!(TeamPins::default().nearest(0.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn a_mates_initial_skips_their_guild_tag() {
+        assert_eq!(mate_initial("rook"), 'R');
+        assert_eq!(mate_initial("[GLD] nova"), 'N');
+        assert_eq!(mate_initial("#1234"), '1');
+        assert_eq!(mate_initial("--"), '?');
+    }
+
+    /// Your set goes when it changes, no oftener than `PIN_SHARE_S`, again
+    /// when a mate comes on awake, and not at all with no team or nobody
+    /// awake on it.
+    #[test]
+    fn your_marks_go_when_they_change_and_when_a_mate_comes_on() {
+        let (me, a, b) = (1, 2, 3);
+        let mut share = PinShare::default();
+        let none = protocol::PinSet::NONE;
+        let one = set_of(&["RAID"]);
+        let two = set_of(&["RAID", "HOME"]);
+        let alone = protocol::TeamView::NONE;
+        // No team: nothing goes, whatever you mark.
+        assert_eq!(share.due(&one, &alone, me, 0.0), None);
+        // A team with A awake: the marks you already had go at once.
+        let ta = team_of(&[(me, protocol::TEAM_AWAKE), (a, protocol::TEAM_AWAKE)]);
+        assert_eq!(share.due(&one, &ta, me, 1.0), Some(one));
+        share.sent(one, 1.0);
+        assert_eq!(share.due(&one, &ta, me, 1.1), None, "unchanged");
+        // A change waits out the half second, then goes.
+        assert_eq!(share.due(&two, &ta, me, 1.2), None);
+        assert_eq!(share.due(&two, &ta, me, 1.5), Some(two));
+        share.sent(two, 1.5);
+        // B joins asleep: owed nothing yet. B wakes: owed the set again.
+        let tb = team_of(&[
+            (me, protocol::TEAM_AWAKE),
+            (a, protocol::TEAM_AWAKE),
+            (b, protocol::TEAM_ASLEEP),
+        ]);
+        assert_eq!(share.due(&two, &tb, me, 3.0), None);
+        let mut up = tb;
+        up.members[2].state = protocol::TEAM_AWAKE;
+        assert_eq!(share.due(&two, &up, me, 3.1), Some(two));
+        share.sent(two, 3.1);
+        // A refused send backs off, then tries again.
+        assert_eq!(share.due(&none, &up, me, 4.0), Some(none));
+        share.refused(4.0);
+        assert_eq!(share.due(&none, &up, me, 4.2), None);
+        assert_eq!(share.due(&none, &up, me, 4.6), Some(none));
+        share.sent(none, 4.6);
+        // A joiner sees nothing of an empty set: none is sent them.
+        let mut more = up;
+        more.members[3] = protocol::TeamMember {
+            id: 4,
+            ..Default::default()
+        };
+        more.count = 4;
+        assert_eq!(share.due(&none, &more, me, 6.0), None);
+        // Everyone else asleep: nobody to tell.
+        let mut sleep = more;
+        for m in sleep.members[1..4].iter_mut() {
+            m.state = protocol::TEAM_ASLEEP;
+        }
+        assert_eq!(share.due(&one, &sleep, me, 7.0), None);
+        // Leaving and joining a new team starts from none of yours.
+        assert_eq!(share.due(&one, &alone, me, 8.0), None);
+        assert_eq!(share.due(&one, &ta, me, 9.0), Some(one));
     }
 
     /// The wheel moves the target and the ease arrives at it, about the

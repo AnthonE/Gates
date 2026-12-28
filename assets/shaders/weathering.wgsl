@@ -23,6 +23,11 @@ struct Weather {
     moss: vec4<f32>,
     // rgb moss albedo, linear.
     moss_tint: vec4<f32>,
+    // Gold leaf: x how much has worn through, y the wear's frequency /m,
+    // z the bare stone's roughness.
+    leaf: vec4<f32>,
+    // rgb the stone under it, linear.
+    leaf_under: vec4<f32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> weather: Weather;
@@ -115,6 +120,20 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let moss = clamp(up * patches * weather.moss.x, 0.0, 1.0);
     let grain = 0.6 + 0.8 * vnoise_aa(p, 9.0, px);
     c = mix(c, weather.moss_tint.rgb * grain, moss);
+
+    // 5 · Gold leaf worn through to its stone: flakes with a crisp edge, more
+    // of them where rain stands (the tops) and where the model is dark (its
+    // feet and its corners). Too far off to carry a flake, the leaf is whole.
+    if weather.leaf.x > 0.0 {
+        var wear = fbm(p + vec3<f32>(47.0), weather.leaf.y, px) + 0.05 * up;
+#ifdef VERTEX_COLORS
+        wear += 0.12 * clamp(0.8 - in.color.r, 0.0, 0.8);
+#endif
+        let bare = smoothstep(0.60, 0.64, wear) * weather.leaf.x;
+        c = mix(c, weather.leaf_under.rgb * (0.7 + 0.6 * fine + 0.3 * grain), bare);
+        pbr_input.material.metallic *= 1.0 - bare;
+        pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, weather.leaf.z, bare);
+    }
 
     pbr_input.material.base_color = vec4<f32>(c, pbr_input.material.base_color.a);
     pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 1.0, moss * 0.7);

@@ -459,6 +459,90 @@ pub static GUARD: Design = Design {
     net: false,
 };
 
+/// A stray (`mob::MOB_STRAY`): the wolf's hunt and its ear without the
+/// wolf's pack, fire or sleep. It roams wide of the vault it came out of,
+/// goes to the newest noise in its hearing whatever it was doing short of a
+/// fight — a base going up is a hammer it hears from far off — and runs
+/// down whoever it finds there, circling when it cannot reach them and
+/// going home once it has given up. It never lies down: what leaked out of
+/// the Gate does not keep the island's hours.
+pub static STRAY: Design = Design {
+    rules: [
+        // Idle
+        &[
+            go(&[Target, Afraid], Flee),
+            go(&[Target], Chase),
+            go(&[FarFromHome], NavigateHome),
+            go(&[Noise], MoveTowards),
+            go(&[Timer], Roam),
+        ],
+        // Roam
+        &[
+            go(&[Target, Afraid], Flee),
+            go(&[Target], Chase),
+            go(&[FarFromHome], NavigateHome),
+            go(&[Noise], MoveTowards),
+            go(&[Finished], Idle),
+            go(&[Failed], Idle),
+            go(&[Timer], Idle),
+        ],
+        // Chase
+        &[
+            go(&[Afraid], Flee),
+            go(&[NoTarget], Idle),
+            give_up(&[GaveUp], NavigateHome),
+            go(&[InReach, Crowded], Orbit),
+            go(&[InReach], Attack),
+            go(&[Failed], Orbit),
+        ],
+        // Attack
+        &[
+            go(&[Afraid], Flee),
+            go(&[NoTarget], Idle),
+            go(&[OutOfReach], Chase),
+        ],
+        // Flee: from the target, or from the noise when there is none.
+        &[go(&[NoTarget, Quiet], Idle)],
+        // NavigateHome: a fresh noise on the way turns it round.
+        &[
+            go(&[Target, Afraid], Flee),
+            go(&[Target], Chase),
+            go(&[Noise], MoveTowards),
+            go(&[Finished], Idle),
+            go(&[Failed], Idle),
+            go(&[Timer], Idle),
+        ],
+        // Orbit
+        &[
+            go(&[Afraid], Flee),
+            go(&[NoTarget], Idle),
+            give_up(&[GaveUp], NavigateHome),
+            go(&[Timer], Chase),
+        ],
+        // Patrol: a stray never patrols; if it ever did, it rests.
+        &[
+            go(&[Target], Chase),
+            go(&[Finished], Idle),
+            go(&[Failed], Idle),
+        ],
+        // Sleep: it never sleeps; if it ever did, anything wakes it.
+        &[
+            go(&[Target], Chase),
+            go(&[Noise], MoveTowards),
+            go(&[Timer], Idle),
+        ],
+        // MoveTowards: going to see, until it finds someone or gets there.
+        &[
+            go(&[Target, Afraid], Flee),
+            go(&[Target], Chase),
+            go(&[Finished], Idle),
+            go(&[Failed], Idle),
+            go(&[Timer], Idle),
+        ],
+    ],
+    net: false,
+};
+
 /// The wolf with a bred brain choosing its fights (`genome.rs`,
 /// [`Nets`]). Everything around a fight is the [`WOLF`]'s, row for row: how
 /// it rests, roams, sleeps, goes to look and walks home. From the moment it
@@ -611,11 +695,16 @@ pub static WOLF_NET: Design = Design {
 /// post, and a pack hunter is one whose content row says it answers its
 /// pack and bites. A herd that answers its own but never bites (the stag)
 /// is prey: it runs the boar's design, and its herd's call is a flight it
-/// joins (`pack_call`). Only a free pack hunter takes a net: a guard keeps
-/// its post's rule table, and a net installed on prey's row drives nothing.
+/// joins (`pack_call`). A stray runs its own ([`STRAY`]). Only a free pack
+/// hunter takes a net: a guard keeps its post's rule table, and a net
+/// installed on prey's row drives nothing.
 pub fn design_for(slot: usize, def: &MobDef, net: bool) -> &'static Design {
-    if crate::mob::guard_site_of(slot).is_some() {
+    // A lab's dwellers keep their rooms as a guard keeps its post, but for
+    // the ones that hunt by ear: those roam and go to what they hear.
+    if crate::mob::guard_site_of(slot).is_some() || (crate::mob::is_lab_slot(slot) && !def.ear) {
         &GUARD
+    } else if crate::mob::is_stray_slot(slot) {
+        &STRAY
     } else if def.pack_cm > 0 && def.attack > 0 {
         if net {
             &WOLF_NET
@@ -712,6 +801,9 @@ const BITE_DROP_CM: i32 = 200;
 /// have carried it in one think is stuck; two such thinks is an error.
 const STUCK_PCT: f32 = 0.25;
 const STUCK_THINKS: u8 = 2;
+
+/// Two bodies in one lab this far apart in height are on two of its levels.
+const LEVEL_APART_M: f32 = 3.5;
 
 /// Noise channels — disjoint from `mob.rs`'s 112 and 116 and every terrain
 /// channel.
@@ -1060,16 +1152,27 @@ fn in_reach(ctx: &Ctx, def: &MobDef, mob: &Mob, pct: i64) -> bool {
         return false;
     }
     let y = mob.body.qy as f32 * crate::movement::POS_Y_Q;
-    !crate::collide::blocked(
+    let (mx, mz) = (mob.body.qx as f32 * POS_XZ_Q, mob.body.qz as f32 * POS_XZ_Q);
+    let (px, pz) = (p.qx as f32 * POS_XZ_Q, p.qz as f32 * POS_XZ_Q);
+    if crate::collide::blocked(
         ctx.ground.seed,
         ctx.ground.haven,
         ctx.ground.cols,
-        mob.body.qx as f32 * POS_XZ_Q,
-        mob.body.qz as f32 * POS_XZ_Q,
-        p.qx as f32 * POS_XZ_Q,
-        p.qz as f32 * POS_XZ_Q,
+        mx,
+        mz,
+        px,
+        pz,
         y,
-    )
+    ) {
+        return false;
+    }
+    // The lab's partitions are kit boxes, not built hulls, so the wall test
+    // above never sees them: a dweller held at one would bite the hall
+    // through it. Walked at the higher body's feet, so a stair tread
+    // between the two is floor and not wall.
+    let feet = y.max(p.qy as f32 * crate::movement::POS_Y_Q);
+    let doors = ctx.ground.occ.doors;
+    !crate::lab::walled(&ctx.ground.haven.marks, doors, mx, mz, px, pz, feet)
 }
 
 /// The leash, both halves: past the radius from home, or standing on the
@@ -1089,6 +1192,10 @@ fn far_from_home(seed: u64, slot: usize, def: &MobDef, mob: &Mob) -> bool {
 fn leash(slot: usize, def: &MobDef) -> (i64, f32) {
     match crate::mob::guard_leash_cm(slot) {
         Some(cm) => (cm, terrain::LAND_MIN_H),
+        // Its row's leash if that is the shorter: the warden keeps close.
+        None if crate::mob::is_lab_slot(slot) => {
+            (crate::lab::LEASH_CM.min(def.roam_cm), terrain::LAND_MIN_H)
+        }
         None => (def.roam_cm, terrain::BEACH_MAX_H),
     }
 }
@@ -1186,7 +1293,9 @@ fn nearest_watcher(players: &[Player; MAX_PLAYERS], mob: &Mob) -> i64 {
 /// half the radius (the reference wolf's two numbers), and outside the cone
 /// not at all until close enough to touch. That last clause is the
 /// reference's `ignoreNonVisionSneakers` and the whole of how a hunter gets
-/// behind a boar (`ANIMALS.md` §9.5 item 6). Asleep, it all halves.
+/// behind a boar (`ANIMALS.md` §9.5 item 6). Asleep, it all halves. One that
+/// hunts by ear (`MobDef::ear`) notices a player walking or running and
+/// nobody else.
 ///
 /// Memory is `target` plus `roused_until`, refreshed while the target is
 /// noticed and left to run out when it is not — so a chase outlasts the
@@ -1201,10 +1310,18 @@ fn sense(ctx: &mut Ctx, slot: usize, def: &MobDef, mob: &mut Mob) {
         mob.target = NO_TARGET;
     }
     let calm = tick < mob.calm_until;
+    let marks = &ctx.ground.haven.marks;
+    let mine = feet(mob);
+    let layer = crate::lab::layer(marks, mine.0, mine.1, mine.2);
     // The hour's radius (`/time` moves the hour), shrunk by fog and rain
-    // the way the dark already shrinks it (weather v0). Asleep, everything
-    // is noticed at half of that.
-    let awake_r = def.spook_at(ctx.day_tick) * ctx.sense_pm as i64 / 1000;
+    // the way the dark already shrinks it (weather v0), neither of which
+    // gets down a lab. Asleep, everything is noticed at half of that.
+    let sense_pm = if layer == crate::lab::OPEN {
+        ctx.sense_pm
+    } else {
+        1000
+    };
+    let awake_r = def.spook_at(ctx.day_tick) * sense_pm as i64 / 1000;
     let r = if mob.state == Sleep {
         awake_r / 2
     } else {
@@ -1217,7 +1334,7 @@ fn sense(ctx: &mut Ctx, slot: usize, def: &MobDef, mob: &mut Mob) {
     // and a sleeping animal still notices at half. What the player buys with
     // it is `fire`'s side: a wolf that sees the light keeps off it.
     let lit_r = {
-        let day_r = def.spook_cm * ctx.sense_pm as i64 / 1000;
+        let day_r = def.spook_cm * sense_pm as i64 / 1000;
         let day_r = if mob.state == Sleep { day_r / 2 } else { day_r };
         day_r.max(r)
     };
@@ -1229,16 +1346,38 @@ fn sense(ctx: &mut Ctx, slot: usize, def: &MobDef, mob: &mut Mob) {
         }
         let (dqx, dqz) = (p.body.qx - mob.body.qx, p.body.qz - mob.body.qz);
         let d2 = dist2_cm(dqx, dqz);
+        // Not through rock: nobody on the island over a lab is noticed from
+        // its rooms, nor anyone in them from the island, nor from one of a
+        // lab's levels to another. The widest radius below is
+        // `base * 13 / 10`, so nobody past it costs the lookup.
+        let widest = lit_r * 13 / 10;
+        if d2 <= widest * widest {
+            let at = (
+                p.body.qx as f32 * POS_XZ_Q,
+                p.body.qy as f32 * crate::movement::POS_Y_Q,
+                p.body.qz as f32 * POS_XZ_Q,
+            );
+            if crate::lab::apart(layer, crate::lab::layer(marks, at.0, at.1, at.2))
+                || (layer != crate::lab::OPEN
+                    && crate::fmath::fabs(at.1 - mine.1) > LEVEL_APART_M
+                    && crate::lab::layer(marks, at.0, at.1, at.2) == layer)
+            {
+                continue;
+            }
+        }
         let buttons = p.frame.buttons;
         let moving = p.frame.move_z != 0 || p.frame.move_x != 0;
-        let lit = ctx.lit[i];
+        let lit = ctx.lit[i] && !def.ear;
         let base = if lit { lit_r } else { r };
         // Crouch is asked first (v83): a crouched body moves at the crouch
         // speed whatever else is held (`movement::step`), so a crouch-sprint
         // is a stalk, not a run. `Player::crouched` is the stance every
         // rule reads — grounded and upright, so a crouch held mid-jump or
         // while downed is no sneak.
-        let radius = if p.crouched() {
+        let radius = if def.ear && (!moving || p.crouched()) {
+            // Not a step to hear: only walked into.
+            BUMP_CM
+        } else if p.crouched() {
             let (dx, dz) = (dqx as f32, dqz as f32);
             let cone = def.sight_dot_pm as f32 * 0.001;
             let seen = fx * dx + fz * dz >= cone * (dx * dx + dz * dz).sqrt();
@@ -1274,9 +1413,19 @@ fn sense(ctx: &mut Ctx, slot: usize, def: &MobDef, mob: &mut Mob) {
         best = pack_call(ctx, slot, def, mob);
     }
     // Hearing: the newest noise this animal is inside its species' range of
-    // goes into position memory. A sulk hears nothing, as it sees nothing.
+    // goes into position memory. A sulk hears nothing, as it sees nothing,
+    // and nothing down a lab hears the island over it.
     if !calm {
-        if let Some(n) = ctx.noises.heard(tick, mob.body.qx, mob.body.qz, &def.hear) {
+        let lab = crate::lab::lab_of(layer).filter(|_| crate::mob::is_lab_slot(slot));
+        let carries = |n: &crate::noise::Noise| {
+            lab.is_none_or(|k| {
+                let y = n.qy as f32 * crate::movement::POS_Y_Q;
+                crate::lab::within(marks, k, n.qx as f32 * POS_XZ_Q, y, n.qz as f32 * POS_XZ_Q)
+            })
+        };
+        let at = (mob.body.qx, mob.body.qz);
+        let heard = ctx.noises.heard_where(tick, at.0, at.1, &def.hear, carries);
+        if let Some(n) = heard {
             mob.poi_qx = n.qx;
             mob.poi_qz = n.qz;
             mob.poi_until = tick + NOISE_MEMORY_TICKS;
@@ -1288,6 +1437,13 @@ fn sense(ctx: &mut Ctx, slot: usize, def: &MobDef, mob: &mut Mob) {
         }
         mob.target = t;
         mob.roused_until = tick + def.flee_ticks as u64;
+        if def.ear {
+            // Where the last step was: it goes there when they stop.
+            let p = &ctx.players[t as usize].body;
+            mob.poi_qx = p.qx;
+            mob.poi_qz = p.qz;
+            mob.poi_until = tick + NOISE_MEMORY_TICKS;
+        }
     }
 }
 
@@ -1678,7 +1834,7 @@ fn flee(ctx: &mut Ctx, def: &MobDef, mob: &mut Mob) -> u8 {
         let yaw = away.wrapping_add((k << 8) as u16);
         let (dx, dz) = yaw_dir(yaw);
         let (px, pz) = (x + dx * FLEE_M, z + dz * FLEE_M);
-        if !ctx.nav.standable(ctx.ground, px, pz) {
+        if !ctx.nav.standable(ctx.ground, feet(mob), px, pz) {
             continue;
         }
         if plan(ctx, mob, px, pz, WALK_STOP_CM).moving() {
@@ -1842,6 +1998,15 @@ pub fn wolf_features(ctx: &Ctx, slot: usize, def: &MobDef, mob: &Mob) -> [f32; W
     x
 }
 
+/// An animal's feet, metres.
+fn feet(mob: &Mob) -> (f32, f32, f32) {
+    (
+        mob.body.qx as f32 * POS_XZ_Q,
+        mob.body.qy as f32 * crate::movement::POS_Y_Q,
+        mob.body.qz as f32 * POS_XZ_Q,
+    )
+}
+
 /// Plan a route for this animal, gait untouched.
 fn plan(ctx: &mut Ctx, mob: &mut Mob, x: f32, z: f32, stop: u16) -> Plan {
     let (bx, by, bz) = (
@@ -1911,11 +2076,19 @@ fn roam_point(ctx: &mut Ctx, slot: usize, def: &MobDef, mob: &Mob) -> Option<(f3
         if (px - hx) * (px - hx) + (pz - hz) * (pz - hz) > lim * lim {
             continue;
         }
+        // A lab's dweller wanders its rooms and its stair, never out of the
+        // door.
+        let lab = slot
+            .checked_sub(crate::mob::LAB_SLOT0)
+            .and_then(crate::lab::dweller);
+        if lab.is_some_and(|d| !crate::lab::over(&ctx.ground.haven.marks, d.0, px, pz)) {
+            continue;
+        }
         // Nothing wanders into the town.
         if crate::town::reserves(&ctx.ground.haven.town, px, pz, 0.0) {
             continue;
         }
-        if !ctx.nav.standable(ctx.ground, px, pz) {
+        if !ctx.nav.standable(ctx.ground, feet(mob), px, pz) {
             continue;
         }
         return Some((px, pz));
@@ -1946,14 +2119,14 @@ fn look_point(slot: usize, def: &MobDef, mob: &Mob) -> (f32, f32) {
 /// the animal out into the water: `roam_point` asked `standable` and these
 /// two did not.
 fn standable_toward_home(ctx: &mut Ctx, mob: &Mob, (x, z): (f32, f32)) -> (f32, f32) {
-    if ctx.nav.standable(ctx.ground, x, z) {
+    if ctx.nav.standable(ctx.ground, feet(mob), x, z) {
         return (x, z);
     }
     let (hx, hz) = home_xz(mob);
     for k in 1..STANDABLE_STEPS {
         let f = 1.0 - k as f32 / STANDABLE_STEPS as f32;
         let (px, pz) = (hx + (x - hx) * f, hz + (z - hz) * f);
-        if ctx.nav.standable(ctx.ground, px, pz) {
+        if ctx.nav.standable(ctx.ground, feet(mob), px, pz) {
             return (px, pz);
         }
     }

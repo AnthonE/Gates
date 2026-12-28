@@ -382,7 +382,8 @@ if systemctl is-enabled --quiet gates-watch.service 2>/dev/null; then
     echo "  would sync tracked assets/ into $WATCH/assets/"
   fi
   if [ "$(readlink "$WATCH/current")" != "$REL" ]; then
-    run ln -sfn "$(readlink "$WATCH/current")" "$WATCH/previous"
+    # The first release on a box has none before it to go back to.
+    [ -L "$WATCH/current" ] && run ln -sfn "$(readlink "$WATCH/current")" "$WATCH/previous"
     run ln -sfn "$REL" "$WATCH/current"
   fi
   run sudo systemctl restart gates-watch.service

@@ -187,7 +187,9 @@ pub fn clear_line(
     let (seed, mut island) = core.island();
     (1..=steps).all(|i| {
         let (x, y, z) = at(i);
-        !island.blocks_volume(seed, x, z, y, 0.0, 0.0)
+        // An arrowhead's radius again: a town's, a landmark's and a lab's
+        // boxes stop nothing with none.
+        !island.blocks_volume(seed, x, z, y, sim_core::ranged::ARROW_R_M, 0.0)
     })
 }
 
@@ -204,6 +206,22 @@ mod tests {
             pic,
             guild: protocol::Guild::NONE,
         }
+    }
+
+    /// No name through an authored wall: a lab's partition, a metre each side
+    /// of it, and the length of the hall beside it, which is open.
+    #[test]
+    fn a_name_is_not_read_through_an_authored_wall() {
+        use sim_core::{lab, landmark, terrain};
+        let seed = 20_260_731;
+        let m = *lab::host(&terrain::haven(seed).marks, 0).unwrap();
+        let mut core = client_core::core::ClientCore::new(seed, 1, 0);
+        let at = |lx: f32, lz: f32| {
+            let (x, z) = landmark::to_world(&m, lx, lz);
+            (x, m.y + lab::FLOOR_Y + 1.5, z)
+        };
+        assert!(!clear_line(&mut core, at(-1.5, -2.0), at(-1.5, 0.0)));
+        assert!(clear_line(&mut core, at(-1.5, -2.0), at(3.5, -2.0)));
     }
 
     #[test]

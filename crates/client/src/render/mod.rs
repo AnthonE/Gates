@@ -61,6 +61,7 @@ pub mod binds;
 pub mod boot;
 pub mod boulders;
 pub mod capture;
+pub mod carrier;
 pub mod cliff_skin;
 pub mod cliffs;
 // The cloud deck's shadows on the land. Native only — the browser's ground
@@ -92,11 +93,13 @@ pub mod foliage;
 // This frame's own-facts, drained from the core ONCE. Every `pop_*` call in
 // the client lives in there — see its header for the merge that made that a
 // rule rather than a preference.
+/// THE GATE's ruin, alive: hanging fragments, arcs, motes, beacons.
+pub mod crown;
 pub mod feed;
 pub mod fx;
-/// THE GATE's ruin, alive: hanging fragments, arcs, motes, beacons.
 pub mod gate_fx;
 pub mod guards;
+pub mod guise;
 pub mod keepers;
 // The death screen. Dying used to end the session: `dead` was set and read
 // by nothing, and `ACT_RESPAWN` had no key.
@@ -107,6 +110,7 @@ pub mod death;
 pub mod depot;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dms;
+pub mod dwellers;
 pub mod faces;
 /// Elo Pros friends: read when looked at, marked on nametags and chat.
 pub mod friends;
@@ -127,11 +131,14 @@ pub mod fresnel;
 /// Farming v2's planting ghost and left click.
 pub mod farm_ghost;
 pub mod ghost;
+pub mod grenade;
+pub mod guide;
 pub mod gunfeel;
 pub mod mods;
 // The blue wash over the piece a hammer is aimed at.
 pub mod decal;
 pub mod highlight;
+pub mod lab;
 pub mod landmarks;
 pub mod lodged;
 pub mod poles;
@@ -194,7 +201,10 @@ pub mod map;
 // `Session`. See `render/screen.rs` for the half both targets keep.
 pub mod achievement;
 /// The pig and the wolf as skinned fel models, tiered by the wipe.
+pub mod beacons;
 pub mod beasts;
+/// The black coffer on the ziggurat (`sim-core/src/beacon.rs`).
+pub mod coffer;
 /// The attack helicopter's drawing (`sim-core/src/heli.rs`): the roster's
 /// last slot, taken from `mobs` and drawn as a gunship.
 pub mod heli;
@@ -209,6 +219,8 @@ pub mod moon;
 /// screen, and by targets that have no screens at all. See the module docs.
 pub mod screen;
 pub mod sentry;
+/// The falling star and the rock it leaves (`sim-core/src/beacon.rs`).
+pub mod star;
 /// THE GATE's name on screen as you cross into its safe zone.
 pub mod title_card;
 pub mod town_signs;
@@ -274,6 +286,7 @@ pub mod sky;
 pub mod stars;
 // What players built. Distinct from `props`, which is the world the seed
 // makes: this is the world other players made, and it arrives on the wire.
+pub mod stray;
 pub mod structures;
 pub mod terrain_mesh;
 pub mod terrain_seam;
@@ -311,6 +324,7 @@ pub fn set_stream_boost(n: usize) {
 // The in-world keys: what the crosshair is on, and what E/G/H do about it.
 pub mod anim;
 pub mod bow;
+pub mod vault;
 pub mod verbs;
 pub mod viewmodel;
 pub mod wounded;
@@ -364,6 +378,8 @@ pub struct Net {
     /// stack's `cond`. So a torch that runs dry goes dark on both sides
     /// off the same `SUB_INV`, with nothing stored anywhere to disagree.
     pub light: bool,
+    /// The movement keys latched down: a toggled crouch, auto-run.
+    pub stance: crate::ui::stance::Stance,
     /// The last farm verb this client sent: a tend's act, `None` after a
     /// seed was planted. `REFUSE_D_PLANT_ITEM` answers both, and the line
     /// says which hand it was (`ui::refusals::deploy_after`).
@@ -653,6 +669,30 @@ pub struct GatesRenderPlugin {
     pub capture: Option<std::path::PathBuf>,
 }
 
+/// What a failed command, system or run condition does to the game. Bevy's
+/// default is to panic, so one insert on an entity despawned that same frame
+/// ended a player's session. In a release it is logged, once a name, and the
+/// game carries on without it; a debug build still stops, so it gets fixed.
+pub fn on_error(err: BevyError, ctx: bevy::ecs::error::ErrorContext) {
+    use std::collections::BTreeSet;
+    use std::sync::{Mutex, PoisonError};
+    if cfg!(debug_assertions) {
+        return bevy::ecs::error::panic(err, ctx);
+    }
+    // Bounded by the systems and command types in the binary. The browser's
+    // has no names, so there the error's own words tell two failures apart,
+    // without the entity ids in them.
+    static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let what = format!("{} {}", ctx.kind(), ctx.name());
+    let err = err.to_string();
+    let words: String = err.lines().take(1).collect();
+    let key = format!("{what} {}", words.replace(|c: char| c.is_ascii_digit(), ""));
+    let mut said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
+    if said.len() < 256 && said.insert(key) {
+        error!("gates: {what} failed: {err}");
+    }
+}
+
 impl Plugin for GatesRenderPlugin {
     fn build(&self, app: &mut App) {
         // Copied out so the `run_if` closures below capture a `bool` rather
@@ -735,6 +775,7 @@ impl Plugin for GatesRenderPlugin {
             .insert_resource(weather_pin)
             .init_resource::<rig::FlameGain>()
             .init_resource::<weather::WeatherNow>()
+            .init_resource::<crown::Crown>()
             .init_resource::<blight::Blight>()
             .init_resource::<hud::Surge>()
             .init_resource::<shafts::Shafts>()
@@ -792,6 +833,7 @@ impl Plugin for GatesRenderPlugin {
             .init_resource::<hud::Pickups>()
             .init_resource::<feed::Feed>()
             .init_resource::<audio::Sound>()
+            .init_resource::<audio::Toll>()
             // Before `audio::build_bank` below: the bank is installed
             // through it.
             .init_resource::<audio::Engine>()
@@ -926,6 +968,7 @@ impl Plugin for GatesRenderPlugin {
                 (
                     mobs::load,
                     heli::load,
+                    (beacons::load, coffer::load, star::load),
                     sentry::load,
                     worn::load,
                     crows::load,
@@ -1092,6 +1135,17 @@ impl Plugin for GatesRenderPlugin {
             Update,
             web::heap_report.run_if(|| cfg!(target_arch = "wasm32")),
         )
+        // A page's pictures go to the graphics card once, whole
+        // (`mipmap::hold_back`).
+        .add_systems(
+            Last,
+            mipmap::hold_back.run_if(|| cfg!(target_arch = "wasm32")),
+        )
+        // The same for a desktop window dragged small.
+        .add_systems(
+            Update,
+            ui::fit_window.run_if(move || !cfg!(target_arch = "wasm32") && !filming),
+        )
         // The page's pointer lock, which Bevy never hears let go
         // (`web::follow_pointer_lock`). After every system that grabs or
         // frees the pointer this frame.
@@ -1125,6 +1179,10 @@ impl Plugin for GatesRenderPlugin {
             .add_systems(Update, loading::fade)
             .add_systems(
                 Update,
+                (loading::tips, loading::belt).run_if(in_state(Screen::Loading)),
+            )
+            .add_systems(
+                Update,
                 (
                     // The island is painted here rather than on the first
                     // `G` — 263 ms in release, on a screen you open while
@@ -1149,6 +1207,7 @@ impl Plugin for GatesRenderPlugin {
                 pause::click,
                 pause::keys,
                 pause::act,
+                pause::armed,
                 pause::friends_block,
                 pause::friend_click,
             )
@@ -1158,7 +1217,10 @@ impl Plugin for GatesRenderPlugin {
         .add_systems(Update, pause::open.run_if(in_state(Screen::InWorld)))
         .add_systems(
             Update,
-            verbs::hearth_close
+            (
+                verbs::hearth_close,
+                verbs::pad_escape.before(verbs::keys).before(chat::keys),
+            )
                 .before(pause::open)
                 .run_if(in_state(Screen::InWorld)),
         );
@@ -1213,6 +1275,11 @@ impl Plugin for GatesRenderPlugin {
         // rely on being downstream of anything.
         app.init_resource::<map::Island>()
             .init_resource::<map::MapPins>()
+            // Your marks to your team (v157), on every screen the world runs
+            // under; a new session's team starts with none of yours.
+            .init_resource::<map::MapShare>()
+            .add_systems(Update, map::share.run_if(world_running))
+            .add_systems(OnEnter(Screen::Loading), map::share_forget)
             .init_resource::<map::MapCursor>()
             .init_resource::<map::MapCamera>()
             // The mouse is the map's while it is held: the crosshair and the
@@ -1243,6 +1310,7 @@ impl Plugin for GatesRenderPlugin {
                     map::track,
                     map::mates,
                     map::heli,
+                    map::beacons,
                     map::blight_follow,
                     map::keys,
                 )
@@ -1255,16 +1323,7 @@ impl Plugin for GatesRenderPlugin {
                     .after(pause::open)
                     .run_if(in_state(Screen::InWorld)),
             )
-            .add_systems(
-                OnEnter(Screen::Menu),
-                (
-                    map::forget,
-                    viewmodel::forget,
-                    impact::forget,
-                    fx::forget,
-                    ore::forget,
-                ),
-            );
+            .add_systems(OnEnter(Screen::Menu), (map::forget, viewmodel::forget));
 
         // ---- settings ------------------------------------------------
         // The two `apply_*` systems are deliberately NOT gated on the screen
@@ -1364,6 +1423,11 @@ impl Plugin for GatesRenderPlugin {
             .init_resource::<settings::FrameDeadline>()
             .add_systems(Last, settings::limit_frames);
 
+        // The first-hour guide's card. HUD, so not on a plate run.
+        if !plate {
+            guide::plugin(app);
+        }
+
         // One hover handler for every screen that has buttons on it.
         app.add_systems(Update, ui::hover);
 
@@ -1378,10 +1442,16 @@ impl Plugin for GatesRenderPlugin {
         // streamers to have somewhere to put chunks, and the 3D pass has to
         // be running for the pipelines to specialize before the player is
         // looking at the result.
-        // The surge toast and the blight's moment start every session over.
+        // The surge toast, the blight's moment and the countdown's toll start
+        // every session over.
         app.add_systems(
             OnEnter(Screen::Loading),
-            (hud::forget_surge, blight::forget),
+            (
+                hud::forget_surge,
+                blight::forget,
+                audio::forget_toll,
+                crown::forget,
+            ),
         );
         app.add_systems(
             OnEnter(Screen::Loading),
@@ -1407,6 +1477,7 @@ impl Plugin for GatesRenderPlugin {
                 mods::setup,
                 mods::remote_setup,
                 arc_hud::setup,
+                beacons::setup_words,
             )
                 .run_if(move || !plate),
         )
@@ -1469,7 +1540,7 @@ impl Plugin for GatesRenderPlugin {
                 // whatever is live, including the shot just claimed, so a
                 // tracer's first frame already shows motion.
                 tracer::launch.after(feed::drain),
-                tracer::fly.after(tracer::launch),
+                (tracer::fly, grenade::burn).chain().after(tracer::launch),
                 // The mark's two halves. `mark` reads the frame's resolved
                 // contacts, so it follows the resolver; `fade` then ages
                 // everything and rewrites the one mark mesh if it moved.
@@ -1549,6 +1620,30 @@ impl Plugin for GatesRenderPlugin {
                 .run_if(world_running)
                 .run_if(move || !plate || filming),
         )
+        // The crown's hour (`render/crown.rs`): read ahead of the input, the
+        // eye and the weather, which it moves; drawn after the ziggurat it
+        // stands on is dressed.
+        .add_systems(
+            Update,
+            crown::read
+                .before(input::gather)
+                .before(input::place_eye)
+                .before(weather::update)
+                .run_if(world_running),
+        )
+        .add_systems(
+            Update,
+            (
+                (crown::spawn, crown::drive)
+                    .chain()
+                    .after(ziggurat::dress)
+                    .after(weather::update)
+                    .run_if(world_placed),
+                crown::white.after(crown::read),
+            )
+                .run_if(world_running)
+                .run_if(move || !plate || filming),
+        )
         .add_systems(
             PostUpdate,
             (gate_fx::aim, gate_fx::draw)
@@ -1619,6 +1714,17 @@ impl Plugin for GatesRenderPlugin {
                 beasts::build,
                 beasts::bind.after(Stream),
                 beasts::drive.after(beasts::bind),
+                // The coats of the animals drawn from another's model, a
+                // stray's eyes, a lurcher's ears, a warden's plates, a
+                // carrier's load.
+                (
+                    guise::dress,
+                    stray::face,
+                    dwellers::ears,
+                    dwellers::plates,
+                    carrier::load,
+                )
+                    .after(beasts::bind),
                 // Emitted beside the fires, before the pool is drawn.
                 beasts::fel_fire
                     .after(beasts::bind)
@@ -1655,7 +1761,6 @@ impl Plugin for GatesRenderPlugin {
             )
                 .chain(),
         )
-        .add_systems(OnEnter(Screen::Menu), portrait::undress)
         // **The spine override lives in `PostUpdate`, between the animation
         // and the propagation, and that window is the whole reason it is
         // cheap.** The clip has posed the skeleton and nothing has turned
@@ -1700,6 +1805,15 @@ impl Plugin for GatesRenderPlugin {
                 .before(bevy::transform::TransformSystems::Propagate)
                 .run_if(world_running),
         )
+        // A stray's cocked head and a lurcher's listening one, in the same
+        // window: they go on over the clip.
+        .add_systems(
+            PostUpdate,
+            (stray::cock, dwellers::listen)
+                .after(bevy::app::AnimationSystems)
+                .before(bevy::transform::TransformSystems::Propagate)
+                .run_if(world_running),
+        )
         // The cloud deck hangs on the camera, so it waits for the rig too.
         .add_systems(OnEnter(Screen::Loading), sky::setup.after(rig::setup))
         // The rain follows the camera too (weather v0).
@@ -1736,25 +1850,6 @@ impl Plugin for GatesRenderPlugin {
         .add_systems(
             OnEnter(Screen::Loading),
             audio::music_mode(crate::sound::music::Mode::World),
-        )
-        // Leaving a shard stops the beds, cuts the voices and resets the step
-        // odometer; the music slots are left to ring out (`audio::teardown`).
-        .add_systems(OnEnter(Screen::Menu), audio::teardown.after(world_teardown))
-        // The sea's caches are one island's depths; the next island's would
-        // be read off them until the eye happened to cross a snap cell.
-        .add_systems(OnEnter(Screen::Menu), water::teardown.after(world_teardown))
-        .add_systems(OnEnter(Screen::Menu), crops::teardown.after(world_teardown))
-        .add_systems(
-            OnEnter(Screen::Menu),
-            far_trees::teardown.after(world_teardown),
-        )
-        .add_systems(
-            OnEnter(Screen::Menu),
-            boulders::teardown.after(world_teardown),
-        )
-        .add_systems(
-            OnEnter(Screen::Menu),
-            cliffs::teardown.after(world_teardown),
         )
         // The swell runs wherever the world runs — it is a surface, not a
         // streamer, and a sea that froze while the Esc menu was up would
@@ -1843,6 +1938,13 @@ impl Plugin for GatesRenderPlugin {
                 .after(input::place_eye)
                 .run_if(in_state(Screen::InWorld)),
         )
+        // A heal on another player the sim refused puts its wrap away. On
+        // the drain's run condition and after it, so each frame's refusals
+        // are read once.
+        .add_systems(
+            Update,
+            verbs::wrap_refused.after(feed::drain).run_if(world_running),
+        )
         // Electricity (`sim_core::power`): the wire tool acts on this frame's
         // pick, and the cables redraw when the wires move.
         .add_systems(
@@ -1898,7 +2000,7 @@ impl Plugin for GatesRenderPlugin {
                         depot::spawn,
                         landmarks::spawn,
                         poles::spawn,
-                        (town::spawn, ziggurat::spawn),
+                        (town::spawn, ziggurat::spawn, lab::spawn),
                     ),
                     // The sea re-centres like a ring does, and for the same
                     // reason: it reads `Eye::pos`, so it belongs where the
@@ -1941,6 +2043,11 @@ impl Plugin for GatesRenderPlugin {
                     (
                         mobs::stream,
                         heli::stream,
+                        beacons::stream,
+                        coffer::stream,
+                        star::stream,
+                        beacons::crate_words.after(beacons::stream),
+                        beacons::within,
                         sentry::stream.after(feed::drain),
                     ),
                     // The legs read the gait `mobs::stream` just advanced.
@@ -1972,8 +2079,14 @@ impl Plugin for GatesRenderPlugin {
                     (
                         hud::prompt,
                         hud::compass,
-                        hud::compass_pins,
-                        hud::death_mark,
+                        // In order: the last parts what the others placed.
+                        (
+                            hud::compass_pins,
+                            hud::beacon_pins,
+                            hud::death_mark,
+                            hud::spread_marks,
+                        )
+                            .chain(),
                         hud::plant_info,
                     ),
                     // The netcode readout under the build stamp. Reads the
@@ -2023,7 +2136,9 @@ impl Plugin for GatesRenderPlugin {
                         // Its shopkeepers: Rust's, greeting and serving.
                         (keepers::spawn, keepers::act.after(feed::drain)).chain(),
                         ziggurat::dress,
-                        ziggurat::doors,
+                        (ziggurat::doors, lab::doors, lab::heard, lab::lamps),
+                        // The sealed vaults' steel, shut until the Gate opens.
+                        (vault::fit, vault::swing, vault::forget_emptied),
                         // The works' terminals (`ARC.md` F1): stood up as
                         // their rows arrive, lit by their state.
                         (works::spawn, works::light, works::animate).chain(),
@@ -2268,7 +2383,7 @@ impl Plugin for GatesRenderPlugin {
                 .run_if(world_running)
                 .run_if(move || !plate),
         )
-        // The achievement popup, bottom right. HUD, so not on a plate run.
+        // The achievement popup, top right. HUD, so not on a plate run.
         .add_systems(
             Update,
             achievement::popup

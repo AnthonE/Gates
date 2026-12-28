@@ -90,13 +90,30 @@ pub struct Bite {
 pub const BITE_S: f64 = 1.0;
 
 impl Bite {
-    /// May a mouthful go at `now`? Starts the clock when it does.
+    /// May a mouthful go at `now`? Starts the clock when it does, and a
+    /// refusal after it may be this mouthful's ([`WrapClock::settle`]).
+    ///
+    /// [`WrapClock::settle`]: crate::ui::wrap::WrapClock::settle
     pub fn take(&mut self, now: f64) -> bool {
         if self.last.is_some_and(|last| now - last < BITE_S) {
             return false;
         }
         self.last = Some(now);
+        self.wrap.settle();
         true
+    }
+}
+
+/// A heal on another player the sim refused (`REFUSE_C_FULL`: they were at
+/// full health) began no wrap, so the one its press started here is put
+/// away (`ui::wrap`): no arm, no countdown, and the hands free again.
+/// After the drain, so each frame's refusals are read once.
+pub fn wrap_refused(feed: Res<super::feed::Feed>, mut bite: ResMut<Bite>) {
+    if feed
+        .refusals()
+        .any(|(which, _, _)| which == super::feed::Refused::Consume)
+    {
+        bite.wrap.refused();
     }
 }
 
@@ -127,8 +144,11 @@ pub fn drop_give_hold(mut give: ResMut<Give>) {
 /// Always what the crosshair is on, never merely the nearest to the feet:
 /// a hammer, a charge or `Backspace` acting on a wall the player is not
 /// looking at is the wrong wall.
+///
+/// Beside it, whether that is a lab's shut seal: the prompt's business, and
+/// a charge's, which then has it as the target.
 #[derive(Resource, Default)]
-pub struct Near(pub Option<Target>);
+pub struct Near(pub Option<Target>, pub bool);
 
 /// Resolve the pick from the predictor's own position and the sim's own
 /// bearing.
@@ -215,6 +235,7 @@ pub fn resolve(
     );
     let mut aim = Aim::new(x, z, fx, fz);
     aim.cols = Some(core.pieces.cols());
+    aim.own_bags = core.own_bags();
     if world.is_some() {
         aim.sight = Some(interact::Sight {
             eye,
@@ -453,6 +474,25 @@ pub fn resolve(
         if !help.is_none() && (!aimed.0.aimed || help.d2 < aimed.0.d2) {
             aimed.0 = help;
         }
+        // A syringe or a bandage in hand offers `E` on a standing player
+        // too (`Verb::Heal`); a downed body stays the help up's.
+        let heal_item = core
+            .held_heal_slot()
+            .map(|slot| core.inv[slot as usize].item);
+        let heal = interact::resolve_heal(
+            SwingAim {
+                x,
+                y,
+                z,
+                yaw,
+                pitch,
+                crouched,
+            },
+            core.player_id,
+            &core.view.entities,
+            heal_item,
+        );
+        interact::fold_heal(&mut aimed.0, heal);
         let sleeper = interact::resolve_sleeper(
             SwingAim {
                 x,
@@ -561,6 +601,21 @@ pub fn resolve(
             aimed.0 = swipe;
         }
     }
+    // The ziggurat's coffer, the same way, and whose crate an opened one is.
+    if aimed.0.is_none() {
+        let mark = core.beacons[sim_core::beacon::BEACON_COFFER].as_ref();
+        let tick = core.server_tick_est();
+        let coffer =
+            interact::resolve_coffer([x, y, z], core.haven(), mark, core.coffer_cold, tick);
+        if coffer.verb != interact::Verb::None {
+            aimed.0 = coffer;
+        }
+    }
+    if aimed.0.supply.is_some() {
+        let id = aimed.0.handle;
+        let bag = core.bags.entries().iter().find(|b| b.id == id);
+        aimed.0.supply = bag.map(|b| crate::ui::beacon::slot_of(&core.beacons, b));
+    }
     // A work's terminal (`ARC.md` F1), the same way.
     if aimed.0.is_none() {
         let work = interact::resolve_work(x, y, z, core.haven(), &core.arc);
@@ -612,7 +667,20 @@ pub fn resolve(
             core.deploy_defs_have,
         )
     });
-    near.0 = seen.or_else(|| {
+    // A lab's seal: a target to a charge in hand and to nothing else.
+    let charge = crate::ui::hold::click_in_hand(
+        &core.catalog,
+        &core.research,
+        &core.deploy_defs,
+        core.deploy_defs_have,
+        &core.inv,
+        sel,
+    ) == crate::ui::hold::Click::Charge;
+    let seal = world
+        .as_deref()
+        .and_then(|w| structure::seal_ahead(&w.haven.marks, core.card_doors, (x, z), eye, dir));
+    near.1 = seal.is_some();
+    near.0 = seal.filter(|_| charge).or(seen).or_else(|| {
         structure::struck(
             built?,
             (x, z),
@@ -732,7 +800,14 @@ pub fn keys(
             Action::Demolish,
         ];
         if on(Action::Interact) && crate::ui::wounded::allows(aimed.0.verb) {
-            use_aimed(&mut net, &aimed.0, &mut toast, ui.as_deref_mut());
+            use_aimed(
+                &mut net,
+                &aimed.0,
+                &mut toast,
+                ui.as_deref_mut(),
+                &mut bite,
+                now,
+            );
         } else if HAND_KEYS.iter().any(|&a| on(a))
             // The left click too: it places, eats, reads and repairs, and
             // the sim drops every one of those from a downed body unsaid.
@@ -798,7 +873,14 @@ pub fn keys(
         }
     }
     if on(Action::Interact) {
-        use_aimed(&mut net, &aimed.0, &mut toast, ui.as_deref_mut());
+        use_aimed(
+            &mut net,
+            &aimed.0,
+            &mut toast,
+            ui.as_deref_mut(),
+            &mut bite,
+            now,
+        );
         if aimed.0.verb == Verb::Hearth {
             hearth.0 = Some((aimed.0.cx, aimed.0.cz, aimed.0.level));
         }
@@ -855,7 +937,8 @@ pub fn keys(
         }
     }
     if on(Action::Upgrade) {
-        upgrade_near(&net, &near.0, &mut toast);
+        let last = ui.as_ref().and_then(|u| u.last_grade);
+        upgrade_near(&net, &near.0, last, &mut toast);
     }
     // **`R` is modal on the hand since reload v1: hammer repairs, anything
     // else reloads.** `R` is the genre's reload key and the reference's, so
@@ -946,9 +1029,16 @@ pub fn keys(
         );
         if matches!(
             click,
-            crate::ui::hold::Click::Eat | crate::ui::hold::Click::Read
+            crate::ui::hold::Click::Eat
+                | crate::ui::hold::Click::Read
+                | crate::ui::hold::Click::Signal
         ) {
             use_slot(&net, &mut toast, &mut bite, now, net.sel);
+        }
+        // A charge goes on the wall you are looking at: Rust's left click,
+        // and `X` below still does it.
+        if click == crate::ui::hold::Click::Charge {
+            throw_near(&net, &near.0, &mut toast);
         }
     }
     if on(Action::ThrowCharge) {
@@ -1058,7 +1148,14 @@ fn use_slot(net: &Net, toast: &mut Toast, bite: &mut Bite, now: f64, slot: u8) {
 }
 
 /// Dispatch `E` on the resolved pick.
-fn use_aimed(net: &mut Net, pick: &Pick, toast: &mut Toast, ui: Option<&mut Ui>) {
+fn use_aimed(
+    net: &mut Net,
+    pick: &Pick,
+    toast: &mut Toast,
+    ui: Option<&mut Ui>,
+    bite: &mut Bite,
+    now: f64,
+) {
     match pick.verb {
         Verb::Swipe => {
             let door = pick.handle as u8;
@@ -1079,6 +1176,33 @@ fn use_aimed(net: &mut Net, pick: &Pick, toast: &mut Toast, ui: Option<&mut Ui>)
                 });
             }
         },
+        // A syringe or a bandage on a standing player: the treat verb, on
+        // the bite clock as the eat key is (`server::pace` paces both as a
+        // mouthful). A bandage is wrapped on in your hands, so its press
+        // starts the wrap the arm and the HUD draw, as one on yourself does
+        // (`use_slot`); the sim cancels it on the same switch of hands, and
+        // a refusal puts it away here (`wrap_refused`).
+        Verb::Heal => {
+            let core = &net.session.core;
+            let Some(slot) = core.held_heal_slot() else {
+                return;
+            };
+            let stack = core.inv[slot as usize];
+            let use_ticks = core.catalog.row(stack.item as usize).use_ticks;
+            if use_ticks > 0 && bite.wrap.progress(now).is_some() {
+                return;
+            }
+            if bite.take(now) {
+                let target = pick.handle;
+                let sent = send(net, toast, "heal", |buf| {
+                    protocol::encode_action_treat(slot, target, buf)
+                });
+                if sent && use_ticks > 0 {
+                    let secs = f64::from(use_ticks) / f64::from(sim_core::limits::TICK_HZ);
+                    bite.wrap.begin_on_other(now, secs, slot, stack.item);
+                }
+            }
+        }
         Verb::Door => {
             let (cx, cz, level, loc) = (pick.cx, pick.cz, pick.level, pick.loc);
             if send(net, toast, "use", |buf| {
@@ -1110,6 +1234,24 @@ fn use_aimed(net: &mut Net, pick: &Pick, toast: &mut Toast, ui: Option<&mut Ui>)
         }
         // The rest of a circuit has nothing on `E`; the wire tool works it.
         Verb::Part => {}
+        // Your own sleeping bag: the TEAM screen opens with a GIVE BAG button
+        // by each teammate (Rust's assign bag); the press is `team::clicks`'.
+        // With nobody to give it to there is nothing to pick from, so say so.
+        Verb::SleepingBag => {
+            let core = &net.session.core;
+            if crate::ui::team::bag_takers(core.team(), core.player_id).is_empty() {
+                toast.warn(crate::ui::team::NO_BAG_TAKER);
+                return;
+            }
+            if let Some(ui) = ui {
+                if ui.panel == Panel::None {
+                    ui.panel = Panel::Team;
+                    ui.bag_give = Some((pick.cx, pick.cz, pick.level));
+                    ui.status.clear();
+                    ui.dirty = true;
+                }
+            }
+        }
         // A sleeper's pack opens like a bag; the server proves the reach.
         Verb::Sleeper => {
             let handle = pick.handle;
@@ -1392,6 +1534,14 @@ fn use_aimed(net: &mut Net, pick: &Pick, toast: &mut Toast, ui: Option<&mut Ui>)
                 protocol::encode_action_arc(sim_core::mech::OP_TURN, mech, dial, buf)
             });
         }
+        // The coffer is forced at a press; a cold one sends nothing.
+        Verb::Coffer => {
+            if pick.lit {
+                send(net, toast, "force the coffer", |buf| {
+                    protocol::encode_action_arc(sim_core::beacon::OP_CRACK, 0, 0, buf)
+                });
+            }
+        }
         // A work's terminal opens its panel and sends nothing; DEPOSIT and
         // FUEL send (`panels::arc::clicks`).
         Verb::Work => {
@@ -1542,7 +1692,16 @@ fn access_aimed(net: &Net, pick: &Pick, pad: &mut Pad, toast: &mut Toast, ask: A
     }
 }
 
-/// The keypad's own keys: digits, backspace, escape, and the six ops.
+/// Esc shuts the keypad, and the press ends there: `pause::open` read the same
+/// one, and the Esc menu came up over the door.
+pub fn pad_escape(mut keys: ResMut<ButtonInput<KeyCode>>, mut pad: ResMut<Pad>) {
+    if pad.0.is_open() && keys.just_pressed(KeyCode::Escape) {
+        pad.0.close();
+        keys.clear_just_pressed(KeyCode::Escape);
+    }
+}
+
+/// The keypad's own keys: digits, backspace, and the six ops.
 ///
 /// Every verdict here is the sim's — this decides only *what to ask*. The
 /// three ops that need a code refuse to send without four digits, because
@@ -1550,10 +1709,6 @@ fn access_aimed(net: &Net, pick: &Pick, pad: &mut Pad, toast: &mut Toast, ask: A
 fn keypad_keys(keys: &ButtonInput<KeyCode>, net: &Net, pad: &mut Pad, toast: &mut Toast) {
     use crate::ui::keypad::{op_for, KeypadKey, Needs};
 
-    if keys.just_pressed(KeyCode::Escape) {
-        pad.0.close();
-        return;
-    }
     if keys.just_pressed(KeyCode::Backspace) {
         pad.0.backspace();
     }
@@ -1724,13 +1879,14 @@ fn demolish_near(net: &Net, near: &Option<Target>, toast: &mut Toast) {
     });
 }
 
-/// `U` — take the nearest piece one rung up the material ladder.
+/// `U` — upgrade the nearest piece to the grade last picked on the hammer's
+/// wheel, or one rung up (`structure::grade_for_u`).
 ///
 /// Deployables have no ladder, so a nearest that resolved to one is reported
 /// rather than sent: `ACT_UPGRADE` addresses the piece store only, and the
 /// grid lets a door and its doorway share an address, so "upgrade the thing
 /// in front of me" is genuinely ambiguous at exactly one kind of spot.
-fn upgrade_near(net: &Net, near: &Option<Target>, toast: &mut Toast) {
+fn upgrade_near(net: &Net, near: &Option<Target>, last: Option<u8>, toast: &mut Toast) {
     let Some(t) = near else {
         toast.warn("nothing to upgrade in reach");
         return;
@@ -1740,12 +1896,24 @@ fn upgrade_near(net: &Net, near: &Option<Target>, toast: &mut Toast) {
         return;
     }
     let core = &net.session.core;
-    let Some(material) = structure::next_material(&core.piece_defs, core.piece_defs_have, t.row)
+    let Some(material) =
+        structure::grade_for_u(&core.piece_defs, core.piece_defs_have, t.row, last)
     else {
         // `REFUSE_B_TIER`'s own sentence, said before the round trip.
         toast.warn("nothing to upgrade into");
         return;
     };
+    if let Some(why) = crate::ui::hammer::short_of(
+        t,
+        &core.piece_defs,
+        core.piece_defs_have,
+        material,
+        &core.catalog,
+        &core.inv,
+    ) {
+        toast.warn(why);
+        return;
+    }
     let (cx, cz, level, loc) = (t.cx, t.cz, t.level, t.loc);
     send(net, toast, "upgrade", |buf| {
         protocol::encode_action_upgrade(cx, cz, level, loc, material, buf)
@@ -1784,6 +1952,12 @@ fn repair_near(net: &Net, near: &Option<Target>, toast: &mut Toast) -> bool {
 /// client carries no fuse table and inventing one would be a countdown that
 /// disagrees with the charge.
 fn throw_near(net: &Net, near: &Option<Target>, toast: &mut Toast) {
+    let core = &net.session.core;
+    let held = core.inv[(net.sel as usize).min(core.inv.len() - 1)];
+    if crate::ui::hold::only_thrown(&core.catalog, held) {
+        toast.warn("hold left click to throw it");
+        return;
+    }
     let Some(t) = near else {
         toast.warn("nothing to plant one on");
         return;
@@ -1965,8 +2139,38 @@ fn take_or_pull(
                 core.interp.sample(id, at, &mut rs).then_some((rs.x, rs.z))
             }
         },
-        |g| lying.is_none_or(|r| r((g.qx, g.qy, g.qz), g.dir)),
+        // A lit grenade is in nobody's reach (`GroundItems::in_reach`).
+        |g| {
+            !core.catalog.row(g.item as usize).live(g.cond)
+                && lying.is_none_or(|r| r((g.qx, g.qy, g.qz), g.dir))
+        },
     );
     pick.stamp_teaches(&core.research);
     pick
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// One press of Esc is one thing: the pad shuts and the Esc menu never
+    /// hears of it. With no pad up the press is left for the menu.
+    #[test]
+    fn esc_shuts_the_keypad_and_is_spent() {
+        let mut w = World::new();
+        w.init_resource::<Pad>();
+        let press = |w: &mut World| {
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(KeyCode::Escape);
+            w.insert_resource(keys);
+            w.run_system_once(pad_escape).expect("runs");
+            w.resource::<ButtonInput<KeyCode>>()
+                .just_pressed(KeyCode::Escape)
+        };
+        w.resource_mut::<Pad>().0.open(1, 2, 0, 3);
+        assert!(!press(&mut w), "spent on the pad");
+        assert!(!w.resource::<Pad>().0.is_open());
+        assert!(press(&mut w), "and the next is the menu's");
+    }
 }

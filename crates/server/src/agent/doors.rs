@@ -6,7 +6,8 @@
 //! door for what stands round it, so the last steps are walked, stepping
 //! round what is in the way.
 //!
-//! Which door: the nearest one near where it is going, when the route says
+//! Which door: from outside, one that opens on open ground ([`way_in`]);
+//! further in, the nearest one near where it is going, when the route says
 //! there is no way there ([`nearest_door`]); the nearest one after a
 //! teammate on the other side of a wall ([`walled_between`],
 //! [`Leave::after`]); and out of a teammate's base before a walk into the
@@ -29,8 +30,10 @@ use sim_core::build::{
 };
 use sim_core::collide::ColIndex;
 use sim_core::deploy::{
-    ARCH_DOOR, ARCH_GARAGE_DOOR, REFUSE_D_AUTH_FULL, REFUSE_D_LOCKOUT, REFUSE_D_OWNER,
+    ARCH_DOOR, ARCH_DOUBLE_DOOR, ARCH_GARAGE_DOOR, REFUSE_D_AUTH_FULL, REFUSE_D_LOCKOUT,
+    REFUSE_D_OWNER,
 };
+use sim_core::input::BTN_JUMP;
 use sim_core::limits::TICK_HZ;
 use sim_core::movement::{POS_XZ_Q, POS_Y_Q};
 use sim_core::terrain::Haven;
@@ -62,6 +65,9 @@ pub const HOP_STAGE_TICKS: u32 = 15 * TICK_HZ;
 /// Closer than its best by this much is progress on the walk up, which
 /// restarts that stage's clock.
 const HOP_PROGRESS_M: f32 = 0.5;
+/// A door opens on open ground when nothing built stands this far straight
+/// out from it: past an airlock's far wall.
+const OPEN_GROUND_M: f32 = 4.0;
 /// Doors one delivery goes through on the way in, at most.
 pub const MAX_DOORS: usize = 4;
 /// Presses that came to nothing before the delivery gives up.
@@ -143,6 +149,37 @@ fn doorway(cols: &ColIndex, at: OpAddr) -> ([f32; 2], [f32; 2]) {
         [0.0, 1.0]
     };
     ([ax, az], n)
+}
+
+/// Does the doorway's floor stand over the feet by more than they step up?
+/// The way in is a jump then: a plot that falls away toward the door has a
+/// sill a body can drop out of and not walk back over.
+pub fn sill_over(
+    core: &ClientCore,
+    seed: u64,
+    haven: &Haven,
+    body: &EntityState,
+    at: OpAddr,
+) -> bool {
+    let cols = core.pieces.cols();
+    let floor = match sim_core::deploy::posed_insert(cols, at.cx, at.cz, at.level, at.loc) {
+        Some(p) => p.floor_y,
+        None => {
+            let plate = cols.plate(at.cx, at.cz).unwrap_or(0);
+            sim_core::build::column_floor_y(seed, haven, at.cx, at.cz, plate)
+                + sim_core::build::level_y(at.level)
+        }
+    };
+    floor - body.qy as f32 * POS_Y_Q > crate::agent::site::SILL_MAX_M
+}
+
+/// A walk up to and through a doorway, jumping when its sill is `over` the
+/// feet.
+pub fn up_sill(mut walk: Intent, over: bool) -> Intent {
+    if over {
+        walk.buttons |= BTN_JUMP;
+    }
+    walk
 }
 
 impl Hop {
@@ -364,7 +401,7 @@ impl Doors {
                 ..Intent::IDLE
             };
             if tick.wrapping_sub(since) >= HOLD_TICKS
-                && hands.settled()
+                && hands.settled_on_point()
                 && e_picks_by(core, x, z, hands.view().0, at, PRESS_SLACK_M)
             {
                 return Through::Enter(at, code, intent);
@@ -405,7 +442,7 @@ impl Doors {
                         *tries = tries.saturating_add(1);
                     }
                     if tick.wrapping_sub(h.since) >= HOLD_TICKS
-                        && hands.settled()
+                        && hands.settled_on_point()
                         && e_picks_by(core, x, z, hands.view().0, door, PRESS_SLACK_M)
                     {
                         Through::Use(door, intent)
@@ -481,7 +518,8 @@ impl Doors {
                     } else {
                         h.on_line(-2.0 * HOP_PAST_M)
                     };
-                    Through::Go(h.straight_to(to, x, z, tick))
+                    let up = past < 0.0 && sill_over(core, seed, haven, body, door);
+                    Through::Go(up_sill(h.straight_to(to, x, z, tick), up))
                 }
             }
             Stage::Shut => match (door_open(core, door), h.sent) {
@@ -519,7 +557,7 @@ pub fn nearest_door(
         if u16::from(d.row) >= have
             || !matches!(
                 core.deploy_defs.defs[usize::from(d.row)].arch,
-                ARCH_DOOR | ARCH_GARAGE_DOOR
+                ARCH_DOOR | ARCH_DOUBLE_DOOR | ARCH_GARAGE_DOOR
             )
             || !sim_core::deploy::is_edge_loc(d.loc)
             || door_level(core, d) != Some(level)
@@ -544,6 +582,144 @@ pub fn nearest_door(
     best.map(|b| b.1)
 }
 
+/// How far off a doorway's line a body stands to be out of it: clear of the
+/// leaf and the jambs, and a box in the room behind it.
+const OUT_OF_DOOR_M: f32 = 0.7;
+/// Nearer its line than this, it stands on the sill.
+const SILL_M: f32 = 0.3;
+
+/// The step off a doorway for a body that would otherwise stop in one: to the
+/// side it is on, or, on the sill itself, the side `goal` is on. Crafting there, a crewmate slid into the
+/// wall beside the door on its way out, came out of it behind the cupboard,
+/// and starved in there with another who did the same.
+pub fn off_the_sill(core: &ClientCore, goal: [f32; 2], x: f32, z: f32) -> Option<Intent> {
+    let door = nearest_door(core, [x, z], 2.0 * OUT_OF_DOOR_M, 0, &[], x, z)?;
+    let (mid, n) = doorway(core.pieces.cols(), door);
+    let along = |p: [f32; 2]| (p[0] - mid[0]) * n[0] + (p[1] - mid[1]) * n[1];
+    let from = along([x, z]);
+    let to = if from.abs() < SILL_M {
+        along(goal)
+    } else {
+        from
+    };
+    let way = if to < 0.0 { -1.0 } else { 1.0 };
+    let across = ((x - mid[0]) * n[1] - (z - mid[1]) * n[0]).abs();
+    (from.abs() < OUT_OF_DOOR_M && across < OUT_OF_DOOR_M)
+        .then(|| Intent::walk(yaw_toward(n[0] * way, n[1] * way)))
+}
+
+/// From outside a base, the way in to `goal` behind its walls: the nearest
+/// door near it that opens on open ground. Asked before any walk at the goal
+/// itself, which ends at the wall nearest it (the route's metre grid cannot
+/// tell the wall's two sides apart there) and wears itself out on it. `None`
+/// with nothing in the way, or no such door.
+pub fn way_in(
+    core: &ClientCore,
+    goal: [f32; 2],
+    skip: &[Option<OpAddr>],
+    x: f32,
+    z: f32,
+) -> Option<OpAddr> {
+    if !walled_between(core, [x, z], goal) {
+        return None;
+    }
+    // Only so many doors stand near one goal: each that opens inward is
+    // passed over for the next.
+    let mut skips = [None; 4 * MAX_DOORS];
+    let n = skip.len().min(2 * MAX_DOORS);
+    skips[..n].copy_from_slice(&skip[..n]);
+    for slot in n..skips.len() {
+        let door = nearest_door(core, goal, HOP_M, 0, &skips, x, z)?;
+        let (mid, normal) = doorway(core.pieces.cols(), door);
+        if opens_out(core, mid, facing(mid, normal, goal, -1.0)) {
+            return Some(door);
+        }
+        skips[slot] = Some(door);
+    }
+    None
+}
+
+/// The doorway's normal, pointing to `to`'s side of it, or for `way` -1 to
+/// the other.
+fn facing(mid: [f32; 2], normal: [f32; 2], to: [f32; 2], way: f32) -> [f32; 2] {
+    let side = (to[0] - mid[0]) * normal[0] + (to[1] - mid[1]) * normal[1];
+    let k = if side >= 0.0 { way } else { -way };
+    [normal[0] * k, normal[1] * k]
+}
+
+/// Nothing built stands straight out from the doorway at `mid`, `dir` ways.
+fn opens_out(core: &ClientCore, mid: [f32; 2], dir: [f32; 2]) -> bool {
+    let at = |m: f32| [mid[0] + dir[0] * m, mid[1] + dir[1] * m];
+    !walled_between(core, at(HOP_STAND_M), at(OPEN_GROUND_M))
+}
+
+/// From inside a base, the way out: of the doors within `within` it can walk
+/// up to and has not been through, one that opens on open ground, else the
+/// nearest. The nearest alone took a body in an airlock back into the room
+/// it had come out of, and there it stayed.
+fn way_out(
+    core: &ClientCore,
+    skip: &[Option<OpAddr>; MAX_DOORS],
+    within: f32,
+    x: f32,
+    z: f32,
+) -> Option<OpAddr> {
+    let mut skips = [None; 4 * MAX_DOORS];
+    skips[..MAX_DOORS].copy_from_slice(skip);
+    let mut best = None;
+    for slot in MAX_DOORS..skips.len() {
+        let Some(door) = nearest_door(core, [x, z], within, 0, &skips, x, z) else {
+            break;
+        };
+        skips[slot] = Some(door);
+        let (mid, normal) = doorway(core.pieces.cols(), door);
+        let near = facing(mid, normal, [x, z], 1.0);
+        let stand = [
+            mid[0] + near[0] * HOP_STAND_M,
+            mid[1] + near[1] * HOP_STAND_M,
+        ];
+        if walled_between(core, [x, z], stand) {
+            continue;
+        }
+        if opens_out(core, mid, [-near[0], -near[1]]) {
+            return Some(door);
+        }
+        best = best.or(Some(door));
+    }
+    best.or_else(|| nearest_door(core, [x, z], within, 0, skip, x, z))
+}
+
+/// Doors whose doorways stand within `within` of `around`, on any storey:
+/// what a bug report's trace counts round a goal that came to nothing
+/// (`agent::trace`).
+pub fn doors_near(core: &ClientCore, around: [f32; 2], within: f32) -> u8 {
+    let have = core.deploy_defs_have.min(core.deploy_defs.def_count);
+    let n = core
+        .deploys
+        .entries()
+        .iter()
+        .filter(|d| {
+            u16::from(d.row) < have
+                && matches!(
+                    core.deploy_defs.defs[usize::from(d.row)].arch,
+                    ARCH_DOOR | ARCH_DOUBLE_DOOR | ARCH_GARAGE_DOOR
+                )
+                && sim_core::deploy::is_edge_loc(d.loc)
+        })
+        .filter(|d| {
+            let at = OpAddr {
+                cx: d.cx,
+                cz: d.cz,
+                level: d.level,
+                loc: d.loc,
+            };
+            let ([ax, az], _) = doorway(core.pieces.cols(), at);
+            (ax - around[0]).hypot(az - around[1]) <= within
+        })
+        .count();
+    n.min(usize::from(u8::MAX)) as u8
+}
+
 /// The storey a door hangs on: its address's, or for a doorway the grid
 /// cannot name, the doorway piece's — the address spells its id, level bits
 /// and all. `None` for a door whose doorway the mirror does not hold.
@@ -557,10 +733,39 @@ fn door_level(core: &ClientCore, d: &sim_core::deploy::DeployRec) -> Option<u8> 
     }
 }
 
+/// Walls on every side of `at`, any door in them shut.
+pub fn indoors(core: &ClientCore, at: [f32; 2]) -> bool {
+    [[1.0, 0.2], [-1.0, -0.2], [0.2, 1.0], [-0.2, -1.0f32]]
+        .iter()
+        .all(|d| walled_between(core, at, [at[0] + d[0] * 12.0, at[1] + d[1] * 12.0]))
+}
+
 /// A wall, or a doorway with its door shut, stands across the ground-floor
 /// line from `a` to `b`: one with a teammate a few metres off, but on the
 /// other side of it.
 pub fn walled_between(core: &ClientCore, a: [f32; 2], b: [f32; 2]) -> bool {
+    stands_between(core, a, b, |door| door == Some(false))
+}
+
+/// Walls round `at` with no hole in them its lines out find: a doorway has
+/// its door hung, open or shut.
+pub fn unbroken(core: &ClientCore, at: [f32; 2]) -> bool {
+    (0..16u16).all(|k| {
+        // Off the grid's own lines, which run into corners.
+        let (fx, fz) = yaw_dir((k << 12) + 0x300);
+        let out = [at[0] + fx * 12.0, at[1] + fz * 12.0];
+        stands_between(core, at, out, |door| door.is_some())
+    })
+}
+
+/// [`walled_between`], with what counts of a doorway given its door: none,
+/// or whether it is open.
+fn stands_between(
+    core: &ClientCore,
+    a: [f32; 2],
+    b: [f32; 2],
+    counts: impl Fn(Option<bool>) -> bool,
+) -> bool {
     let have = core.piece_defs_have;
     core.pieces.entries().iter().any(|r| {
         if r.level != 0 || u16::from(r.row) >= have {
@@ -601,7 +806,7 @@ pub fn walled_between(core: &ClientCore, a: [f32; 2], b: [f32; 2]) -> bool {
         if matches!(shape, SHAPE_DOORWAY | SHAPE_FRAME) {
             let (cx, cz, level, loc) = r.target();
             let addr = OpAddr { cx, cz, level, loc };
-            door_open(core, addr) == Some(false)
+            counts(door_open(core, addr))
         } else {
             true
         }
@@ -696,7 +901,7 @@ impl Leave {
         if usize::from(self.n) >= MAX_DOORS {
             return false;
         }
-        match nearest_door(core, [x, z], within, 0, &self.passed, x, z) {
+        match way_out(core, &self.passed, within, x, z) {
             Some(door) => {
                 self.doors.begin(door, core.pieces.cols(), x, z, tick);
                 true
@@ -767,6 +972,9 @@ impl Leave {
                 self.failed = Some((tick, at, why));
                 self.doors.clear();
                 self.held = Some(tick);
+                // The next try may need a door this one went through.
+                self.passed = [None; MAX_DOORS];
+                self.n = 0;
                 None
             }
             step => Some(step),
@@ -804,8 +1012,103 @@ impl Leave {
         }
         if !self.through_nearest(core, body, LEAVE_M, tick) {
             self.held = Some(tick);
+            self.passed = [None; MAX_DOORS];
+            self.n = 0;
             return None;
         }
         self.going(core, seed, haven, body, hands, route, code, tick)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sim_core::build::{PieceRec, SHAPE_WALL};
+    use sim_core::deploy::{DeployContent, DeployRec};
+
+    /// A body on a door's sill steps off it, toward where it is going; one
+    /// clear of it, or beside it, stays where it is.
+    #[test]
+    fn a_body_does_not_stop_in_a_doorway() {
+        let mut core = Box::new(ClientCore::new(1, 1, 0));
+        core.deploy_defs.defs[0].arch = ARCH_DOOR;
+        core.deploy_defs.defs[0].hp = 100;
+        (core.deploy_defs.def_count, core.deploy_defs_have) = (1, 1);
+        let rec = sim_core::deploy::DeployRec {
+            cx: 100,
+            cz: 100,
+            loc: sim_core::build::LOC_EDGE_ZLO,
+            ..Default::default()
+        };
+        let mut buf = [0u8; protocol::event::MAX_EVENT_MSG_BYTES];
+        let n = protocol::event::encode_event_deploy_placed(&rec, &mut buf).unwrap();
+        core.on_stream(&buf[..n]).unwrap();
+        let (x, z) = sim_core::build::anchor(100, 100, rec.loc);
+        let step = |goal: f32, dx: f32, dz: f32| {
+            off_the_sill(&core, [x, z + goal], x + dx, z + dz).and_then(|i| i.travel)
+        };
+        assert_eq!(step(5.0, 0.0, 0.1), Some(yaw_toward(0.0, 1.0)));
+        assert_eq!(step(-5.0, 0.0, 0.1), Some(yaw_toward(0.0, -1.0)));
+        assert_eq!(step(5.0, 0.0, -0.5), Some(yaw_toward(0.0, -1.0)));
+        assert_eq!(step(5.0, 0.0, 1.0), None);
+        assert_eq!(step(5.0, 1.0, 0.1), None);
+    }
+
+    /// A room is whole with its door open or shut, and is not with the door
+    /// or a wall gone.
+    #[test]
+    fn a_hole_in_the_walls_is_told_from_an_open_door() {
+        const SEED: u64 = 7;
+        let haven = sim_core::terrain::haven(SEED);
+        let whole = |walls: usize, door: Option<bool>| {
+            let mut core = Box::new(ClientCore::new(SEED, 1, 0));
+            let mut buf = [0; protocol::MAX_EVENT_MSG_BYTES];
+            let dc = DeployContent::probe_fixture();
+            let (n, _) = protocol::encode_event_deploy_defs(&dc, 0, 0, &mut buf).unwrap();
+            core.on_stream(&buf[..n]).unwrap();
+            core.piece_defs.piece_count = 2;
+            core.piece_defs.pieces[0].shape = SHAPE_DOORWAY;
+            core.piece_defs.pieces[1].shape = SHAPE_WALL;
+            core.piece_defs_have = 2;
+            let edges = [
+                (682, 682, LOC_EDGE_ZLO),
+                (682, 682, LOC_EDGE_XLO),
+                (683, 682, LOC_EDGE_XLO),
+                (682, 683, LOC_EDGE_ZLO),
+            ];
+            for (i, (cx, cz, loc)) in edges.into_iter().take(1 + walls).enumerate() {
+                let piece = PieceRec {
+                    cx,
+                    cz,
+                    loc,
+                    row: u8::from(i > 0),
+                    id: 1 + i as u32,
+                    bld: 1,
+                    sock: sim_core::sock::from_grid(682, 682, cx, cz, loc).unwrap(),
+                    ..Default::default()
+                };
+                let frame = sim_core::build::grid_frame(SEED, &haven, 682, 682);
+                let n = protocol::event::encode_event_piece_placed(&piece, &frame, &mut buf);
+                core.on_stream(&buf[..n.unwrap()]).unwrap();
+            }
+            if let Some(open) = door {
+                let door = DeployRec {
+                    cx: 682,
+                    cz: 682,
+                    loc: LOC_EDGE_ZLO,
+                    row: 2,
+                    open,
+                    ..DeployRec::default()
+                };
+                let n = protocol::encode_event_deploy_placed(&door, &mut buf).unwrap();
+                core.on_stream(&buf[..n]).unwrap();
+            }
+            let (x, z) = sim_core::deploy::cell_center(682, 682);
+            assert_eq!(core.pieces.entries().len(), 1 + walls);
+            unbroken(&core, [x + 0.3, z - 0.4])
+        };
+        assert!(whole(3, Some(false)) && whole(3, Some(true)));
+        assert!(!whole(3, None), "its door is gone");
+        assert!(!whole(2, Some(false)), "a wall is gone");
     }
 }

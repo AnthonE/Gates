@@ -17,10 +17,10 @@ use protocol::{
 use sim_core::build::{BuildContent, PieceRec, Pieces};
 use sim_core::collide::{ColIndex, Part};
 use sim_core::craft::CraftContent;
-use sim_core::deploy::{BagAnchor, DeployContent, DeployRec, BAG_CAP};
+use sim_core::deploy::{box_key, box_slots, BagAnchor, DeployContent, DeployRec, BAG_CAP};
 use sim_core::gather::{cell_key, ItemStack, NO_CELL, NO_ITEM};
 use sim_core::input::InputFrame;
-use sim_core::inventory::{CONT_SELF, CONT_WEAR};
+use sim_core::inventory::{slots_in, CONT_BOX, CONT_SELF, CONT_WEAR};
 use sim_core::limits::{
     CRAFT_QUEUE, HEARTH_STOCK_ROWS, HOTBAR_SLOTS, INV_SLOTS, MAX_BACKPACKS, MAX_BOXES, MAX_DEPLOYS,
     MAX_GROUND_ITEMS, MAX_PLANTS, MAX_SLOT_LIVES, MAX_SPENT_ARROWS, WEAR_SLOTS,
@@ -412,6 +412,17 @@ pub const APPLIED2_GITEMS: u32 = 1 << 6;
 /// — re-read `lodged()`. Raised on a reset too, for `APPLIED2_GITEMS`'
 /// reason: an empty reset is the message that the last one came out.
 pub const APPLIED2_LODGED: u32 = 1 << 11;
+
+/// What `pop_beacon_event` says of an announced slot (`sim_core::beacon`):
+/// its plane is on the way, its crate is down (or the coffer has begun to
+/// count), the crate is open, it is over, the coffer is about to open.
+pub const BEACON_COMING: u8 = 0;
+pub const BEACON_LANDED: u8 = 1;
+pub const BEACON_OPEN: u8 = 2;
+pub const BEACON_GONE: u8 = 3;
+pub const BEACON_SOON: u8 = 4;
+/// How long before a coffer opens [`BEACON_SOON`] is said.
+const SOON_TICKS: u64 = 60 * sim_core::limits::TICK_HZ as u64;
 
 /// The world's sky/clock record changed (`EventMsg::Env`, weather v0) —
 /// re-read `env`. A level, not a ring: only the latest record means
@@ -1269,8 +1280,16 @@ impl ClientCore {
         id != 0 && self.agents.get(protocol::player_id_slot(id)) == Some(&id)
     }
 
+    /// Every player that declared itself an agent, one a slot; a mark may
+    /// outlive its player's connection until the slot is taken again.
+    pub fn agents(&self) -> impl Iterator<Item = u32> + '_ {
+        self.agents.iter().copied().filter(|&id| id != 0)
+    }
+
     /// The player agent `id` serves, a person on its team (`EventMsg::Crew`,
-    /// v154): what its nametag names as `crew of`. `None` for nobody.
+    /// v154): what its nametag names as `crew of`. `None` for nobody, and
+    /// for an agent whose commander is away, off its team or an agent (the
+    /// shard sends 0 for each), which still obeys only that commander.
     pub fn crew_of(&self, id: u32) -> Option<u32> {
         self.crews
             .get(protocol::player_id_slot(id))
@@ -1283,6 +1302,57 @@ impl ClientCore {
     /// [`protocol::TeamView::NONE`] until it has.
     pub fn team(&self) -> &protocol::TeamView {
         &self.team
+    }
+
+    /// Each teammate's map marks as they last sent them (`EventMsg::
+    /// TeamPins`, v157): whose, and the set. Only a mate on the team now
+    /// with at least one mark; never your own.
+    pub fn team_pins(&self) -> impl Iterator<Item = (u32, &protocol::PinSet)> + '_ {
+        self.team_pins
+            .iter()
+            .filter(|(id, pins)| *id != 0 && pins.n > 0 && self.is_teammate(*id))
+            .map(|(id, pins)| (*id, pins))
+    }
+
+    /// Keep teammate `from`'s set in place of the one before; an empty set
+    /// clears their row. The shard relays only a mate's, so one from a
+    /// player this team view has not caught up with yet is kept, and the
+    /// next view prunes it if they never join (`prune_team_pins`).
+    fn apply_team_pins(&mut self, from: u32, pins: protocol::PinSet) {
+        if from == 0 || from == self.player_id {
+            return;
+        }
+        let rows = &mut self.team_pins;
+        let theirs = rows.iter().position(|(id, _)| *id == from);
+        if pins.n == 0 {
+            if let Some(at) = theirs {
+                rows[at] = (0, protocol::PinSet::NONE);
+                self.team_pins_gen = self.team_pins_gen.wrapping_add(1);
+            }
+            return;
+        }
+        let at = theirs
+            .or_else(|| rows.iter().position(|(id, _)| *id == 0))
+            .or_else(|| rows.iter().position(|(id, _)| !self.team.has(*id)));
+        if let Some(at) = at {
+            rows[at] = (from, pins);
+            self.team_pins_gen = self.team_pins_gen.wrapping_add(1);
+        }
+    }
+
+    /// Forget the marks of anyone no longer on the team, as a new team view
+    /// lands: a mate who left, was kicked, or a team you left.
+    fn prune_team_pins(&mut self) {
+        let mut moved = false;
+        for row in self.team_pins.iter_mut() {
+            if row.0 != 0 && !self.team.has(row.0) {
+                *row = (0, protocol::PinSet::NONE);
+                moved = true;
+            }
+        }
+        if moved {
+            self.team_pins_gen = self.team_pins_gen.wrapping_add(1);
+        }
     }
 
     /// Auto turret `key` as the shard last told this client
@@ -1525,8 +1595,8 @@ fn burns(defs: &DeployContent, have: u16, row: u8) -> bool {
         && sim_core::oven::OvenState::arch_heats(defs.defs[row as usize].arch)
 }
 
-/// The archetype of a solid (movement-blocking) deploy row, or `None` —
-/// `is_door`'s twin for the collision index's solid nibbles (deploy
+/// The archetype of a free-placed deploy row (one `deploy::solid_pose`
+/// files in the collision index), or `None` — `is_door`'s twin (deploy
 /// collision v0). Same `have` gate, same consequence: a row that has not
 /// dripped yet blocks nothing, and the defs-arrival handler re-derives.
 /// Until then prediction under-blocks and the server corrects — the
@@ -1536,7 +1606,7 @@ fn solid_arch(defs: &DeployContent, have: u16, row: u8) -> Option<u8> {
         return None;
     }
     let arch = defs.defs[row as usize].arch;
-    sim_core::deploy::solid_vol(arch).map(|_| arch)
+    sim_core::footprint::half_foot(arch).map(|_| arch)
 }
 
 /// What `on_datagram` did with the bytes (the bridge's status code).
@@ -1768,9 +1838,9 @@ pub struct ClientCore {
     /// arrival order.
     pub cont_kind: u8,
     pub cont_handle: u32,
-    /// The open container's slots. Sized to the widest container; a box
-    /// fills the first `BOX_SLOTS` and the rest stay empty, which is what
-    /// the server's shadow holds too.
+    /// The open container's slots. Sized to the widest container; the ones
+    /// past what is open ([`Self::open_width`]) stay empty, which is what the
+    /// server's shadow holds too.
     pub cont: [ItemStack; INV_SLOTS],
     /// **What this player is wearing** — a second container view, fed by
     /// its own stream and never by the one above.
@@ -1800,6 +1870,10 @@ pub struct ClientCore {
     /// `scatter` needs it for every cell. Join-time cost, never a frame's.
     scatter_table: ScatterTable,
     haven: Haven,
+    /// This wipe's outbreaks of the Verdigris, from the welcome's salt: what
+    /// the map draws. None until whoever holds the welcome sets them
+    /// (`render::blight` keeps its own).
+    pub outbreaks: sim_core::blight::Plan,
     /// Boxed: 24 kB of fixed capacity against wasm's 1 MB shadow stack.
     slot_cache: Box<SlotCache>,
     pub catalog: ItemCatalog,
@@ -1843,6 +1917,13 @@ pub struct ClientCore {
     team: protocol::TeamView,
     /// Bumped on every `Team`, so a renderer redraws only when it moved.
     pub team_gen: u32,
+    /// Teammates' map marks (`EventMsg::TeamPins`, v157), one row a mate:
+    /// their id (0 for an empty row) and their set. Read with
+    /// [`Self::team_pins`].
+    team_pins: [(u32, protocol::PinSet); protocol::TEAM_MAX],
+    /// Bumped whenever a mate's marks arrive or go, so the map redraws them
+    /// only then.
+    pub team_pins_gen: u32,
     /// The vending machines this client was told about (`EventMsg::Shop`,
     /// v118), newest kept: a machine's slot is reused for it, else an empty
     /// one, else the one told longest ago. Read with [`Self::shop_offers`].
@@ -1974,6 +2055,29 @@ pub struct ClientCore {
     /// by)` per lock solved — read once in `render/feed.rs`.
     arc_texts: crate::arc::Ring<(u8, u8, u8), TOAST_RING>,
     mech_solves: crate::arc::Ring<(u8, u32), TOAST_RING>,
+    /// `(healer, item)` per heal another player landed on this body
+    /// (`EventMsg::Healed`, v157) — drop-oldest, read once in
+    /// `render/feed.rs`.
+    healed_by: crate::arc::Ring<(u32, u16), TOAST_RING>,
+    /// `(healed, item)` per heal this body landed on another player (the
+    /// same `EventMsg::Healed`, told to the healer) — read once in
+    /// `render/feed.rs`.
+    heals_given: crate::arc::Ring<(u32, u16), TOAST_RING>,
+    /// The giver per sleeping bag a teammate gave this player
+    /// (`EventMsg::BagGiven`, v157) — read once in `render/feed.rs`.
+    bags_given: crate::arc::Ring<u32, TOAST_RING>,
+    /// The island's announced things (`EventMsg::Beacon`, v159), a slot per
+    /// kind; `beacon_down` is whether each one's crate has touched down on
+    /// this client's clock.
+    pub beacons: [Option<protocol::WireBeacon>; sim_core::limits::MAX_BEACONS],
+    beacon_down: [bool; sim_core::limits::MAX_BEACONS],
+    coffer_soon: bool,
+    /// While the coffer's slot is empty, the tick it can next be forced
+    /// (`sim_core::beacon::coffer_cold`).
+    pub coffer_cold: u32,
+    /// `(slot, BEACON_*)` as each comes, lands, opens and goes — drop-oldest,
+    /// read once in `render/feed.rs`.
+    beacon_events: crate::arc::Ring<(u8, u8), TOAST_RING>,
     swipe_refusals: [(u8, u8); REFUSAL_RING],
     swipe_refusal_head: usize,
     swipe_refusal_len: usize,
@@ -2228,6 +2332,9 @@ pub struct ClientCore {
     /// Until when you are hostile, the low 32 bits of the server tick
     /// (`EventMsg::Hostile`); 0 when you are not. See [`Self::hostile_left`].
     pub hostile_until: u32,
+    /// Whose ground you stand on (`EventMsg::Claim`), `(yours, blocked)`.
+    /// Where the BODY stands: the ghost's ground can be metres away.
+    pub claim: (bool, bool),
     /// THE GATE's respawn point (`EventMsg::GateSpawn`): 0 while locked,
     /// else the low 32 bits of the tick it is next free. See
     /// [`Self::gate_spawn_left`].
@@ -2456,7 +2563,7 @@ pub struct ClientCore {
     pub charge_deploy: bool,
     /// The last stock ack: hearth address, rows `(item, units, bill)` —
     /// `bill` being what one upkeep period charges in that material — and
-    /// the live row count.
+    /// the live row count. No rows: that hearth is not yours any more.
     pub stock_addr: (u16, u16, u8),
     pub stock: [(u16, u32, u32); HEARTH_STOCK_ROWS],
     pub stock_count: u8,
@@ -2532,6 +2639,7 @@ impl ClientCore {
             harvested: HarvestedSet::new(),
             scatter_table: ScatterTable::alpha_default(),
             haven,
+            outbreaks: sim_core::blight::Plan::default(),
             slot_cache: Box::new(SlotCache::new()),
             catalog: ItemCatalog::EMPTY,
             item_descs: Box::new(protocol::ItemDescs::EMPTY),
@@ -2550,6 +2658,8 @@ impl ClientCore {
             crews: vec![(0, 0); sim_core::limits::MAX_PLAYERS].into_boxed_slice(),
             team: protocol::TeamView::NONE,
             team_gen: 0,
+            team_pins: [(0, protocol::PinSet::NONE); protocol::TEAM_MAX],
+            team_pins_gen: 0,
             shops: [protocol::ShopView::default(); SHOP_VIEWS],
             shop_told: [0; SHOP_VIEWS],
             shop_gen: 0,
@@ -2661,6 +2771,7 @@ impl ClientCore {
             brew_min: [0; sim_core::exposure::BREW_KINDS],
             air_read: false,
             hostile_until: 0,
+            claim: (false, false),
             gate_spawn_at: 0,
             wounded_fact: None,
             recovered_fact: None,
@@ -2770,6 +2881,14 @@ impl ClientCore {
             lore: Box::default(),
             arc_texts: Default::default(),
             mech_solves: Default::default(),
+            healed_by: Default::default(),
+            heals_given: Default::default(),
+            bags_given: Default::default(),
+            beacons: [None; sim_core::limits::MAX_BEACONS],
+            beacon_down: [false; sim_core::limits::MAX_BEACONS],
+            coffer_soon: false,
+            coffer_cold: 0,
+            beacon_events: Default::default(),
             swipe_refusals: [(0, 0); REFUSAL_RING],
             swipe_refusal_head: 0,
             swipe_refusal_len: 0,
@@ -2816,6 +2935,14 @@ impl ClientCore {
     /// divergence one store over, in a shape a player walks up to.
     pub fn ground_items(&self) -> &[WireGItem] {
         self.gitems.entries()
+    }
+
+    /// The thrown grenades lying with their fuses burning
+    /// (`GroundItemRec::lit`), which are nobody's to pick up.
+    pub fn lit_grenades(&self) -> impl Iterator<Item = &WireGItem> {
+        self.ground_items()
+            .iter()
+            .filter(|g| self.catalog.row(g.item as usize).live(g.cond))
     }
 
     /// The arrows standing in bodies — which body, and where in it and which
@@ -3126,6 +3253,7 @@ impl ClientCore {
                 ceiling_len,
                 boost_knob,
                 boost_pct,
+                convoy_every,
             } => {
                 self.arc.count = total.min(sim_core::limits::MAX_WORKS as u8);
                 if let Some(w) = self.arc.works.get_mut(index as usize) {
@@ -3139,6 +3267,7 @@ impl ClientCore {
                     w.ceiling_len = ceiling_len;
                     w.boost_knob = boost_knob;
                     w.boost_pct = boost_pct;
+                    w.convoy_every = convoy_every;
                 }
                 self.arc.gen = self.arc.gen.wrapping_add(1);
             }
@@ -3263,6 +3392,7 @@ impl ClientCore {
                 self.lore.gen = self.lore.gen.wrapping_add(1);
             }
             EventMsg::Hostile { until } => self.hostile_until = until,
+            EventMsg::Claim { yours, blocked } => self.claim = (yours, blocked),
             EventMsg::SwipeRefused { code, door } => {
                 if self.swipe_refusal_len == REFUSAL_RING {
                     self.swipe_refusal_head = (self.swipe_refusal_head + 1) % REFUSAL_RING;
@@ -3305,7 +3435,9 @@ impl ClientCore {
             EventMsg::Team(view) => {
                 self.team = view;
                 self.team_gen = self.team_gen.wrapping_add(1);
+                self.prune_team_pins();
             }
+            EventMsg::TeamPins { from, pins } => self.apply_team_pins(from, pins),
             EventMsg::Turret(view) => {
                 self.turret = view;
                 self.turret_gen = self.turret_gen.wrapping_add(1);
@@ -3492,9 +3624,13 @@ impl ClientCore {
                 total,
                 first,
                 count,
+                repair_pct,
                 rows,
             } => {
                 self.recipes.recipe_count = total as u16;
+                // The item repair price (v157), the item card's quote
+                // (`craft::repair_cost`).
+                self.recipes.repair_pct = repair_pct;
                 for (i, row) in rows.iter().enumerate().take(count as usize) {
                     self.recipes.recipes[first as usize + i] = *row;
                 }
@@ -3538,7 +3674,10 @@ impl ClientCore {
                     // A broadcast is a placement HAPPENING; only it rings
                     // (see `placed`). The walk's tail batch carrying the
                     // same record fails the insert above and stays silent.
-                    self.push_placed(rec.cx, rec.cz, rec.level, rec.loc, false);
+                    // Named as every other event names it, so a reader can
+                    // find a piece the grid cannot name.
+                    let (cx, cz, level, loc) = rec.target();
+                    self.push_placed(cx, cz, level, loc, false);
                     flags |= APPLIED_PIECES;
                 }
             }
@@ -3670,8 +3809,9 @@ impl ClientCore {
                 // predicted body is the death position, and the server
                 // stands the bag at the body it killed, so the first drop
                 // since this death that lands beside it is this body's.
-                // The corpse (`BAG_KIND_BODY`) drops beside it and is not it.
-                if self.own_bag_pending && self.dead && kind != protocol::BAG_KIND_BODY {
+                // The corpse, or an animal's carcass, drops beside it and is
+                // not it: a body that died with nothing leaves no pack.
+                if self.own_bag_pending && self.dead && kind == protocol::BAG_KIND_PACK {
                     let dx = (qx - self.predict.body.qx) as f32 * POS_XZ_Q;
                     let dz = (qz - self.predict.body.qz) as f32 * POS_XZ_Q;
                     if dx * dx + dz * dz <= OWN_BAG_NEAR_M * OWN_BAG_NEAR_M {
@@ -4316,6 +4456,16 @@ impl ClientCore {
             } => {
                 self.assist = (helper, target, ticks);
             }
+            EventMsg::Beacon {
+                index,
+                beacon,
+                cold,
+            } => {
+                if index as usize == sim_core::beacon::BEACON_COFFER {
+                    self.coffer_cold = cold;
+                }
+                self.set_beacon(index as usize, beacon);
+            }
             EventMsg::Env(env) => {
                 self.env = env;
                 self.applied2 |= APPLIED2_ENV;
@@ -4349,6 +4499,15 @@ impl ClientCore {
                 self.air_read = true;
                 self.applied2 |= APPLIED2_EXPOSURE;
             }
+            // Told to its two players: which end this is says which line.
+            EventMsg::Healed { by, to, item } => {
+                if to == self.player_id {
+                    self.healed_by.push((by, item));
+                } else if by == self.player_id {
+                    self.heals_given.push((to, item));
+                }
+            }
+            EventMsg::BagGiven { by } => self.bags_given.push(by),
             EventMsg::Recovered { chance_pm, hp } => {
                 self.wounded = false;
                 self.assist = (0, 0, 0);
@@ -5228,6 +5387,82 @@ impl ClientCore {
         self.mech_solves.pop()
     }
 
+    /// Oldest heal another player landed on this body: `(healer, item)`.
+    pub fn pop_healed_by(&mut self) -> Option<(u32, u16)> {
+        self.healed_by.pop()
+    }
+
+    /// Oldest heal this body landed on another player: `(healed, item)`.
+    pub fn pop_heal_given(&mut self) -> Option<(u32, u16)> {
+        self.heals_given.pop()
+    }
+
+    /// Oldest sleeping bag a teammate gave this player: the giver.
+    pub fn pop_bag_given(&mut self) -> Option<u32> {
+        self.bags_given.pop()
+    }
+
+    /// Oldest change among the announced things: `(slot, BEACON_*)`.
+    pub fn pop_beacon_event(&mut self) -> Option<(u8, u8)> {
+        self.beacon_events.pop()
+    }
+
+    /// Slot `i` as the shard now has it. A joiner told of a crate already
+    /// open hears nothing of it: the mark says where it is.
+    fn set_beacon(&mut self, i: usize, new: Option<protocol::WireBeacon>) {
+        let Some(slot) = self.beacons.get_mut(i) else {
+            return;
+        };
+        let old = std::mem::replace(slot, new);
+        let Some(b) = new else {
+            if old.is_some() {
+                self.beacon_events.push((i as u8, BEACON_GONE));
+            }
+            return;
+        };
+        // A star opens as it lands, so its landing is what is said, on this
+        // client's own clock, whichever of the two it hears of first.
+        let falls = i == sim_core::beacon::BEACON_STAR;
+        let new = old.is_none_or(|o| o.at != b.at);
+        if new {
+            self.beacon_down[i] = false;
+            // Told late, of one already on the ground: `land_beacons` says so.
+            let now = self.server_tick_u32() as u64;
+            let coming =
+                sim_core::beacon::by_air(i) && now < sim_core::beacon::lands_at(i, &b.beacon());
+            if i == sim_core::beacon::BEACON_COFFER {
+                // Heard of inside its last minute: once is enough.
+                self.coffer_soon = now + SOON_TICKS >= b.opens_at as u64;
+            }
+            if !b.open && coming {
+                self.beacon_events.push((i as u8, BEACON_COMING));
+            }
+        } else if b.open && !old.is_some_and(|o| o.open) && !falls {
+            self.beacon_events.push((i as u8, BEACON_OPEN));
+        }
+        self.beacon_down[i] |= b.open && (new || !falls);
+    }
+
+    /// The crates that touch down by now, and the coffer's last minute, on
+    /// the shard's clock.
+    fn land_beacons(&mut self) {
+        let now = self.server_tick_u32() as u64;
+        for i in 0..self.beacons.len() {
+            let Some(b) = self.beacons[i] else {
+                continue;
+            };
+            if !self.beacon_down[i] && now >= sim_core::beacon::lands_at(i, &b.beacon()) {
+                self.beacon_down[i] = true;
+                self.beacon_events.push((i as u8, BEACON_LANDED));
+            }
+            let due = now + SOON_TICKS >= b.opens_at as u64 && !b.open;
+            if i == sim_core::beacon::BEACON_COFFER && due && !self.coffer_soon {
+                self.coffer_soon = true;
+                self.beacon_events.push((i as u8, BEACON_SOON));
+            }
+        }
+    }
+
     /// Oldest swipe refusal: `(code, door)`.
     pub fn pop_swipe_refused(&mut self) -> Option<(u8, u8)> {
         if self.swipe_refusal_len == 0 {
@@ -5383,6 +5618,30 @@ impl ClientCore {
         self.applied2 |= APPLIED2_CONT;
     }
 
+    /// How many slots the open container has: a box's by what stands at the
+    /// address (`deploy::box_slots`), any other kind's by its kind. A box this
+    /// client has not been told of yet reads as the widest, so nothing in it
+    /// is hidden; the sim refuses a move into a slot it does not have.
+    pub fn open_width(&self) -> usize {
+        let kind = self.cont_kind;
+        if kind != CONT_BOX {
+            return slots_in(kind);
+        }
+        self.deploys
+            .entries()
+            .iter()
+            .find(|d| box_key(d.cx, d.cz, d.level, d.loc) == self.cont_handle)
+            .filter(|d| (d.row as u16) < self.deploy_defs_have.min(self.deploy_defs.def_count))
+            .map_or(slots_in(kind), |d| {
+                box_slots(self.deploy_defs.defs[d.row as usize].arch)
+            })
+    }
+
+    /// The open container's own slots, [`Self::open_width`] of them.
+    pub fn open_slots(&self) -> &[ItemStack] {
+        &self.cont[..self.open_width()]
+    }
+
     /// The selected hotbar slot, when what is in it stands a downed body up
     /// (the catalog's `revive` bit, v99): `E` on a downed body injects it
     /// (`ActionMsg::Treat`) instead of starting the hand revive.
@@ -5394,6 +5653,22 @@ impl ClientCore {
                 .rows
                 .get(item as usize)
                 .is_some_and(|r| r.revive))
+        .then_some(self.input.sel)
+    }
+
+    /// The selected hotbar slot, when what is in it heals a standing
+    /// teammate (`SurvivalContent::heals_other`, read off the catalog row
+    /// it rides): a row that heals and either revives (the syringe, at
+    /// once) or is wrapped on (the bandage). The medkit is neither. `E` on
+    /// a standing player sends it (`ActionMsg::Treat`).
+    pub fn held_heal_slot(&self) -> Option<u8> {
+        let item = self.held_item();
+        (item != NO_ITEM
+            && self
+                .catalog
+                .rows
+                .get(item as usize)
+                .is_some_and(|r| r.health > 0 && (r.revive || r.use_ticks > 0)))
         .then_some(self.input.sel)
     }
 
@@ -5679,6 +5954,7 @@ impl ClientCore {
         let max_step = PLAYOUT_SLEW_PER_S * dt_ms / 1000.0;
         self.playout_ticks += (target - self.playout_ticks).clamp(-max_step, max_step);
         let steps = self.clock.advance(dt_ms);
+        self.land_beacons();
         self.predict.decay_error(dt_ms);
         if self.spectating {
             // The clock still runs — `render_tick` interpolates off it — and a
@@ -5986,6 +6262,79 @@ mod tests {
 
     fn core() -> ClientCore {
         ClientCore::new(1, 0x107, 0)
+    }
+
+    /// A teammate's marks (v157) replace the set before, an empty set clears
+    /// theirs, your own never land, and a mate who leaves the team takes
+    /// theirs off the map with the next team view.
+    #[test]
+    fn team_pins_follow_the_team() {
+        let mut c = core();
+        let mut buf = [0u8; MAX_EVENT_MSG_BYTES];
+        let (me, a, b) = (0x107, 0x208, 0x309);
+        let member = |id| protocol::TeamMember {
+            id,
+            ..Default::default()
+        };
+        let view = |ids: &[u32]| {
+            let mut v = protocol::TeamView::NONE;
+            v.leader = ids[0];
+            for (i, &id) in ids.iter().enumerate() {
+                v.members[i] = member(id);
+            }
+            v.count = ids.len() as u8;
+            v
+        };
+        let send = |c: &mut ClientCore, buf: &mut [u8], from: u32, labels: &[&str]| {
+            let mut set = protocol::PinSet::NONE;
+            for (i, l) in labels.iter().enumerate() {
+                set.push(protocol::WirePin::new(100 + i as u16, 200, 1, 0, l).unwrap());
+            }
+            let len = protocol::encode_event_team_pins(from, &set, buf).unwrap();
+            c.on_stream(&buf[..len]).unwrap();
+        };
+        let len = protocol::encode_event_team(&view(&[me, a, b]), &mut buf).unwrap();
+        c.on_stream(&buf[..len]).unwrap();
+        let labels = |c: &ClientCore| -> Vec<(u32, Vec<String>)> {
+            c.team_pins()
+                .map(|(id, s)| (id, s.pins().iter().map(|p| p.label().into()).collect()))
+                .collect()
+        };
+        let gen = c.team_pins_gen;
+        send(&mut c, &mut buf, a, &["RAID", "LOOT"]);
+        send(&mut c, &mut buf, b, &["HOME"]);
+        send(&mut c, &mut buf, me, &["MINE"]);
+        assert_ne!(c.team_pins_gen, gen, "a mate's set must redraw");
+        assert_eq!(
+            labels(&c),
+            vec![
+                (a, vec!["RAID".into(), "LOOT".into()]),
+                (b, vec!["HOME".into()])
+            ],
+            "never your own"
+        );
+        // A new set replaces the old one, and an empty one clears it.
+        send(&mut c, &mut buf, a, &["MEET"]);
+        send(&mut c, &mut buf, b, &[]);
+        assert_eq!(labels(&c), vec![(a, vec!["MEET".into()])]);
+        // B sends again, then A leaves: the next view takes A's marks away.
+        send(&mut c, &mut buf, b, &["HOME"]);
+        let gen = c.team_pins_gen;
+        let len = protocol::encode_event_team(&view(&[me, b]), &mut buf).unwrap();
+        c.on_stream(&buf[..len]).unwrap();
+        assert_ne!(c.team_pins_gen, gen, "a mate leaving must redraw");
+        assert_eq!(labels(&c), vec![(b, vec!["HOME".into()])]);
+        // A set from somebody the view has not caught up with is held, and
+        // shown once they are on it.
+        send(&mut c, &mut buf, a, &["BACK"]);
+        assert_eq!(labels(&c).len(), 1, "not shown off the team");
+        let len = protocol::encode_event_team(&view(&[me, b, a]), &mut buf).unwrap();
+        c.on_stream(&buf[..len]).unwrap();
+        assert_eq!(labels(&c).len(), 2, "shown once they join");
+        // Leaving the team clears everybody's.
+        let len = protocol::encode_event_team(&protocol::TeamView::NONE, &mut buf).unwrap();
+        c.on_stream(&buf[..len]).unwrap();
+        assert_eq!(c.team_pins().count(), 0);
     }
 
     /// A placement is drawn from the click until the server answers: its
@@ -6676,6 +7025,7 @@ mod tests {
         assert_eq!(c.on_stream(&buf[..len]).unwrap(), APPLIED_RECIPES);
         assert_eq!((c.recipes.recipe_count, c.recipes_have), (3, took as u16));
         assert_eq!(c.recipes.recipes[1], cc.recipes[1]);
+        assert_eq!(c.recipes.repair_pct, cc.repair_pct, "the repair price");
 
         // The queue announce replaces the whole view.
         let jobs = [
@@ -7160,6 +7510,20 @@ mod tests {
         let len = protocol::encode_event_bag_dropped(&theirs, &mut buf).unwrap();
         c.on_stream(&buf[..len]).unwrap();
         assert_eq!(c.own_bag, 0, "eight metres away is somebody else");
+
+        // A carcass and a corpse at the body: neither is its pack.
+        for kind in [1 + sim_core::mob::MOB_WOLF, protocol::BAG_KIND_BODY] {
+            let carcass = protocol::WireBag {
+                id: 30 + u32::from(kind),
+                qx: 0,
+                qy: 0,
+                qz: 0,
+                kind,
+            };
+            let len = protocol::encode_event_bag_dropped(&carcass, &mut buf).unwrap();
+            c.on_stream(&buf[..len]).unwrap();
+            assert_eq!(c.own_bag, 0, "kind {kind} is not a backpack");
+        }
 
         let mine = protocol::WireBag {
             id: 22,

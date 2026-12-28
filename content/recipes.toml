@@ -234,6 +234,19 @@ station = "none"
 seconds = 15
 inputs = [{ item = "item.wood", count = 200 }]
 
+# Rust's price.
+[[recipe]]
+id = "recipe.ladder_wood"
+output = "item.ladder_wood"
+blueprint = true
+count = 1
+station = "workbench1"
+seconds = 30
+inputs = [
+    { item = "item.wood", count = 300 },
+    { item = "item.rope", count = 3 },
+]
+
 # Crops v0: the bed is planks, no bench — a garden is a first-day thing.
 [[recipe]]
 id = "recipe.planter"
@@ -1109,6 +1122,22 @@ blueprint = true
 inputs = [{ item = "item.metal_frags", count = 25 }]
 
 [[recipe]]
+id = "recipe.double_door_wood"
+output = "item.double_door_wood"
+count = 1
+station = "none"
+seconds = 15
+inputs = [{ item = "item.wood", count = 350 }]
+
+[[recipe]]
+id = "recipe.double_door_metal"
+output = "item.double_door_metal"
+count = 1
+station = "workbench1"
+seconds = 30
+inputs = [{ item = "item.metal_frags", count = 200 }]
+
+[[recipe]]
 id = "recipe.garage_door"
 output = "item.garage_door"
 count = 1
@@ -1263,6 +1292,18 @@ seconds = 10
 inputs = [
     { item = "item.gunpowder", count = 60 },
     { item = "item.metal_frags", count = 20 },
+]
+
+[[recipe]]
+id = "recipe.grenade_f1"
+output = "item.grenade_f1"
+blueprint = true
+count = 1
+station = "workbench2"
+seconds = 10
+inputs = [
+    { item = "item.gunpowder", count = 30 },
+    { item = "item.metal_frags", count = 25 },
 ]
 
 [[recipe]]

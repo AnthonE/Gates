@@ -647,7 +647,7 @@ impl Hulls {
     /// Visit every row whose filed box meets the world box, possibly more
     /// than once; stops when `f` answers true, and answers whether it did.
     #[inline]
-    pub(crate) fn near(
+    pub fn near(
         &self,
         x0: f32,
         z0: f32,

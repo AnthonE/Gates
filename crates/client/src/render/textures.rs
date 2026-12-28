@@ -225,6 +225,30 @@ pub struct GroundMaps {
     pub aggregate: MapSet,
 }
 
+impl GroundMaps {
+    /// Is this one of the ground's sources, which [`stack_ground`] reads?
+    pub fn holds(&self, id: AssetId<Image>) -> bool {
+        [
+            &self.sand,
+            &self.grass,
+            &self.litter,
+            &self.rock,
+            &self.aggregate,
+        ]
+        .into_iter()
+        .flat_map(|m| {
+            [
+                Some(&m.albedo),
+                Some(&m.normal),
+                Some(&m.rough),
+                m.ao.as_ref(),
+            ]
+        })
+        .flatten()
+        .any(|h| h.id() == id)
+    }
+}
+
 /// The prop identities' maps — the five sets that were fetched, manifested and
 /// then never loaded by anything.
 ///
@@ -701,11 +725,16 @@ fn try_stack(images: &mut Assets<Image>, family: &str, layers: &[Layer]) -> Opti
             (Layer::One(src), None) | (Layer::Pack(src, _), None) => get(src),
         })
         .collect();
-    let image = stack(&fitted).unwrap_or_else(|e| {
+    let mut image = stack(&fitted).unwrap_or_else(|e| {
         panic!(
             "the ground's {family} maps cannot be one texture array: {e:?}. Every layer must share one size, format, mip count and sampler (packed roughness/AO may be exactly half the normals' size) — re-source the SET (assets/textures/MANIFEST.md), never one identity of it"
         )
     });
+    // Nothing reads the array but the shader: a page's heap is not to keep it
+    // (`mipmap::drain`).
+    if cfg!(target_arch = "wasm32") {
+        image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+    }
     Some(images.add(image))
 }
 

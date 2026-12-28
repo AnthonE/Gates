@@ -56,6 +56,7 @@ pub mod geiger;
 // takes the *fall* as well as the event: three of the sim's seven damage
 // routes announce nothing, on purpose, and a mixer fed only `EV_HURT` goes
 // silent for all three with every gate green.
+pub mod hiss;
 pub mod hit;
 pub mod hurt;
 // The last stage before the device, after the score and the voices are summed
@@ -573,11 +574,35 @@ pub enum Cue {
     /// reference's Nov 2026 "heartbeat sound when wounded". Yours alone, so
     /// not positional. Appended, the enum's append-order rule.
     Heartbeat,
+    /// A blow landing on you: [`Cue::FleshHit`]'s recording at your own
+    /// body (`render/audio.rs::hurt`). Its own row for the remote step's
+    /// reason the other way round: `FleshHit` is a blow on a body out in the
+    /// world, so positional, and a blow on you is an own-fact — both ears at
+    /// the row's gain, no pan, no falloff, a clock of its own, and never
+    /// heard by a film's camera (`film_hears`). Appended, the enum's
+    /// append-order rule.
+    FleshHitOwn,
+    /// The crown going (`client/src/ui/arc.rs::frame_work_cue`): a blow, and
+    /// a low roar under it that climbs away. The whole island hears it, so
+    /// not positional. Appended, the enum's append-order rule.
+    CrownGoes,
+    /// A lurcher (`mob::MOB_LURCHER`): a run of dry clicks, its one call at
+    /// any range, slow while it listens and fast once it has heard somebody.
+    /// Appended, the enum's append-order rule, like the two after it.
+    LurcherClick,
+    /// The warden (`mob::MOB_WARDEN`): a grunt far under a boar's.
+    WardenGrunt,
+    /// …and each of its steps, at its feet.
+    WardenStep,
+    /// A lit grenade's fuse, a third of a second of it: said again at the
+    /// grenade for as long as it burns ([`hiss`]). Appended, the enum's
+    /// append-order rule.
+    Sizzle,
 }
 
 /// How many cues there are. Kept beside [`Cue::ALL`], which is what fails if
 /// they disagree.
-pub const CUE_COUNT: usize = 154;
+pub const CUE_COUNT: usize = 160;
 
 impl Cue {
     /// Every cue, in discriminant order. The bank is built by walking this,
@@ -740,6 +765,12 @@ impl Cue {
         Cue::StepSnow,
         Cue::RemoteStepSnow,
         Cue::Heartbeat,
+        Cue::FleshHitOwn,
+        Cue::CrownGoes,
+        Cue::LurcherClick,
+        Cue::WardenGrunt,
+        Cue::WardenStep,
+        Cue::Sizzle,
     ];
 
     /// May the mixer start this cue? False for the beds, which are voices
@@ -852,6 +883,7 @@ impl Cue {
             | Cue::BulletWood
             | Cue::BulletMetal
             | Cue::FleshHit
+            | Cue::FleshHitOwn
             | Cue::Collapse
             | Cue::CollapseWood
             | Cue::Knock
@@ -907,7 +939,10 @@ impl Cue {
             | Cue::PlaceMetal
             | Cue::RecyclerStart
             | Cue::RecyclerStop
-            | Cue::KnockMetal => 0.07,
+            | Cue::KnockMetal
+            | Cue::LurcherClick
+            | Cue::WardenGrunt
+            | Cue::WardenStep => 0.07,
             // Your own hands in your own pack: a nudge, like the equip, so a
             // row of moves is not one sound stamped out.
             Cue::InvOpen | Cue::InvClose | Cue::ItemMove | Cue::ItemDrop | Cue::CraftStart => 0.05,
@@ -921,7 +956,8 @@ impl Cue {
             Cue::FireCrackle | Cue::Flyby => 0.10,
             // One long take, heard once per charge: a small nudge so two
             // charges side by side are not in unison.
-            Cue::Fuse => 0.04,
+            // Its short cousin runs into itself, where more would warble.
+            Cue::Fuse | Cue::Sizzle => 0.04,
             // A hiss is noise: a nudge keeps two in a row from matching.
             Cue::TorchOut => 0.06,
             // A click retriggered up to fourteen times a second is the
@@ -980,6 +1016,7 @@ impl Cue {
             // minutes and one recording retriggered would be its tell.
             Cue::Thunder => 0.12,
             Cue::CraftDone
+            | Cue::CrownGoes
             | Cue::SentryLock
             | Cue::Trade
             | Cue::GateChime
@@ -1418,6 +1455,21 @@ pub const CUES: [CueDef; CUE_COUNT] = [
     // Your heart while down: on the game bus, so turning the scenery down
     // keeps it; under a shot's level, and a cooldown under its beat.
     row(GAME,  0.0, 0.55, 300, 6, false),  // heartbeat
+    // A blow on you: the flesh hit's gain and clock, at your own body, and
+    // Hurt's rank, which it replaced — a player who cannot hear that they
+    // are being hit has lost the round to the mixer.
+    row(GAME,  0.0, 0.70,  30, 7, false),  // flesh hit, yours
+    // The crown going: once a wipe, over everything the storm is doing.
+    row(AMB,   0.0, 0.95, 9000, 6, false), // crown goes
+    // The labs' two: heard through a wall and a room, from past where either
+    // notices anybody. The clicks at the growl's rank: which way they come
+    // from is what keeps you alive in the dark.
+    row(GAME, 30.0, 0.55, 120, 5, true),   // lurcher
+    row(GAME, 36.0, 0.75, 400, 5, true),   // warden
+    row(GAME, 26.0, 0.65, 150, 4, true),   // warden's step
+    // A grenade's fuse: over the wind and a player's steps at 20 m. No
+    // cooldown: `hiss` keeps the beat, a grenade at a time.
+    row(GAME, 45.0, 0.75,   0, 6, true),   // sizzle
 ];
 
 /// Your own reload, whichever gun (`Cue::Reload` and the four after it).
@@ -1677,8 +1729,12 @@ pub struct SnapshotDef {
 ///
 /// Real submerged audio is a steep low-pass: the top end goes. One-shots get
 /// it — the engine's one pole, at `engine::lp_under` of the fade — and the
-/// beds and loops, which run unfiltered, are ducked and crossfaded to one
-/// *generated* dark (`synth::under`) instead.
+/// beds are ducked and crossfaded to one *generated* dark (`synth::under`).
+/// The beds that survive the crossfade, the surf and the heli's rotor, take
+/// the same `lp_under` on their held slots (`Cmd::Place`, folded with
+/// `engine::darker` into the rotor's own distance filter), so the sea's top
+/// end and the blades' slap do not come through the water untouched. The
+/// generated dark is not filtered again, and music is not in the world.
 pub const SNAPSHOTS: [SnapshotDef; 2] = [
     // Above.
     SnapshotDef {

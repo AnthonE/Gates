@@ -128,6 +128,14 @@ pub struct Item {
     /// `condition_max = 0`: one field cannot be both.
     #[serde(default)]
     pub cond_carries: Option<CondCarries>,
+    /// The item that refills this one's condition, one a go
+    /// (`sim_core::craft::ChargeDef`), where no recipe makes it and so no
+    /// bench can mend it. Absent is an item that takes no charge.
+    #[serde(default)]
+    pub charged_by: Option<String>,
+    /// How much of `condition_max` one puts back, per cent.
+    #[serde(default)]
+    pub charge_pct: u32,
 }
 
 /// An item whose stack `cond` is data (`sim_core::gather::GatherContent::cond_cap`).
@@ -682,6 +690,29 @@ pub struct Weapon {
     /// How a firearm handles — trigger, pellets, cone, falloff, recoil.
     /// Required on every firearm and refused on everything else.
     pub gun: Option<GunSpec>,
+    /// The weapon thrown: Rust's spear on a melee row (`ranged::hurl`), a
+    /// grenade on a throwable one (`ranged::lob`; `range_m = 0` there is one
+    /// that cannot be planted). `sim_core::combat::HurlDef`.
+    pub throw: Option<ThrowSpec>,
+}
+
+/// A throw, `[weapon.throw]`. A grenade's is the left button held for
+/// `windup_ms`; a melee weapon's, the right mouse held for it, then a click.
+/// The weapon itself flies as an arrow does, to lie where it comes down. What it takes off a wall and what a head or a
+/// leg is worth stay the row's own `structure`, `headshot_pct` and
+/// `limb_pct`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThrowSpec {
+    /// Speed out of the hand, m/s — a round's `speed_mps`, held to the
+    /// arrow's sampler the same way.
+    pub speed_mps: u32,
+    /// Gravity in flight, m/s² — a round's `drop_mps2`.
+    pub drop_mps2: u32,
+    /// What it hits a body or an animal for.
+    pub damage: u32,
+    /// Milliseconds the button must be held before it can be thrown.
+    pub windup_ms: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -847,6 +878,9 @@ pub enum DeployArchetype {
     Bag,
     Hearth,
     Box,
+    /// The large storage box: the box with its own size and the widest store
+    /// (`sim-core/deploy.rs` `box_slots`).
+    BoxLarge,
     Fire,
     Furnace,
     Workbench,
@@ -873,6 +907,9 @@ pub enum DeployArchetype {
     Workbench3,
     WindowBars,
     GarageDoor,
+    /// Double doors: two leaves for a wall frame, wood or metal by the
+    /// row's `material`.
+    DoubleDoor,
     WindowGlass,
     WindowShutter,
     Barricade,
@@ -892,6 +929,9 @@ pub enum DeployArchetype {
     /// A rug: a flat cloth floor piece, walked over. Its row's `comfort` is
     /// what it does.
     Rug,
+    /// A wooden ladder: a body climbs it, anyone stands one anywhere they may
+    /// build or raid, and anyone takes one away.
+    Ladder,
     /// A water catcher (farming v2): banks rain, fills a waterskin, waters
     /// the planters and ground plants in reach (`cooking.toml` `[farm]`).
     Catcher,
@@ -1227,6 +1267,10 @@ pub struct Mob {
     /// out, to bed down rather than roam. Only a design with a way into
     /// sleep asks (the boar's; a hunter never beds down).
     pub sleep_pct: u32,
+    /// It hunts by ear alone (`MobDef::ear`): someone standing still or
+    /// crouched is nobody to it. Absent is an animal with eyes.
+    #[serde(default)]
+    pub hunts_by_ear: bool,
     /// How far it hears each kind of noise, metres (`sim-core/src/noise.rs`).
     pub hear_m: Hearing,
     /// A bred brain choosing this species' fights (`sim-core/src/genome.rs`,
@@ -1432,6 +1476,62 @@ pub struct Heli {
     pub spread_cm_per_10m: u32,
 }
 
+/// The supply drop (`sim-core/src/beacon.rs`): a plane crosses on this
+/// timetable and lets a crate go where the whole island can see it.
+/// Optional — a `mobs.toml` without `[airdrop]` is a shard without one.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Airdrop {
+    /// From the start of the wipe to the first plane.
+    pub first_minutes: u32,
+    /// From one plane to the next.
+    pub every_minutes: u32,
+    /// Each plane is up to this much late, drawn.
+    pub jitter_minutes: u32,
+    /// How long the crate lies locked once it is down.
+    pub lock_seconds: u32,
+    /// How long after opening the mark stays if nobody empties it.
+    pub mark_minutes: u32,
+    /// Fewer awake than this and the plane does not come.
+    pub min_awake: u32,
+    /// The loot table it opens into (`loot.toml` `container`).
+    pub container: String,
+    /// What it pays instead, `early_rolls` of them at once, until a work has
+    /// granted `until_unlock`.
+    pub early_container: String,
+    pub early_rolls: u32,
+    pub until_unlock: String,
+    /// The item that calls one, and how long that crate lies locked.
+    pub signal: String,
+    pub signal_lock_seconds: u32,
+}
+
+/// The ziggurat's coffer (`sim_core::beacon`, `mobs.toml` `[coffer]`).
+/// Optional: without it the one on the summit never opens.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Coffer {
+    /// From forced to open.
+    pub count_minutes: u32,
+    /// From opening until it can be forced again.
+    pub rest_minutes: u32,
+    /// The loot table it pays, `rolls` times over.
+    pub container: String,
+    pub rolls: u32,
+}
+
+/// The falling star (`sim_core::beacon`, `mobs.toml` `[star]`). Optional:
+/// without it none falls.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Star {
+    /// Only while a work holds this.
+    pub unlock: String,
+    /// One night in this many has one.
+    pub one_night_in: u32,
+    pub container: String,
+}
+
 /// Bare tickers only (CLAUDE.md wall 8) — the enum cannot spell `$ELO`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum Coin {
@@ -1498,6 +1598,11 @@ pub struct Globals {
     /// build cost (100 = the damage's worth exactly). Percent so the file
     /// stays integer-only, like `raid_ratio_stone_pct`.
     pub repair_cost_pct: u32,
+    /// What mending a worn item from nothing back to whole costs at a
+    /// workbench, as a percent of the recipe that makes it
+    /// (`sim_core::craft::repair_item`). Percent for `repair_cost_pct`'s
+    /// reason.
+    pub item_repair_cost_pct: u32,
     /// Unpaid decay per upkeep period, % of max hp, keyed by material.
     /// A map rather than three fields so a fourth grade is a data change
     /// (`Material`'s own set is what validate checks it against).
@@ -1943,6 +2048,19 @@ pub struct Offer {
     pub unlock: Option<String>,
 }
 
+/// `content/arc.toml` `[seal]`: the steel door inside a lab
+/// (`sim_core::lab::Seal`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Seal {
+    /// Structure damage that opens it.
+    pub hp: u32,
+    /// How long it then stands open.
+    pub open_minutes: u32,
+    /// How long after the last hit damage short of that is gone.
+    pub mend_minutes: u32,
+}
+
 /// `content/arc.toml` `[standings]`: what a wipe's players are ranked on
 /// (`server::standings`). Every score is farm-minutes of goods, the balance
 /// math's currency, so a base's hoard, a deposit to a work and a kill sit on
@@ -1984,16 +2102,24 @@ impl Default for Standings {
     }
 }
 
-/// `content/arc.toml` `[arc]`: how a quiet shard's works burn
-/// (`sim_core::works`, `ARC.md` F1).
+/// `content/arc.toml` `[arc]`: the wipe its hours are written for, and how a
+/// quiet shard's works burn (`sim_core::works`, `ARC.md` F1).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArcGlobals {
+    /// How long a wipe the works' hours are written for, 24..=2160. A shard
+    /// on a schedule scales them to its own (`WorksContent::fit`).
+    #[serde(default = "week_hours")]
+    pub wipe_hours: u32,
     /// At or below this many players online a tank burns at
     /// `quiet_burn_pct`; at or above `busy_players`, at full rate.
     pub quiet_players: u16,
     pub busy_players: u16,
     pub quiet_burn_pct: u16,
+}
+
+fn week_hours() -> u32 {
+    168
 }
 
 /// One work (`[[work]]`): a broken machine the server pays to light.
@@ -2034,6 +2160,14 @@ pub struct Work {
     pub burn_per_hour: u32,
     /// The quota.
     pub inputs: Vec<Stack>,
+    /// Convoys (`sim_core::convoy`): a column of this many carriers
+    /// (`mob.carrier`) sets out for it every `convoy_minutes` while it takes
+    /// deposits. Both 0, the default, is a work no convoy feeds; at most one
+    /// work, past act II, may have them.
+    #[serde(default)]
+    pub convoy_carriers: u8,
+    #[serde(default)]
+    pub convoy_minutes: u32,
 }
 
 /// One effect (`[[effect]]`): while `unlock` is held, `knob` runs at `pct`.

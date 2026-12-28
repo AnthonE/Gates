@@ -45,7 +45,8 @@ pub const READ_STAND_M: f32 = LORE_REACH_M - 1.5;
 pub const DIAL_STAND_M: f32 = 0.6;
 /// Where it swipes from, and pulls a lever from.
 pub const SWIPE_STAND_M: f32 = 1.0;
-/// In a room, it stands this near the lever's spot.
+/// In a room, it stands this near the lever's spot, or its passage's mouth
+/// where it has one.
 pub const ROOM_STAND_M: f32 = 1.5;
 /// Under this far, the last steps are walked straight.
 const STRAIGHT_M: f32 = 2.5;
@@ -306,6 +307,22 @@ pub fn swipeable(core: &ClientCore) -> Option<(u8, [f32; 3])> {
     })
 }
 
+/// The card doors' bits among the doors a client is sent (a lab's follow).
+pub const CARD_DOOR_BITS: u32 = (1 << CARD_DOORS) - 1;
+
+/// Does a walk from `body` to `goal` start or end in a card room, or its
+/// doorway?
+pub fn by_a_room(core: &ClientCore, body: &EntityState, goal: [f32; 2]) -> bool {
+    let zig = core.haven().ziggurat;
+    let (x, y, z) = feet(body);
+    let by = |x: f32, y: f32, z: f32| {
+        room_of(&zig, x, y, z).is_some()
+            || (0..CARD_DOORS).any(|d| sim_core::monument::in_doorway(&zig, d, x, z, y))
+    };
+    // The route's goals are on the ground, as the green room is.
+    by(x, y, z) || by(goal[0], zig.floor_y, goal[1])
+}
+
 /// Up on the terraces on the level of door `d`'s path: a climb to it goes
 /// on from here; anywhere else up there, down first.
 pub fn on_path(zig: &Ziggurat, d: u8, x: f32, feet: f32, z: f32) -> bool {
@@ -385,7 +402,7 @@ fn approach(
         match route.to(core, body, [to[0], to[2]], STRAIGHT_M - 0.5, false, tick) {
             step @ Step::Walk { .. } => Ok(step.walk().unwrap_or(straight)),
             Step::Wait | Step::Arrived => Ok(straight),
-            Step::Blocked => Err(Why::Stuck),
+            Step::Blocked => Err(route.blocked_why()),
         },
     )
 }
@@ -651,8 +668,13 @@ const PATHS: [&[(f32, f32, f32)]; CARD_DOORS] = [
 ];
 
 /// From the reader to square in front of the doorway, then through it to
-/// the lever; out, the other way. The green door's is the route's.
+/// the room ([`MOUTHS`]); out, the other way, by the lever. The green door's
+/// is the route's.
 const INS: [&[(f32, f32, f32)]; CARD_DOORS] = [&[], &[(25.0, 5.0, 0.0)], &[(-8.0, 15.0, 14.5)]];
+
+/// A point clear of each card door, square to it, outside.
+const CLEAR: [(f32, f32, f32); CARD_DOORS] =
+    [(0.0, 0.0, 14.5), (25.0, 5.0, 0.0), (-8.0, 15.0, 14.5)];
 
 /// The mouth of each card room's passage, inside: the way between the
 /// hall and the lever goes by it. The green room's is the route's.
@@ -681,6 +703,18 @@ pub fn aloft(zig: &Ziggurat, x: f32, feet: f32, z: f32) -> bool {
     }
     let (lx, lz) = sim_core::kit::to_local(&zig.placed(), x, z);
     lx.abs() <= 33.0 && lz.abs() <= 33.0 && feet - zig.floor_y > 2.5
+}
+
+/// On the front stairs' first flight, out past the terraces' own square: the
+/// route's grid does not reach it either.
+fn on_first_flight(zig: &Ziggurat, x: f32, feet: f32, z: f32) -> bool {
+    if !zig.live {
+        return false;
+    }
+    let (lx, lz) = sim_core::kit::to_local(&zig.placed(), x, z);
+    let up = feet - zig.floor_y;
+    // Above the first treads, which the route does walk across.
+    lx.abs() <= 3.5 && (-39.5..=-32.0).contains(&lz) && up > 1.55 && up < 6.0
 }
 
 /// Straight to `to`, within `stop`; `None` once there.
@@ -737,6 +771,109 @@ fn straight_on(
     })
 }
 
+/// Up the front stairs to the crown: the foot, by the route, then straight
+/// up all five flights to the top terrace, inside its edge.
+const FOOT: (f32, f32, f32) = (0.0, 0.0, -39.0);
+const TOP: (f32, f32, f32) = (0.0, 25.0, -6.5);
+/// Half the terraces' widths, bottom to top: terrace `t`'s floor is at
+/// `5 (t + 1)`, and its ledge is what the next one leaves of it.
+const HALVES: [f32; 5] = [32.0, 26.0, 20.0, 14.0, 8.0];
+/// The flights' half-width, less a body.
+const STAIRS_HALF_M: f32 = 2.6;
+/// On the pad a place counts as reached within this.
+const PAD_STOP_M: f32 = 0.6;
+
+/// Off the flights on a ledge (`x`, `feet`, `z`): the next point of the way
+/// round it to the landing its flight starts from; `None` on the stairs, on
+/// the crown or on the ground.
+fn to_the_stairs(zig: &Ziggurat, x: f32, feet: f32, z: f32) -> Option<(f32, f32, f32)> {
+    let (lx, lz) = sim_core::kit::to_local(&zig.placed(), x, z);
+    if !aloft(zig, x, feet, z) || (lx.abs() <= STAIRS_HALF_M && lz < 0.0) {
+        return None;
+    }
+    let t = ((feet - zig.floor_y) / 5.0).round() as usize;
+    let half = *HALVES[..4].get(t.checked_sub(1)?)?;
+    let y = 5.0 * t as f32;
+    let (mid, side) = (half - 3.0, if lx < 0.0 { -1.0 } else { 1.0 });
+    Some(if lz > 1.0 - mid {
+        // Along the rear to the corner, then up the side to the front one.
+        let rear = lx.abs() < mid - 1.0;
+        (side * mid, y, if rear { mid } else { -mid })
+    } else if lx.abs() > 5.5 {
+        (side * 5.0, y, -mid)
+    } else {
+        (0.0, y, 0.5 - half)
+    })
+}
+
+/// The climb to the crown: to a place on the pad, from anywhere on the
+/// island or the ledges below it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClimbJob {
+    /// Past the foot of the stairs, and since then off the ground.
+    climbing: bool,
+    up: bool,
+    falls: u8,
+    progress: Progress,
+}
+
+impl ClimbJob {
+    /// To `to` on the pad, in the ziggurat's own metres; `None` once there,
+    /// or once the crowd up there lets it no nearer. `wait`: it is early, and
+    /// stands outside the green until it is not.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step(
+        &mut self,
+        core: &mut ClientCore,
+        body: &EntityState,
+        route: &mut Route,
+        to: (f32, f32),
+        wait: bool,
+        hurry: bool,
+        tick: u32,
+    ) -> Option<Result<Intent, Why>> {
+        let (x, y, z) = feet(body);
+        let zig = core.haven().ziggurat;
+        if !zig.live {
+            return Some(Err(Why::NotFound));
+        }
+        if sim_core::monument::on_crown(&zig, x, y, z) {
+            let at = at_zig(&zig, (to.0, TOP.1, to.1));
+            return straight_on(&mut self.progress, x, z, at, PAD_STOP_M, tick)
+                .filter(Result::is_ok);
+        }
+        let up = aloft(&zig, x, y, z);
+        if self.up && !up {
+            // Off the side, all the way down: from the foot again.
+            self.falls += 1;
+            self.climbing = false;
+            if self.falls > MAX_FALLS {
+                return Some(Err(Why::Stuck));
+            }
+        }
+        self.up = up;
+        if up || self.climbing {
+            let w = to_the_stairs(&zig, x, y, z).unwrap_or(TOP);
+            // Arrived at a point of the way round: the next is worked out
+            // from there a tick from now.
+            return Some(
+                straight_on(&mut self.progress, x, z, at_zig(&zig, w), 0.3, tick)
+                    .unwrap_or(Ok(Intent::IDLE)),
+            );
+        }
+        let away = (zig.x - x).hypot(zig.z - z);
+        if wait && away <= crate::agent::crown::WAIT_M {
+            return Some(Ok(Intent::IDLE));
+        }
+        let foot = at_zig(&zig, FOOT);
+        let to = [foot[0], foot[2]];
+        let near = crate::agent::gate::walk(core, body, route, to, STRAIGHT_M, hurry, tick)
+            .or_else(|| approach(core, body, route, foot, SWIPE_STAND_M, tick));
+        self.climbing = near.is_none();
+        Some(near.unwrap_or(Ok(Intent::IDLE)))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Leg {
     /// Up the flights to waypoint `.0` of the door's path.
@@ -760,6 +897,8 @@ pub struct SwipeJob {
     next: u8,
     progress: Progress,
     falls: u8,
+    /// In the room it opened.
+    through: bool,
     refused: Option<u8>,
     /// Doors opened with a card.
     pub swipes: u64,
@@ -787,6 +926,17 @@ impl SwipeJob {
     /// the way, wherever on the ziggurat that has it.
     pub fn under_way(&self) -> bool {
         self.door.is_some() && (self.leg != Leg::Path || self.next > 0)
+    }
+
+    /// The door is open and it is on its way in.
+    pub fn going_in(&self) -> bool {
+        self.leg == Leg::In
+    }
+
+    /// In the room it opened: all that is left is the walk to where the
+    /// room is in sight, so a new goal finds this one done.
+    pub fn through(&self) -> bool {
+        self.through
     }
 
     pub fn step(
@@ -890,12 +1040,14 @@ impl SwipeJob {
                 }
             }
             Leg::In => {
-                if room_of(&zig, x, y, z) == Some(d)
-                    && (lever[0] - x).hypot(lever[2] - z) <= ROOM_STAND_M
-                {
+                // Past the passage to its mouth, where the room is in sight:
+                // from the lever only its walls are.
+                let end = MOUTHS[i].map_or(lever, |m| at_zig(&zig, m));
+                self.through = room_of(&zig, x, y, z) == Some(d);
+                if self.through && (end[0] - x).hypot(end[2] - z) <= ROOM_STAND_M {
                     return Visit::Done;
                 }
-                if !door_open(core, i) && room_of(&zig, x, y, z) != Some(d) {
+                if !door_open(core, i) && !self.through {
                     // Shut again before it was through.
                     return Visit::Fail(Why::Stuck);
                 }
@@ -909,8 +1061,8 @@ impl SwipeJob {
                             some => some,
                         }
                     }
-                    None if up => straight_on(&mut self.progress, x, z, lever, ROOM_STAND_M, tick),
-                    None => approach(core, body, route, lever, ROOM_STAND_M, tick),
+                    None if up => straight_on(&mut self.progress, x, z, end, ROOM_STAND_M, tick),
+                    None => approach(core, body, route, end, ROOM_STAND_M, tick),
                 };
                 match step {
                     Some(Ok(intent)) => Visit::Go(intent),
@@ -979,12 +1131,50 @@ impl ExitJob {
     ) -> Option<Visit> {
         let (x, y, z) = feet(body);
         let zig = haven.ziggurat;
-        let up = aloft(&zig, x, y, z);
-        let Some(d) = room_of(&zig, x, y, z) else {
+        // Down to the ground, not to the edge of the terraces: let go of four
+        // metres up the first flight, a body was sent back up it by the route
+        // and down it by this, there until the Verdigris had it.
+        let up = aloft(&zig, x, y, z) || on_first_flight(&zig, x, y, z);
+        let room = room_of(&zig, x, y, z);
+        // In a doorway it is in no room and on no ground the route knows:
+        // straight on out, square to the door.
+        let door = (0..CARD_DOORS)
+            .find(|&d| room.is_none() && sim_core::monument::in_doorway(&zig, d, x, z, y));
+        if let Some(d) = door {
+            let to = at_zig(&zig, CLEAR[d]);
+            return Some(
+                match straight_on(&mut self.progress, x, z, to, HOP_M, tick) {
+                    Some(Ok(intent)) => Visit::Go(intent),
+                    Some(Err(why)) => Visit::Fail(why),
+                    None => Visit::Done,
+                },
+            );
+        }
+        let Some(d) = room else {
             self.out = None;
             if !up || !descend {
                 self.down = None;
+                self.progress = Progress::default();
                 return None;
+            }
+            // Off the crown by the top of its stairs, and off a ledge no
+            // door's path knows by the landing.
+            let (lx, lz) = sim_core::kit::to_local(&zig.placed(), x, z);
+            let crown = sim_core::monument::on_crown(&zig, x, y, z);
+            let round = if crown && (lx.abs() > 1.0 || lz > 1.0 + TOP.2) {
+                Some(TOP)
+            } else if (1..CARD_DOORS).any(|d| on_path(&zig, d as u8, x, y, z)) {
+                None
+            } else {
+                to_the_stairs(&zig, x, y, z)
+            };
+            if let Some(w) = round {
+                let step = straight_on(&mut self.progress, x, z, at_zig(&zig, w), 0.3, tick);
+                return Some(match step {
+                    Some(Err(why)) => Visit::Fail(why),
+                    Some(Ok(intent)) => Visit::Go(intent),
+                    None => Visit::Go(Intent::IDLE),
+                });
             }
             // Down the flights the way up came: the nearest waypoint of
             // the door's path on this level, then each before it.

@@ -90,7 +90,8 @@ replay — the deterministic replay is the dupe investigation tool.
 - **Admin lane** — **built 2026-08-11** (admin v0, `DECISIONS.md` §open):
   wallet-allowlisted, on the chat lane rather than a new message (no wire
   change; `protocol/admin.rs` has the argument). `/kick` `/ban` `/say`
-  `/tp` `/give` `/save` — and `/tp`/`/give` are commands, so an admin act
+  `/tp` `/give` `/save`, and `/hall blank <name>` to take a rude name off
+  the hall, the stone at THE GATE and the join line at once — and `/tp`/`/give` are commands, so an admin act
   IS in the stream a replay reads, which is what this line asked for.
   Still owed: a ban that survives a restart (memory only today), IP
   banning (only the wallet is banned — an IP is not proved by anything),

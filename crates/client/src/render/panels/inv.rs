@@ -63,7 +63,7 @@ use client_core::core::ClientCore;
 use sim_core::combat::ARMOR_MAX_PCT;
 use sim_core::gather::ItemStack;
 use sim_core::inventory::{
-    is_own, CONT_BAG, CONT_BOX, CONT_SELF, CONT_WEAR, REFUSE_M_BUSY, REFUSE_M_MAX,
+    is_own, CONT_BAG, CONT_BOX, CONT_SELF, CONT_WEAR, CONT_WORLD, REFUSE_M_BUSY, REFUSE_M_MAX,
     REFUSE_M_NO_INPUT,
 };
 use sim_core::limits::{HOTBAR_SLOTS, INV_SLOTS, WEAR_SLOTS};
@@ -81,9 +81,9 @@ use crate::ui::oven::{self as oven_ui, Section};
 use crate::ui::research::{self as research_ui, TableLine, UseAs};
 use crate::ui::slots::{
     container_bar, container_cols, container_name, container_title, count_badge, ghost_origin,
-    looting, move_args, pip_fraction, quick_move_stack, refusal_text, refusal_text_in, slots_in,
-    take_only_bag, take_only_refused, takes_deposits, wear_slot_label, wearable_here, worn_pct,
-    worn_ward, worn_warmth, Drag, Grab, Quick, Sweep,
+    looting, move_args, pip_fraction, quick_move_stack, refusal_text, refusal_text_in, spoken_kind,
+    supply_crate, take_only_bag, take_only_refused, takes_deposits, wear_slot_label, wearable_here,
+    world_container_title, worn_pct, worn_ward, worn_warmth, Drag, Grab, Quick, Sweep,
 };
 use sim_core::oven::OvenLayout;
 
@@ -102,6 +102,7 @@ pub struct SlotCell {
 /// the page is being used for: quick craft, or the container you opened.
 /// The crafting menu is its own page (`craft::build_screen`, `Q`), reached
 /// by the tab strip across the top of both.
+#[allow(clippy::too_many_arguments)]
 pub fn build_screen(
     commands: &mut Commands,
     ui: &Ui,
@@ -110,6 +111,7 @@ pub fn build_screen(
     sel: u8,
     portrait: Option<&crate::render::portrait::Portrait>,
     hearth: Option<(u16, u16, u8)>,
+    world: Option<&crate::render::WorldId>,
 ) {
     super::page_frame(commands, ui, super::Seat::OnHotbar, true, |zone| {
         // **The body is drawn unconditionally** (`NOW.md` §0eq item 4). It
@@ -137,21 +139,42 @@ pub fn build_screen(
         })
         .with_children(|row| {
             wear_panel(row, core, icons, portrait);
+            // The pack and what is beside it share a head: the row is as tall
+            // as the taller of the two, and the pack stands at its foot.
             row.spawn(Node {
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(8.0),
+                flex_direction: FlexDirection::Row,
+                column_gap: Val::Px(8.0),
+                align_items: AlignItems::Stretch,
                 ..default()
             })
-            .with_children(|mid| {
-                info_card(mid, ui, core, icons, sel as usize);
-                mid.spawn(Node {
-                    flex_direction: FlexDirection::Row,
-                    column_gap: Val::Px(8.0),
-                    align_items: AlignItems::FlexStart,
+            .with_children(|row| {
+                row.spawn(Node {
+                    flex_direction: FlexDirection::Column,
+                    justify_content: JustifyContent::FlexEnd,
+                    ..default()
+                })
+                .with_children(|mid| {
+                    mid.spawn(Node::default()).with_children(|pack| {
+                        own_grid(pack, core, icons, sel as usize);
+                        // Over the pack without being in its column, so that
+                        // opening it moves neither grid.
+                        pack.spawn(Node {
+                            position_type: PositionType::Absolute,
+                            bottom: Val::Percent(100.0),
+                            margin: UiRect::bottom(Val::Px(8.0)),
+                            ..default()
+                        })
+                        .with_children(|over| info_card(over, ui, core, icons, sel as usize));
+                    });
+                });
+                // Off the vitals, which stay up under the page: a camp fire's
+                // switch and a large box's last row were behind them.
+                row.spawn(Node {
+                    flex_direction: FlexDirection::Column,
+                    margin: UiRect::bottom(Val::Px(VITALS_CLEAR_PX)),
                     ..default()
                 })
                 .with_children(|row| {
-                    own_grid(row, core, icons, sel as usize);
                     if let Some(at) = hearth {
                         // A hearth is not a container; its column is the
                         // upkeep (Rust's tool cupboard, `panels::hearth`).
@@ -163,7 +186,7 @@ pub fn build_screen(
                     } else if let Some(key) = super::turret::open_turret(core) {
                         turret_grid(row, core, icons, key);
                     } else if looting(core.cont_kind) {
-                        container_grid(row, core, icons);
+                        container_grid(row, core, icons, world);
                     } else {
                         craft::build_quick(row, ui, core, icons);
                     }
@@ -214,6 +237,10 @@ pub fn build_screen(
 /// A press on the item card's ACTIONS column.
 #[derive(Component, Clone, Copy)]
 pub struct InfoAct(pub info::Act);
+
+/// How far off the row's foot the column beside the pack ends, px: the
+/// vitals' three bars and two status chips over them.
+const VITALS_CLEAR_PX: f32 = 112.0;
 
 /// The card's width: the pack grid's, so it sits square over it.
 const CARD_W_PX: f32 = 6.0 * SLOT_PX + 5.0 * CELL_GAP_PX + 20.0;
@@ -280,6 +307,15 @@ fn info_card(
             }
         }
     }
+    // A worn thing in the pack is mended at a bench, or refilled from a cell
+    // (`craft::repair_item`): the card offers it and says the price, or that
+    // nothing ever will.
+    let mend = if kind == CONT_SELF {
+        info::repair(&core.recipes, &row, stack)
+    } else {
+        info::Repair::Nothing
+    };
+    let mend_line = info::repair_line(&core.catalog, mend);
     let acts = info::actions(
         row,
         stack,
@@ -291,6 +327,7 @@ fn info_card(
             room: split_slot(&core.inv).is_some(),
             attachable: kind == CONT_SELF && core.attachable(stack.item).is_some(),
             fitted,
+            repair: matches!(mend, info::Repair::Quote { .. } | info::Repair::Charge(_)),
         },
     );
     col.spawn((
@@ -376,8 +413,22 @@ fn info_card(
                 ));
             }
         });
-        // The body: the numbers on the left, what it is for and its verbs
-        // on the right — Rust's INFORMATION beside its ACTIONS.
+        // What it is for, across the card: over the verbs it ran to four
+        // lines, and a blade's card stood into the strip with a box open.
+        if !desc.is_empty() {
+            card.spawn((
+                Text::new(desc),
+                font(11.0),
+                TextColor(TEXT_DIM),
+                Node {
+                    margin: UiRect::new(Val::Px(8.0), Val::Px(8.0), Val::Px(7.0), Val::Px(0.0)),
+                    ..default()
+                },
+                Pickable::IGNORE,
+            ));
+        }
+        // The body: the numbers on the left and its verbs on the right —
+        // Rust's INFORMATION beside its ACTIONS.
         card.spawn(Node {
             flex_direction: FlexDirection::Row,
             column_gap: Val::Px(10.0),
@@ -413,23 +464,23 @@ fn info_card(
                 ..default()
             })
             .with_children(|right| {
-                if !desc.is_empty() {
-                    right.spawn((
-                        Text::new(desc),
-                        font(11.0),
-                        TextColor(TEXT_DIM),
-                        Node {
-                            margin: UiRect::bottom(Val::Px(4.0)),
-                            ..default()
-                        },
-                        Pickable::IGNORE,
-                    ));
-                }
                 if !acts.is_empty() {
                     card_head(right, "ACTIONS");
                 }
                 for (act, label) in acts {
                     act_button(right, act, label);
+                }
+                if let Some(line) = mend_line {
+                    right.spawn((
+                        Text::new(line),
+                        font(11.0),
+                        TextColor(TEXT_DIM),
+                        Node {
+                            margin: UiRect::top(Val::Px(2.0)),
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ));
                 }
             });
         });
@@ -607,6 +658,11 @@ pub fn info_clicks(
             }
         }
         info::Act::Attach => send_attach(&mut ui, &net, slot),
+        info::Act::Repair => {
+            if kind == CONT_SELF {
+                send_repair(&mut ui, &net, slot);
+            }
+        }
         info::Act::Detach(bit) => {
             let mut buf = [0u8; protocol::MAX_STREAM_MSG_BYTES];
             match protocol::encode_action_detach(bit, &mut buf) {
@@ -694,18 +750,35 @@ fn own_grid(row: &mut ChildSpawnerCommands, core: &ClientCore, icons: &Icons, se
     });
 }
 
-/// The open container. Its width is the container's own, not the view's:
-/// the wire ships `INV_SLOTS` slots whatever kind is open and the tail stays
-/// zero for a box, so a panel that drew all thirty would draw twelve slots
-/// and eighteen lies.
-fn container_grid(row: &mut ChildSpawnerCommands, core: &ClientCore, icons: &Icons) {
+/// The open container. Its width is the container's own
+/// (`ClientCore::open_width`), not the view's: a small box drawn thirty wide
+/// would be eighteen slots and twelve lies.
+fn container_grid(
+    row: &mut ChildSpawnerCommands,
+    core: &ClientCore,
+    icons: &Icons,
+    world: Option<&crate::render::WorldId>,
+) {
     let kind = core.cont_kind;
+    // A world container is titled by what stands at its cell: a landmark's
+    // vault says VAULT. With no world (the probes) it is a CRATE.
+    let title = if kind == CONT_WORLD {
+        crate::render::audio::scatter_occupant(world, core.cont_handle)
+            .map_or(container_title(kind), world_container_title)
+    } else if supply_crate(kind, core.cont_handle, core.bags.entries()) {
+        let mut bags = core.bags.entries().iter();
+        bags.find(|b| b.id == core.cont_handle).map_or("", |b| {
+            crate::ui::beacon::name(crate::ui::beacon::slot_of(&core.beacons, b))
+        })
+    } else {
+        container_title(kind)
+    };
     // The body is not loot, and it is not drawn from here. It had a
     // branch at the top of this function until 2026-08-28, when it got
     // its own stream and its own permanent column beside this one —
     // `core.cont_kind` can no longer be `CONT_WEAR` at all, because the
     // server refuses to open the body into the ground subscription.
-    let n = slots_in(kind);
+    let n = core.open_width();
     let name = container_name(
         kind,
         core.cont_handle,
@@ -730,7 +803,7 @@ fn container_grid(row: &mut ChildSpawnerCommands, core: &ClientCore, icons: &Ico
             // over RECYCLER said the wrong word first.
             section(col, &name);
         } else {
-            section(col, container_title(kind));
+            section(col, title);
             if let Some(bar) = container_bar(kind, &name) {
                 name_bar(col, bar);
             }
@@ -794,7 +867,7 @@ fn turret_grid(row: &mut ChildSpawnerCommands, core: &ClientCore, icons: &Icons,
         );
         // A box filled before the panel can hold stacks past its slots.
         // They are drawn so they can be taken out; nothing goes back.
-        if core.cont[AMMO_SLOTS.end..sim_core::limits::BOX_SLOTS]
+        if core.cont[AMMO_SLOTS.end..sim_core::limits::STATION_SLOTS]
             .iter()
             .any(|s| s.count > 0)
         {
@@ -809,7 +882,7 @@ fn turret_grid(row: &mut ChildSpawnerCommands, core: &ClientCore, icons: &Icons,
                 icons,
                 CONT_BOX,
                 AMMO_SLOTS.end,
-                sim_core::limits::BOX_SLOTS,
+                sim_core::limits::STATION_SLOTS,
                 AMMO_SLOTS.len(),
                 NO_SEL,
             );
@@ -1237,7 +1310,7 @@ const TABLE_W_PX: f32 = 2.0 * SLOT_PX + 64.0;
 /// The cells are `cell()`, unchanged, so the drag path does not know this
 /// container is shaped differently — the slot indices are the sim's
 /// (`research::TABLE_ITEM_SLOT`, `TABLE_COIN_SLOT`) and nothing else of the
-/// box's twelve is drawn, because nothing else of it takes anything.
+/// box is drawn, because nothing else of it takes anything.
 fn table_grid(row: &mut ChildSpawnerCommands, ui: &Ui, core: &ClientCore, icons: &Icons) {
     let running = open_table_running(core);
     let line = research_ui::table_line(&core.research, &core.cont, running);
@@ -2046,7 +2119,7 @@ fn section(parent: &mut ChildSpawnerCommands, text: &str) {
 
 /// Skins in the inventory (skins v0): `P` over an item of yours cycles
 /// it through the skins you own for it and back to its own look — Rust's
-/// repair-bench skin picker, at any workbench since we have no repair bench
+/// repair-bench skin picker, at any workbench, which is our repair bench
 /// (`sim_core::skin::reskin`; the sim refuses away from one and says why).
 ///
 /// And **opening either page asks the shard to read your skins again**
@@ -2136,7 +2209,7 @@ pub fn drag_pointer(
     net: NonSend<super::super::Net>,
     mouse: Res<ButtonInput<MouseButton>>,
     keyboard: Res<ButtonInput<KeyCode>>,
-    window: Query<&Window, With<PrimaryWindow>>,
+    (window, scale): (Query<&Window, With<PrimaryWindow>>, Res<UiScale>),
     mut cells: Query<(
         &SlotCell,
         &Interaction,
@@ -2301,7 +2374,7 @@ pub fn drag_pointer(
                 let at = window
                     .single()
                     .ok()
-                    .and_then(|w| w.cursor_position())
+                    .and_then(|w| crate::render::ui::cursor(w, &scale))
                     .map(|p| ghost_origin(p.x, p.y, SLOT_PX))
                     .unwrap_or((0.0, 0.0));
                 let fallback = super::super::icons::Icons::default();
@@ -2323,7 +2396,10 @@ pub fn drag_pointer(
 
     let hearth_at = hearth.as_ref().and_then(|h| h.0);
     let Some(target) = over else {
-        let cursor = window.single().ok().and_then(|w| w.cursor_position());
+        let cursor = window
+            .single()
+            .ok()
+            .and_then(|w| crate::render::ui::cursor(w, &scale));
         // Onto the hearth's column: feed it (Rust's drag into the cupboard).
         if let Some(at) = hearth_at.filter(|_| drag.kind == CONT_SELF) {
             if cursor.is_some_and(|p| inside_any(&feed_zones, p)) {
@@ -2396,7 +2472,8 @@ pub fn drag_pointer(
         cell_stack(core, drag.kind, drag.slot),
         cell_stack(core, target.kind, target.slot),
     ) {
-        ui.say(refusal_text_in(REFUSE_M_NO_INPUT as u8, CONT_BAG));
+        let spoken = spoken_kind(core.cont_kind, core.cont_handle, core.bags.entries());
+        ui.say(refusal_text_in(REFUSE_M_NO_INPUT as u8, spoken));
         return;
     }
 
@@ -2454,7 +2531,7 @@ pub fn drag_pointer(
         target.slot,
         grab,
         &core.inv,
-        &core.cont,
+        core.open_slots(),
         &core.worn,
     ) else {
         // The refusals this side owns are all "the panel cannot address
@@ -2482,6 +2559,61 @@ pub fn drag_pointer(
 /// not do. Every branch of the decision is `ui::slots::quick_move`'s (and
 /// the fire's and the table's own); this sends what it is handed.
 /// Put the attachment in pack slot `slot` on the gun in hand.
+/// The card's Repair: asked of the client's mirror first, in the shard's
+/// order, so a press that would be refused says why instead of waiting on
+/// the refusal (`skin_keys`' posture), then sent. The item's own cell
+/// redraws whole when the sim agrees.
+fn send_repair(ui: &mut Ui, net: &super::super::Net, slot: usize) {
+    let core = &net.session.core;
+    let stack = core.inv[slot];
+    let mend = info::repair(&core.recipes, &core.catalog.row(stack.item as usize), stack);
+    let why = match mend {
+        info::Repair::Charge(cell) => info::charge_blocked(&core.inv, &core.catalog, cell),
+        info::Repair::Quote { recipe, rows, n } => {
+            let pos = core.predict.position();
+            let best = sim_core::deploy::best_bench_in(
+                core.deploys.entries(),
+                &core.deploy_defs,
+                pos[0],
+                pos[2],
+                sim_core::craft::STATION_RADIUS_M,
+            );
+            info::repair_blocked(
+                &core.recipes,
+                core.known(),
+                best,
+                &core.inv,
+                &core.catalog,
+                recipe,
+                &rows[..n],
+            )
+        }
+        info::Repair::Nothing | info::Repair::Never => {
+            Some("there is nothing to repair on that".to_string())
+        }
+    };
+    if let Some(why) = why {
+        ui.say(why);
+        return;
+    }
+    let mut buf = [0u8; protocol::MAX_STREAM_MSG_BYTES];
+    match protocol::encode_action_repair_item(slot as u8, &mut buf) {
+        Ok(len) => match net.session.send_action(&buf[..len]) {
+            Ok(()) => ui.say(format!(
+                "{} {}",
+                if matches!(mend, info::Repair::Charge(_)) {
+                    "charging"
+                } else {
+                    "repairing"
+                },
+                research_ui::stack_label(&core.catalog, &core.research, stack)
+            )),
+            Err(e) => ui.say(e.to_string()),
+        },
+        Err(e) => ui.say(format!("the repair would not encode ({e:?})")),
+    }
+}
+
 fn send_attach(ui: &mut Ui, net: &super::super::Net, slot: usize) {
     let mut buf = [0u8; protocol::MAX_STREAM_MSG_BYTES];
     match protocol::encode_action_attach(slot as u8, &mut buf) {
@@ -2523,7 +2655,23 @@ fn quick(
     // every one after it (`quick_move_stack`); a fire's and a table's stay
     // one move, by their own rules.
     let mut moves = Vec::new();
-    let quick = if let Some((arch, l)) = open_fire(core) {
+    let mut spread = false;
+    let quick = if let Some(arch) = open_converter(core).filter(|_| kind == CONT_SELF) {
+        // A load for a furnace or a recycler goes over its slots, which all
+        // work at once, and leaves room for what they make.
+        let (q, over) = oven_ui::converter_quick_move(
+            arch,
+            core.cont_handle,
+            slot,
+            &core.catalog,
+            &core.inv,
+            core.open_slots(),
+            &core.worn,
+            &mut moves,
+        );
+        spread = over;
+        q
+    } else if let Some((arch, l)) = open_fire(core) {
         oven_ui::fire_quick_move(
             core.cont_handle,
             arch,
@@ -2567,8 +2715,9 @@ fn quick(
         )
     {
         // A right-click from the pack (or the body) aims at the open bag,
-        // and a carcass or a body takes nothing.
-        Quick::Refused(refusal_text_in(REFUSE_M_NO_INPUT as u8, CONT_BAG))
+        // and a carcass, a body or a crate takes nothing.
+        let spoken = spoken_kind(core.cont_kind, core.cont_handle, core.bags.entries());
+        Quick::Refused(refusal_text_in(REFUSE_M_NO_INPUT as u8, spoken))
     } else {
         let (mut inv, mut cont, mut worn) = (core.inv, core.cont, core.worn);
         quick_move_stack(
@@ -2578,7 +2727,7 @@ fn quick(
             slot,
             &core.catalog,
             &mut inv,
-            &mut cont,
+            &mut cont[..core.open_width()],
             &mut worn,
             &mut moves,
         )
@@ -2592,14 +2741,66 @@ fn quick(
             // the sim can play as it stands, and the refusal stays on the
             // status line rather than being cleared by a later move that
             // did go.
-            for args in moves {
-                if !send_move(ui, net, args) {
-                    break;
-                }
+            let n = moves.len();
+            let went = moves.into_iter().all(|args| send_move(ui, net, args));
+            if went && spread && n > 1 {
+                ui.say(format!("spread over {n} slots - they all work at once"));
             }
         }
         Quick::Use(slot) => use_item(ui, net, bite, now, slot),
         Quick::Refused(why) => ui.say(why),
+    }
+}
+
+/// `1`-`6` over a slot sends its stack to that belt slot
+/// (`ui::slots::to_belt`). The hotbar's own binds: with this page up they
+/// select nothing (`input::gather` stands down).
+pub fn belt_keys(
+    mut ui: ResMut<Ui>,
+    net: NonSend<super::super::Net>,
+    keyboard: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    binds: Res<super::super::binds::Binds>,
+    chat: Option<Res<super::super::chat::Chat>>,
+    cells: Query<(&SlotCell, &Interaction)>,
+) {
+    if ui.panel != Panel::Inventory || ui.drag.is_some() || chat.is_some_and(|c| c.open()) {
+        return;
+    }
+    let Some(belt) = super::super::binds::HOTBAR
+        .iter()
+        .position(|&a| binds.just_pressed(a, &keyboard, &mouse))
+    else {
+        return;
+    };
+    let Some(cell) = cells
+        .iter()
+        .find(|(_, i)| !matches!(i, Interaction::None))
+        .map(|(c, _)| *c)
+    else {
+        return;
+    };
+    let core = &net.session.core;
+    match crate::ui::slots::to_belt(
+        core.cont_handle,
+        take_only_bag(core.cont_kind, core.cont_handle, core.bags.entries()),
+        cell.kind,
+        cell.slot,
+        belt,
+        &core.catalog,
+        &core.inv,
+        &core.cont,
+        &core.worn,
+    ) {
+        Some(Quick::Send(args)) => {
+            // The card follows its stack, as a drag's does.
+            if send_move(&mut ui, &net, args) && ui.pick == Some((cell.kind, cell.slot)) {
+                ui.pick = Some((CONT_SELF, belt));
+                ui.dirty = true;
+            }
+        }
+        Some(Quick::Refused(why)) => ui.say(why),
+        _ => {}
     }
 }
 
@@ -2813,7 +3014,10 @@ fn use_item(
         UseAs::Consume => {
             // A bandage is held and wrapped on (Rust's `MedicalTool`), not
             // used out of the pack.
-            if core.catalog.row(stack.item as usize).use_ticks > 0 {
+            // Nor is a plane called by a stray click on a slot.
+            let signal =
+                crate::ui::hold::held(&core.catalog, stack) == crate::ui::hold::Held::Signal;
+            if signal || core.catalog.row(stack.item as usize).use_ticks > 0 {
                 ui.say("hold it in your hand and left click to use it".to_string());
                 return;
             }
@@ -2953,12 +3157,13 @@ fn spawn_ghost(
 /// [`ghost_origin`]'s, which is where the reason lives.
 pub fn ghost_follow(
     window: Query<&Window, With<PrimaryWindow>>,
+    scale: Res<UiScale>,
     mut ghosts: Query<&mut Node, With<GhostRoot>>,
 ) {
     let Ok(window) = window.single() else {
         return;
     };
-    let Some(p) = window.cursor_position() else {
+    let Some(p) = crate::render::ui::cursor(window, &scale) else {
         return;
     };
     let (x, y) = ghost_origin(p.x, p.y, SLOT_PX);

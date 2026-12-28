@@ -55,6 +55,8 @@
 //! to the PAGE — `window.gatesLeft(status)` if the page installed one, else a
 //! reload — and the page draws whatever it wants a player to see next.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 
@@ -147,22 +149,29 @@ pub fn fit_within(css_w: f32, css_h: f32, dpr: f32, cap_px: u32) -> Fit {
 /// Below this many CSS pixels on its short side, a viewport scales the UI
 /// down with it ([`ui_scale`]).
 pub const UI_FULL_SIZE_PX: f32 = 680.0;
+/// …and below this many across: the inventory page beside an open box is
+/// 1,242 wide.
+pub const UI_FULL_WIDTH_PX: f32 = 1250.0;
 /// The smallest [`ui_scale`] — past it the HUD's text stops being readable.
 pub const UI_SCALE_MIN: f32 = 0.75;
 
-/// Bevy's `UiScale` for a viewport of `css_w × css_h` CSS pixels.
+/// Bevy's `UiScale` for a viewport of `css_w × css_h` CSS pixels, or a
+/// desktop window's logical ones (`ui::fit_window`).
 ///
 /// The UI is laid out in fixed pixels sized for a desktop window, and in an
 /// X post's frame (about 516 CSS pixels square, the player card) the hotbar
-/// runs into the meters. So a short side under [`UI_FULL_SIZE_PX`] shrinks
-/// the whole UI in proportion, never below [`UI_SCALE_MIN`]; anything at or
-/// over it, and a viewport a page reported before layout, is exactly 1.0.
+/// runs into the meters. So a short side under [`UI_FULL_SIZE_PX`], or a
+/// width under [`UI_FULL_WIDTH_PX`], shrinks the whole UI in proportion,
+/// never below [`UI_SCALE_MIN`]; anything at or over both, and a viewport a
+/// page reported before layout, is exactly 1.0.
 pub fn ui_scale(css_w: f32, css_h: f32) -> f32 {
     let short = css_w.min(css_h);
     if !short.is_finite() || short <= 0.0 {
         return 1.0;
     }
-    (short / UI_FULL_SIZE_PX).clamp(UI_SCALE_MIN, 1.0)
+    (short / UI_FULL_SIZE_PX)
+        .min(css_w / UI_FULL_WIDTH_PX)
+        .clamp(UI_SCALE_MIN, 1.0)
 }
 
 /// Say so when WebGPU refuses something, which it does quietly.
@@ -571,6 +580,10 @@ pub fn exit_to_page(mut exits: MessageReader<AppExit>, mut done: Local<bool>) {
 /// off `memory_size` rather than the page so the line is one source.
 pub const HEAP_REPORT_S: f32 = 2.0;
 
+/// How many bytes of the page's heap are in use, as the module's allocator
+/// counts them (`client-web`, which owns it).
+pub static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
+
 /// The report, `Update` on wasm32 (`render/mod.rs`).
 #[allow(clippy::too_many_arguments)]
 pub fn heap_report(
@@ -602,10 +615,20 @@ pub fn heap_report(
     let heap_mb = core::arch::wasm32::memory_size(0) as f64 * 65536.0 / 1e6;
     #[cfg(not(target_arch = "wasm32"))]
     let heap_mb = 0.0;
+    // The heap never shrinks, so what is alive in it now is a second number.
+    // And what the main world still holds of the pictures: their pixels are
+    // the GPU's once they are up, and a copy kept here is the heap.
+    let live_mb = LIVE_BYTES.load(Ordering::Relaxed) as f64 / 1e6;
+    let kept: usize = images
+        .iter()
+        .filter_map(|(_, i)| i.data.as_ref())
+        .map(Vec::len)
+        .sum();
     bevy::log::info!(
-        "web: heap {heap_mb:.0} MB · images {} · meshes {} · materials {} · audio {} installed \
+        "web: heap {heap_mb:.0} MB, {live_mb:.0} alive, {:.0} of it pictures · images {} · meshes {} · materials {} · audio {} installed \
          {} live {} thread {} blocks {} backlog alive {} {} dropped · entities {} · motion {} · \
          cursor {} · raw {} · dt {:.0} ms",
+        kept as f64 / 1e6,
         images.len(),
         meshes.len(),
         materials.len(),

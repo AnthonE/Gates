@@ -201,6 +201,7 @@ fn main() -> AppExit {
     });
 
     let mut app = App::new();
+    app.set_error_handler(client::render::on_error);
     // **The asset root is the executable's directory, not the working one.**
     // Bevy resolved `textures/rock_albedo.jpg` to `target/debug/assets/...`
     // and logged `Path not found` — while the renderer carried on drawing a
@@ -242,6 +243,9 @@ fn main() -> AppExit {
     let mut plugins = DefaultPlugins
         .build()
         .disable::<bevy::audio::AudioPlugin>()
+        // Nothing in the game reads a gamepad, and gilrs' Windows thread
+        // panics on a pad unplugged as it is first read: a false crash report.
+        .disable::<bevy::gilrs::GilrsPlugin>()
         .set(assets)
         .set(window);
     if capture.is_some() {
@@ -276,6 +280,7 @@ fn main() -> AppExit {
             session,
             sel: 0,
             light: false,
+            stance: Default::default(),
             farm_sent: None,
         });
     }
@@ -301,6 +306,9 @@ fn main() -> AppExit {
         pin_hour: a.pin_hour_pm.map(|pm| pm as f32 / 1000.0),
         pin_weather: a.pin_weather,
     };
+    if let Some(step) = a.guide_step {
+        app.insert_resource(client::render::guide::Stage(step));
+    }
     app.add_plugins(GatesRenderPlugin { start, capture });
     app.add_systems(Update, window_icon);
     // **Returned, not discarded.** `App::run` hands back an `AppExit`, which

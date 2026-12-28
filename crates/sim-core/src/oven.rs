@@ -91,10 +91,11 @@
 use core::ops::Range;
 
 use crate::deploy::{
-    Deploys, ARCH_CATCHER, ARCH_FIRE, ARCH_FURNACE, ARCH_GENERATOR, ARCH_PLANTER, ARCH_RECYCLER,
+    box_slots, Deploys, ARCH_CATCHER, ARCH_FIRE, ARCH_FURNACE, ARCH_GENERATOR, ARCH_PLANTER,
+    ARCH_RECYCLER,
 };
 use crate::gather::{GatherContent, ItemStack};
-use crate::limits::{BOX_SLOTS, MAX_COOK_ROWS};
+use crate::limits::{BOX_SLOTS, MAX_COOK_ROWS, STATION_SLOTS};
 use crate::world::{EventQueue, EV_OVEN};
 
 /// What an item is to a converter: which of its sections take it. Bits,
@@ -153,7 +154,7 @@ impl OvenLayout {
         self.fuel as usize + self.input as usize..self.slots()
     }
 
-    /// Slots the layout uses. The box behind it is `BOX_SLOTS` wide; the
+    /// Slots the layout uses. The box behind it is `STATION_SLOTS` wide; the
     /// slots past this take nothing.
     pub const fn slots(self) -> usize {
         self.fuel as usize + self.input as usize + self.output as usize
@@ -168,7 +169,7 @@ pub const FIRE_LAYOUT: OvenLayout = OvenLayout {
     output: 2,
 };
 
-const _: () = assert!(FIRE_LAYOUT.slots() <= BOX_SLOTS);
+const _: () = assert!(FIRE_LAYOUT.slots() <= STATION_SLOTS);
 
 /// A planter box (farming v2): one water slot and nothing else. Its six
 /// beds hold plants in `farm.rs`, not stacks; a waterskin of fresh water in
@@ -180,7 +181,7 @@ pub const PLANTER_LAYOUT: OvenLayout = OvenLayout {
     output: 0,
 };
 
-const _: () = assert!(PLANTER_LAYOUT.slots() <= BOX_SLOTS);
+const _: () = assert!(PLANTER_LAYOUT.slots() <= STATION_SLOTS);
 
 /// A water catcher (farming v2): one skin slot. An empty waterskin there is
 /// filled from the barrel once it holds a skin's worth
@@ -191,7 +192,7 @@ pub const CATCHER_LAYOUT: OvenLayout = OvenLayout {
     output: 0,
 };
 
-const _: () = assert!(CATCHER_LAYOUT.slots() <= BOX_SLOTS);
+const _: () = assert!(CATCHER_LAYOUT.slots() <= STATION_SLOTS);
 
 /// The sections of an archetype's slots, or `None` for a converter that has
 /// none yet: every slot of it takes whatever it accepts, fuel burns from any
@@ -208,15 +209,15 @@ pub fn layout(arch: u8) -> Option<OvenLayout> {
 /// The slots fuel is taken from, those that cook, and those a conversion
 /// pays into. The whole box for an archetype with no [`layout`].
 pub fn fuel_slots(arch: u8) -> Range<usize> {
-    layout(arch).map_or(0..BOX_SLOTS, OvenLayout::fuel_slots)
+    layout(arch).map_or(0..box_slots(arch), OvenLayout::fuel_slots)
 }
 
 pub fn input_slots(arch: u8) -> Range<usize> {
-    layout(arch).map_or(0..BOX_SLOTS, OvenLayout::input_slots)
+    layout(arch).map_or(0..box_slots(arch), OvenLayout::input_slots)
 }
 
 pub fn output_slots(arch: u8) -> Range<usize> {
-    layout(arch).map_or(0..BOX_SLOTS, OvenLayout::output_slots)
+    layout(arch).map_or(0..box_slots(arch), OvenLayout::output_slots)
 }
 
 /// May an item with these `roles` ([`CookContent::roles`]) sit in `slot` of
@@ -226,7 +227,7 @@ pub fn output_slots(arch: u8) -> Range<usize> {
 /// the roles off the item catalog, asks exactly the sim's question.
 pub fn slot_takes(arch: u8, slot: usize, roles: u8) -> bool {
     let Some(l) = layout(arch) else {
-        return roles != 0 && slot < BOX_SLOTS;
+        return roles != 0 && slot < box_slots(arch);
     };
     let want = if l.fuel_slots().contains(&slot) {
         ROLE_FUEL
@@ -786,7 +787,7 @@ pub fn sweep(
         // 2. Convert. Every input slot at once — the fire's one grill slot,
         //    a recycler's whole hopper. Nothing else cooks: what came off
         //    the grill sits in the output and stays as it came off.
-        for s in 0..BOX_SLOTS {
+        for s in 0..box_slots(arch) {
             if !input.contains(&s) {
                 ovens[i].cook[s] = 0;
                 continue;

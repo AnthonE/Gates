@@ -385,7 +385,7 @@ fn every_solid_deploy_blocks_what_it_draws() {
 
     assert_eq!(
         DEPLOY_VOL.len(),
-        sim_core::deploy::ARCH_LIGHT as usize + 1,
+        sim_core::deploy::ARCH_MAX as usize + 1,
         "the sim volume table and the archetype space drifted"
     );
     for (arch, [w, h, d]) in DEPLOY_VOL.iter().enumerate() {
@@ -423,9 +423,15 @@ fn every_solid_deploy_blocks_what_it_draws() {
                             | sim_core::deploy::ARCH_SPLITTER
                             | sim_core::deploy::ARCH_COMBINER
                             | sim_core::deploy::ARCH_LIGHT
+                            | sim_core::deploy::ARCH_DOUBLE_DOOR
+                            | sim_core::deploy::ARCH_LADDER
                     ),
                     "arch {arch} became walk-over without the doc's excuse list"
                 );
+                // A blow lands on it no higher than it is drawn.
+                if let Some(h) = sim_core::deploy::low_h(arch as u8) {
+                    assert!(h <= drawn.y, "arch {arch} is struck above its model");
+                }
             }
         }
     }

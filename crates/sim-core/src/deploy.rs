@@ -86,10 +86,11 @@ use crate::craft::{inv_count, inv_take};
 use crate::footprint::{Pose, Rect};
 use crate::gather::{GatherContent, ItemStack};
 use crate::limits::{
-    BOX_SLOTS, HEARTH_CREW_CAP, HEARTH_STOCK_ROWS, INV_SLOTS, MAX_BOXES, MAX_BOXES_PER_OWNER,
-    MAX_BOX_SPILL_PER_TICK, MAX_BUILD_COORD, MAX_BUILD_SOCKETS, MAX_DEPLOYS, MAX_DEPLOY_COSTS,
-    MAX_DEPLOY_DEFS, MAX_GRIEF_PER_TICK, MAX_HEARTHS, MAX_HEARTHS_PER_OWNER, MAX_LOCKS,
-    MAX_POWER_NODES_PER_OWNER, MAX_TURRETS_PER_OWNER, UPKEEP_STEPS, UPKEEP_SWEEP_PER_TICK,
+    BOX_SLOTS, BOX_SMALL_SLOTS, HEARTH_CREW_CAP, HEARTH_STOCK_ROWS, INV_SLOTS, MAX_BOXES,
+    MAX_BOXES_PER_OWNER, MAX_BOX_SPILL_PER_TICK, MAX_BUILD_COORD, MAX_BUILD_SOCKETS, MAX_DEPLOYS,
+    MAX_DEPLOY_COSTS, MAX_DEPLOY_DEFS, MAX_GRIEF_PER_TICK, MAX_HEARTHS, MAX_HEARTHS_PER_OWNER,
+    MAX_LOCKS, MAX_POWER_NODES_PER_OWNER, MAX_TURRETS_PER_OWNER, STATION_SLOTS, UPKEEP_STEPS,
+    UPKEEP_SWEEP_PER_TICK,
 };
 use crate::lock::{self, LockRec, Locks, Outcome};
 use crate::roster::{Added, Roster};
@@ -206,6 +207,23 @@ pub const ARCH_SPLITTER: u8 = 28;
 pub const ARCH_COMBINER: u8 = 29;
 /// A ceiling light: lit with its draw met, the rest passed on.
 pub const ARCH_LIGHT: u8 = 30;
+/// The large storage box: a chest of its own size with the widest store
+/// ([`box_slots`]).
+pub const ARCH_BOX_LARGE: u8 = 31;
+/// Double doors: two leaves for a wall frame. The sim treats them as the
+/// garage door; wood or metal is the row's matter.
+pub const ARCH_DOUBLE_DOOR: u8 = 32;
+/// A wooden ladder ([`LADDER_H_M`]): a body walks through it and climbs it
+/// (`movement::step`). Anyone may stand one in anyone's claim, and anyone may
+/// take one away.
+pub const ARCH_LADDER: u8 = 33;
+/// The last archetype: what every table is sized by and the wire bounds on.
+pub const ARCH_MAX: u8 = ARCH_LADDER;
+
+/// How tall a ladder stands, metres: over a raised foundation and a storey.
+pub const LADDER_H_M: f32 = 5.0;
+/// Where a hand takes hold of one to lift it, metres over its foot.
+pub const LADDER_HAND_M: f32 = 1.2;
 
 /// The blocked volume of each archetype, `[w, h, d]` full extents in
 /// metres, centred on the deploy's cell centre with its base at the
@@ -228,7 +246,7 @@ pub const ARCH_LIGHT: u8 = 30;
 /// the comparison that item said could not exist while the sim had no
 /// table. Sim truth now: a row here is a collision change (wall 5 —
 /// `test_replay` moves with it, deliberately).
-pub const DEPLOY_VOL: [[f32; 3]; 31] = [
+pub const DEPLOY_VOL: [[f32; 3]; ARCH_MAX as usize + 1] = [
     [0.0, 0.0, 0.0],     // 0 bag — walk-over
     [1.54, 1.8, 0.92],   // 1 hearth — Rust's cupboard, as tall as you
     [1.2, 0.65, 0.7],    // 2 box
@@ -260,6 +278,9 @@ pub const DEPLOY_VOL: [[f32; 3]; 31] = [
     [0.0, 0.0, 0.0],     // 28 splitter — walk-over
     [0.0, 0.0, 0.0],     // 29 root combiner — walk-over
     [0.0, 0.0, 0.0],     // 30 ceiling light — hangs, walk-over
+    [1.9, 0.9, 0.9],     // 31 large box
+    [0.0, 0.0, 0.0],     // 32 double doors — edge insert
+    [0.0, 0.0, 0.0],     // 33 ladder — climbed, not walked into
 ];
 
 /// The blocked volume of `arch` as `(half_w, h, half_d)`, or `None` for
@@ -274,6 +295,33 @@ pub fn solid_vol(arch: u8) -> Option<(f32, f32, f32)> {
     Some((w * 0.5, h, d * 0.5))
 }
 
+/// How tall a deployable a body walks over stands to a swing or a shot,
+/// metres from its floor, or `None` for one that is not walked over: a
+/// solid one is met by its volume ([`solid_vol`]), an insert as its edge.
+///
+/// It stops the blow and nothing else — no body, no ground. The bag, the
+/// fire and the spikes are lower than they draw, so a body lying on one is
+/// still met first; the small parts are the client's `DEPLOY` heights.
+#[inline]
+pub const fn low_h(arch: u8) -> Option<f32> {
+    match arch {
+        ARCH_BAG | ARCH_FIRE | ARCH_FLOOR_SPIKES => Some(0.15),
+        ARCH_RUG => Some(0.02),
+        ARCH_SWITCH => Some(0.3),
+        ARCH_SPLITTER | ARCH_COMBINER => Some(0.2),
+        ARCH_LIGHT => Some(0.15),
+        ARCH_LADDER => Some(LADDER_H_M),
+        _ => None,
+    }
+}
+
+/// Whether a deployable on a slope stands straight up on its lowest corner
+/// rather than lying along the ground.
+#[inline]
+pub fn upright(arch: u8) -> bool {
+    solid_vol(arch).is_some() || arch == ARCH_LADDER
+}
+
 const _: () = {
     // Every row that blocks is free-placed on the rectangle it blocks with:
     // `footprint::DEPLOY_FOOT` is the placement table and this is the
@@ -284,6 +332,11 @@ const _: () = {
     while i < DEPLOY_VOL.len() {
         let w = DEPLOY_VOL[i][0];
         let d = DEPLOY_VOL[i][2];
+        // Walked over and free-placed are one question: a row with a footprint
+        // and neither a volume nor a low height could never be broken.
+        assert!(
+            low_h(i as u8).is_some() == (crate::footprint::DEPLOY_FOOT[i][0] > 0.0 && w <= 0.0)
+        );
         if DEPLOY_VOL[i][1] > 0.0 {
             assert!(w == crate::footprint::DEPLOY_FOOT[i][0]);
             assert!(d == crate::footprint::DEPLOY_FOOT[i][1]);
@@ -353,6 +406,22 @@ pub fn op_is_turret(op: u8) -> bool {
     (ACCESS_OP_TURRET_AUTH..=ACCESS_OP_TURRET_ATTACK_ALL).contains(&op)
 }
 
+/// A storage box, small or large.
+pub const fn is_chest(arch: u8) -> bool {
+    matches!(arch, ARCH_BOX | ARCH_BOX_LARGE)
+}
+
+/// How many slots a container of `arch` has. Records are all stored
+/// `BOX_SLOTS` wide; the move verb, the client's grid and the agents stop
+/// here, so nothing is ever put where nobody can see it.
+pub const fn box_slots(arch: u8) -> usize {
+    match arch {
+        ARCH_BOX_LARGE => BOX_SLOTS,
+        ARCH_BOX => BOX_SMALL_SLOTS,
+        _ => STATION_SLOTS,
+    }
+}
+
 /// Does a deployable of this archetype hold items — that is, does
 /// placing it stand up a container record in the box store?
 ///
@@ -365,7 +434,7 @@ pub fn op_is_turret(op: u8) -> bool {
 /// a research half done, fall on the floor by the same route a box's do,
 /// with no second contract on the wire and none in the sim.
 pub fn holds_items(arch: u8) -> bool {
-    arch == ARCH_BOX
+    is_chest(arch)
         || arch == ARCH_FIRE
         || arch == ARCH_FURNACE
         || arch == ARCH_RECYCLER
@@ -409,7 +478,10 @@ pub const fn bench_tier(arch: u8) -> u8 {
 /// hand the lock remembers at full rights may join the crew
 /// ([`hearth_admits`]), so a code told to a friend is how a base is shared.
 pub fn lockable(arch: u8) -> bool {
-    matches!(arch, ARCH_DOOR | ARCH_GARAGE_DOOR | ARCH_BOX | ARCH_HEARTH)
+    matches!(
+        arch,
+        ARCH_DOOR | ARCH_GARAGE_DOOR | ARCH_DOUBLE_DOOR | ARCH_HEARTH
+    ) || is_chest(arch)
 }
 
 /// The one archetype the use verb toggles. Named so `use_door` and
@@ -417,7 +489,10 @@ pub fn lockable(arch: u8) -> bool {
 /// stand at the address: a box carries a lock, but pressing E at one is
 /// the container panel's business, never a leaf toggle.
 pub fn arch_is_door(arch: u8) -> bool {
-    matches!(arch, ARCH_DOOR | ARCH_GARAGE_DOOR | ARCH_WINDOW_SHUTTER)
+    matches!(
+        arch,
+        ARCH_DOOR | ARCH_GARAGE_DOOR | ARCH_DOUBLE_DOOR | ARCH_WINDOW_SHUTTER
+    )
 }
 
 /// Placement-class codes (schema order).
@@ -468,7 +543,7 @@ pub fn insert_parts(arch: u8) -> ([InsertPart; WINDOW_BAR_COUNT + 2], usize) {
     let mut parts = [InsertPart::default(); WINDOW_BAR_COUNT + 2];
     let span = crate::build::BUILD_CELL_M;
     match arch {
-        ARCH_DOOR | ARCH_GARAGE_DOOR => {
+        ARCH_DOOR | ARCH_GARAGE_DOOR | ARCH_DOUBLE_DOOR => {
             let (rim, top) = if arch == ARCH_DOOR {
                 (DOOR_POST_W_M, DOOR_HEAD_M)
             } else {
@@ -1169,7 +1244,7 @@ pub fn box_addr(key: u32) -> (u16, u16, u8, u8) {
 
 /// The contents of every standing box, plus the spill buffer a removal
 /// hands to `world.rs`. Boxed inside `Deploys` — `MAX_BOXES * BOX_SLOTS`
-/// stacks is 12 kB of fixed capacity and `World` is built on the stack
+/// stacks is 0.7 MB of fixed capacity and `World` is built on the stack
 /// (`ShardCore::new`, every wire test) where it is already tight, so this
 /// takes the same one-allocation-at-construction posture `Backpacks`
 /// takes for exactly the same reason. Nothing here allocates in the tick
@@ -1177,7 +1252,7 @@ pub fn box_addr(key: u32) -> (u16, u16, u8, u8) {
 pub struct BoxStore {
     /// Boxed via [`crate::boxed_array`] since `ItemStack` grew `cond`:
     /// `Box::new(BoxStore::new())` materialises the whole struct in a
-    /// frame first, and 256 records of 12 six-byte stacks crosses the
+    /// frame first, and a store of full records crosses the
     /// wasm shadow-stack line `CLAUDE.md`'s trap entry measures — the
     /// symptom is `test_parity_wasm` dying as an out-of-bounds read with
     /// every native test green.
@@ -1189,7 +1264,7 @@ pub struct BoxStore {
     ///
     /// A parallel array for `bag_ready`'s reason, one layer down: the box
     /// record is what the container-sync message is built from, so a burn
-    /// timer and twelve cook counters may not ride on it — the client
+    /// timer and its cook counters may not ride on it — the client
     /// draws a fire, it does not adjudicate one. Kept aligned by the two
     /// places that can move a box: the insert in `place_deploy` and the
     /// swap-remove in `remove_at`. Boxed with `entries`, for its reason.
@@ -1247,7 +1322,7 @@ pub struct Deploys {
     hearth_count: usize,
     /// The box contents, on the heap. Same wire decision as `bag_ready`
     /// above and the same one as the hearth list: `DeployRec` is what the
-    /// deploy-sync packet mirrors, so a box's twelve stacks may not ride
+    /// deploy-sync packet mirrors, so a box's stacks may not ride
     /// on it.
     boxes: Box<BoxStore>,
     /// The code locks bolted onto doors (lock v1, `lock.rs`). Third store
@@ -1378,6 +1453,25 @@ impl Deploys {
             }
         }
         best.map(|(hi, _)| hi)
+    }
+
+    /// Whose ground the planar point is, for the BUILDING BLOCKED chip:
+    /// `(yours, blocked)` — inside the claim of a crew `id` is on, and inside
+    /// one it is not on. `blocked` is `claim::foreign_claim`'s answer off the
+    /// cache, so it wins where both are true. Same contract as
+    /// [`Deploys::crew_hearth_at`].
+    pub fn claim_at(&self, x: f32, z: f32, id: u32) -> (bool, bool) {
+        let (mut yours, mut blocked) = (false, false);
+        for (hi, h) in self.hearths().iter().enumerate() {
+            if self.hearth_covers(hi, x, z) {
+                if h.crew.contains(id) {
+                    yours = true;
+                } else {
+                    blocked = true;
+                }
+            }
+        }
+        (yours, blocked)
     }
 
     pub fn len(&self) -> usize {
@@ -1747,11 +1841,19 @@ impl Deploys {
             .position(|b| box_key(b.cx, b.cz, b.level, b.loc) == key)
     }
 
+    /// How many slots box `i` has ([`box_slots`]); none past the store.
+    pub fn box_width(&self, i: usize) -> usize {
+        if i >= self.boxes.len {
+            return 0;
+        }
+        box_slots(self.boxes.ovens[i].arch)
+    }
+
     /// One slot of box `i`. Total: an index or slot out of range reads
     /// empty, the same posture `Backpacks::slot` takes, so a stale address
     /// can never panic the sim thread.
     pub fn box_slot(&self, i: usize, s: usize) -> ItemStack {
-        if i >= self.boxes.len || s >= BOX_SLOTS {
+        if s >= self.box_width(i) {
             return ItemStack::default();
         }
         self.boxes.entries[i].items[s]
@@ -1760,7 +1862,7 @@ impl Deploys {
     /// Write one slot of box `i`. Total in the same way: out of range
     /// writes nothing.
     pub fn set_box_slot(&mut self, i: usize, s: usize, stack: ItemStack) {
-        if i >= self.boxes.len || s >= BOX_SLOTS {
+        if s >= self.box_width(i) {
             return;
         }
         self.boxes.entries[i].items[s] = stack;
@@ -2137,6 +2239,57 @@ impl Deploys {
         Some(self.entries[i])
     }
 
+    /// Hand `from`'s bag at `at` to `to` (`Command::GiveBag`, Rust's assign
+    /// bag): the record's owner becomes `to`, and its cooldown stays where it
+    /// is — a bag spent a minute ago is spent for its new owner too, or a
+    /// give back and forth would be a way round `BAG_COOLDOWN_TICKS`.
+    ///
+    /// The first bag at that address `from` owns, by the death screen's
+    /// address (`claim_bag_at`'s match). Refused, with nothing moved:
+    /// [`REFUSE_D_KIND`] when no bag stands there, [`REFUSE_D_OWNER`] when
+    /// the bags there are somebody else's, and [`REFUSE_D_BAG_CAP`] when `to`
+    /// already has `BAG_CAP` placed — the cap placement holds, so a bag given
+    /// is never one more than its new owner could have put down.
+    ///
+    /// Bounded and allocation-free: two passes of the store.
+    pub fn give_bag(
+        &mut self,
+        dc: &DeployContent,
+        from: u32,
+        at: (u16, u16, u8),
+        to: u32,
+    ) -> Result<DeployRec, u32> {
+        let (cx, cz, level) = at;
+        let mut bag_here = false;
+        let mut hit = None;
+        for (i, d) in self.entries[..self.len].iter().enumerate() {
+            if d.cx != cx
+                || d.cz != cz
+                || d.level != level
+                || dc.defs[d.row as usize].arch != ARCH_BAG
+            {
+                continue;
+            }
+            bag_here = true;
+            if d.owner == from {
+                hit = Some(i);
+                break;
+            }
+        }
+        let Some(i) = hit else {
+            return Err(if bag_here {
+                REFUSE_D_OWNER
+            } else {
+                REFUSE_D_KIND
+            });
+        };
+        if self.own_bag_count(dc, to) >= BAG_CAP {
+            return Err(REFUSE_D_BAG_CAP);
+        }
+        self.entries[i].owner = to;
+        Ok(self.entries[i])
+    }
+
     /// [`Self::claim_bag`], asked for one bag by address first: the death
     /// screen's pick. A bag that is not the owner's, not a bag, or not ready
     /// falls back to the nearest ready one, so a stale or forged pick is
@@ -2467,11 +2620,11 @@ pub struct BodySite {
 }
 
 /// The terrain a body deployable on bare ground rests at: the lowest ground
-/// under its rectangle for one that blocks (upright, so the uphill side
+/// under its rectangle for one that stands [`upright`] (so the uphill side
 /// beds in rather than the downhill side floating), the ground at its centre
 /// for one a body walks over (drawn along the slope).
-pub fn ground_base(seed: u64, haven: &terrain::Haven, rect: &Rect, solid: bool) -> f32 {
-    if !solid {
+pub fn ground_base(seed: u64, haven: &terrain::Haven, rect: &Rect, upright: bool) -> f32 {
+    if !upright {
         return terrain::ground(seed, haven, rect.x, rect.z);
     }
     let mut lo = f32::INFINITY;
@@ -2544,7 +2697,7 @@ pub fn body_base_y(
         return y;
     }
     match rec.rect(arch) {
-        Some(r) => ground_base(seed, haven, &r, solid_vol(arch).is_some()),
+        Some(r) => ground_base(seed, haven, &r, upright(arch)),
         None => terrain::ground(seed, haven, x, z),
     }
 }
@@ -2565,16 +2718,17 @@ pub fn box_base_y(seed: u64, haven: &terrain::Haven, cols: &ColIndex, b: &BoxRec
     body_base_y(seed, haven, cols, &rec, arch)
 }
 
-/// The collision index's row for a blocking deployable, or `None` for one
-/// that does not block. Its ground is computed here, once, by the same
-/// function on the server and in the client's predictor.
+/// The collision index's row for a free-placed deployable, or `None` for an
+/// edge insert. One a body walks over is filed too: it blocks nothing
+/// (`SolidPose::volume`), but a blow stops on it. Its ground is computed
+/// here, once, by the same function on the server and in the client's
+/// predictor.
 pub fn solid_pose(
     seed: u64,
     haven: &terrain::Haven,
     rec: &DeployRec,
     arch: u8,
 ) -> Option<SolidPose> {
-    solid_vol(arch)?;
     let rect = rec.rect(arch)?;
     Some(SolidPose {
         cx: rec.cx,
@@ -2583,7 +2737,7 @@ pub fn solid_pose(
         loc: rec.loc,
         arch,
         pose: rec.pose,
-        ground_y: ground_base(seed, haven, &rect, true),
+        ground_y: ground_base(seed, haven, &rect, upright(arch)),
     })
 }
 
@@ -2919,7 +3073,7 @@ pub fn body_site(
         cols.hulls().posed_floor(level, rect.x, rect.z)
     };
     let on_plane = on_grid || posed.is_some();
-    let solid = solid_vol(arch).is_some();
+    let upright = upright(arch);
     let site = if on_plane && placement != PLACE_GROUND {
         let floor = posed.unwrap_or_else(|| {
             crate::collide::col_base_y(seed, haven, cols, cx, cz) + crate::build::level_y(level)
@@ -2942,7 +3096,7 @@ pub fn body_site(
             lo = lo.min(h);
             hi = hi.max(h);
         }
-        let tilt = if solid {
+        let tilt = if upright {
             SOLID_TILT_M
         } else {
             WALKOVER_TILT * (rect.hw.max(rect.hd) * 2.0)
@@ -2953,7 +3107,7 @@ pub fn body_site(
         BodySite {
             rect,
             ground: true,
-            base_y: ground_base(seed, haven, &rect, solid),
+            base_y: ground_base(seed, haven, &rect, upright),
         }
     } else if placement == PLACE_GROUND && level == 0 {
         return Err(REFUSE_D_TERRAIN);
@@ -3274,7 +3428,8 @@ pub fn place_deploy(
         events.push(EV_DEPLOY_REFUSED, p.id, REFUSE_D_REACH, 0);
         return;
     }
-    if crate::claim::foreign_claim(pieces, deploys, ax, az, p.id) {
+    // A ladder goes up in anyone's claim: getting into a base is its job.
+    if def.arch != ARCH_LADDER && crate::claim::foreign_claim(pieces, deploys, ax, az, p.id) {
         events.push(EV_DEPLOY_REFUSED, p.id, REFUSE_D_CLAIM, 0);
         return;
     }
@@ -3980,11 +4135,14 @@ pub fn lock_op(
 
 /// Whether `p`'s hand may lift the deployable at the address, before
 /// anything about what is in it: one stands there, it is no world fixture,
-/// it is within build reach, in no one else's claim, and its lock passes
-/// the hand. Its index, or the `REFUSE_D_*` [`pick_up`] would say. Asked
-/// first by every pick-up, so an empty-or-not rule never answers a hand
-/// that could not have lifted it anyway.
+/// it is within build reach, in no one else's claim (a ladder comes away
+/// from anyone's), and its lock passes the hand. Its index, or the
+/// `REFUSE_D_*` [`pick_up`] would say. Asked first by every pick-up, so an
+/// empty-or-not rule never answers a hand that could not have lifted it
+/// anyway.
+#[allow(clippy::too_many_arguments)]
 pub fn pick_up_hand(
+    dc: &DeployContent,
     pieces: &Pieces,
     deploys: &Deploys,
     p: &Player,
@@ -4005,7 +4163,9 @@ pub fn pick_up_hand(
     if dx * dx + dz * dz > crate::build::BUILD_REACH_M * crate::build::BUILD_REACH_M {
         return Err(REFUSE_D_REACH);
     }
-    if crate::claim::foreign_claim(pieces, deploys, ax, az, p.id) {
+    if dc.defs[deploys.entries[i].row as usize].arch != ARCH_LADDER
+        && crate::claim::foreign_claim(pieces, deploys, ax, az, p.id)
+    {
         return Err(REFUSE_D_CLAIM);
     }
     if !deploys.locks.passes_full(cx, cz, level, loc, p.id) {
@@ -4058,7 +4218,7 @@ pub fn pick_up(
     events: &mut EventQueue,
     spill: &mut [ItemStack; INV_SLOTS],
 ) {
-    let i = match pick_up_hand(pieces, deploys, p, cx, cz, level, loc) {
+    let i = match pick_up_hand(dc, pieces, deploys, p, cx, cz, level, loc) {
         Ok(i) => i,
         Err(why) => {
             events.push(EV_DEPLOY_REFUSED, p.id, why, 0);
@@ -4094,7 +4254,7 @@ pub fn pick_up(
         return;
     }
     // A container comes up empty or not at all.
-    if (def.arch == ARCH_BOX || def.arch == ARCH_VENDING)
+    if (is_chest(def.arch) || def.arch == ARCH_VENDING)
         && deploys
             .box_index(box_key(cx, cz, level, loc))
             .is_some_and(|b| !deploys.boxes.entries[b].is_empty())
@@ -4428,12 +4588,12 @@ fn drop_deploy(
             false,
         );
     }
-    // The blocked volume leaves with the record — the clear half of the
+    // Its row in the collision index leaves with the record — the clear half of the
     // lockstep `place_deploy` set. Here rather than at each caller for
     // `remove_at_address`'s reason one block down: this is the one
-    // removal path, and a solid bit outliving its furnace would wall off
-    // an empty cell forever.
-    if solid_vol(dc.defs[rec.row as usize].arch).is_some() {
+    // removal path, and a row outliving its furnace would wall off an
+    // empty cell forever.
+    if crate::footprint::half_foot(dc.defs[rec.row as usize].arch).is_some() {
         pieces.del_solid(rec.cx, rec.cz, rec.level, rec.loc);
     }
     if lockable(dc.defs[rec.row as usize].arch) {
@@ -8610,6 +8770,76 @@ mod tests {
             "a stranger cannot authorize themselves into somebody's base"
         );
         assert!(deploys.foreign_claim(ax, az, friend.id));
+    }
+
+    /// A ladder goes up in a stranger's claim and comes away from it in a
+    /// stranger's hand; a bench beside it does neither.
+    #[test]
+    fn a_ladder_answers_to_no_claim() {
+        let mut dc = DeployContent::probe_fixture();
+        let ladder = dc.def_count;
+        dc.defs[ladder as usize] = DeployDef {
+            arch: ARCH_LADDER,
+            ..dc.defs[1]
+        };
+        dc.def_count += 1;
+        let (bc, gc) = (
+            BuildContent::probe_fixture(),
+            GatherContent::probe_fixture(),
+        );
+        let (mut pieces, mut deploys) = (Pieces::new(), Deploys::new());
+        let mut ev = EventQueue::default();
+        let mut owner = player_at_cell(CX, CZ, &[(0, 99), (1, 99), (2, 2), (3, 2)]);
+        founded(&bc, &mut pieces, &mut owner, CX, CZ);
+        let mut place = |pieces: &mut Pieces, deploys: &mut Deploys, p: &mut Player, row, cz| {
+            place_deploy(
+                SEED,
+                hv(),
+                &dc,
+                &bc,
+                pieces,
+                deploys,
+                p,
+                0,
+                row,
+                CX,
+                cz,
+                0,
+                LOC_PLANE,
+                crate::footprint::Pose::CENTRE,
+                &mut ev,
+            );
+            (last(&ev).0, last(&ev).2)
+        };
+        place(&mut pieces, &mut deploys, &mut owner, 0, CZ);
+        assert_eq!(deploys.hearths().len(), 1);
+        let mut raider = player_at_cell(CX, CZ - 1, &[(3, 2)]);
+        raider.id = 9;
+        assert_eq!(
+            place(&mut pieces, &mut deploys, &mut raider, 1, CZ - 1),
+            (crate::world::EV_DEPLOY_REFUSED, REFUSE_D_CLAIM)
+        );
+        place(&mut pieces, &mut deploys, &mut raider, ladder, CZ - 1);
+        assert_eq!(deploys.len(), 2, "the raider's ladder stands");
+        assert!(pieces.cols().has_ladders());
+
+        // The owner's own ladder, in the raider's hand.
+        let mut spill = [ItemStack::EMPTY; INV_SLOTS];
+        let mut lift = |p: &mut Player, cz, deploys: &mut Deploys, pieces: &mut Pieces| {
+            pick_up(
+                &dc, &gc, pieces, deploys, p, 0, CX, cz, 0, LOC_PLANE, &mut ev, &mut spill,
+            );
+        };
+        deploys.entries[1].owner = owner.id;
+        lift(&mut raider, CZ - 1, &mut deploys, &mut pieces);
+        assert_eq!(deploys.len(), 1);
+        assert!(!pieces.cols().has_ladders());
+        lift(&mut raider, CZ, &mut deploys, &mut pieces);
+        assert_eq!(deploys.len(), 1, "a hearth is not a ladder");
+        assert_eq!(
+            (last(&ev).0, last(&ev).2),
+            (crate::world::EV_DEPLOY_REFUSED, REFUSE_D_CLAIM)
+        );
     }
 
     /// The three crew ops, their refusals, and the one grant event.

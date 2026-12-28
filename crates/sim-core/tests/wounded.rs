@@ -810,3 +810,42 @@ fn the_window_is_the_reference_minute_at_this_tick_rate() {
     assert_eq!(WOUND_MAX_TICKS, 50 * TICK_HZ, "50 s");
     assert_eq!(REWOUND_TICKS, 60 * TICK_HZ as u64, "60 s between downs");
 }
+
+/// Giving up (`Command::Suicide`): a standing body dies by its own hand and
+/// drops its bag, a downed one is still its downer's kill, and a corpse or a
+/// sleeper is left alone.
+#[test]
+fn giving_up_a_body_never_robs_the_one_who_downed_it() {
+    let give_up = |w: &mut World| w.tick(&[Command::Suicide { id: VICTIM }]);
+
+    let mut w = duel_world();
+    arm_victim(&mut w);
+    give_up(&mut w);
+    let p = w.players[1];
+    assert!(p.dead && !p.wounded);
+    assert_eq!((p.death_by, p.death_cause), (VICTIM, DEATH_BY_HAND));
+    let e = only(&w, EV_DEATH);
+    assert_eq!((e.a, e.b), (VICTIM, VICTIM));
+    assert_eq!(w.backpacks.len(), 1, "what it carried stays on the ground");
+    // Again, on the corpse.
+    give_up(&mut w);
+    assert_eq!(count(&w, EV_DEATH), 0);
+
+    let mut w = duel_world();
+    arm_victim(&mut w);
+    let mut seq = 1;
+    swing_until(&mut w, &mut seq, EV_WOUNDED);
+    stand_down(&mut w);
+    let item = w.players[1].death_item;
+    give_up(&mut w);
+    let p = w.players[1];
+    assert!(p.dead);
+    assert_eq!((p.death_by, p.death_item), (ATTACKER, item));
+    assert_eq!(only(&w, EV_DEATH).b, ATTACKER);
+
+    let mut w = duel_world();
+    w.tick(&[Command::Leave { id: VICTIM }]);
+    assert!(w.players[1].sleeping);
+    give_up(&mut w);
+    assert!(!w.players[1].dead, "a sleeper gives up nothing");
+}

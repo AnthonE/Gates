@@ -123,15 +123,16 @@ impl PaceLead {
 }
 
 /// How long the accept loop will keep draining the save ring after a
-/// shutdown is signalled, waiting for the sim thread's final flush: 200
-/// tries × 5 ms = 1 s.
+/// shutdown is signalled, waiting for the sim thread's final flush: 1,600
+/// tries × 5 ms = 8 s, inside the 10 of `bin/shard.rs`'s `SHUTDOWN_WAIT`.
 ///
 /// A backstop and not the mechanism. The real exit is `save_rx` being
 /// *abandoned* — the sim thread dropping its producer, which is exact — and
 /// this only bounds the case where the sim thread is wedged rather than
-/// finishing. A shutdown that takes a second is a shutdown; one that hangs
-/// forever is a deploy that never completes.
-const SHUTDOWN_DRAIN_TRIES: u32 = 200;
+/// finishing. The flush puts the standings, the achievements and the side
+/// files on disk before the first player's record, so a second is not enough
+/// on a busy disk; one that hangs forever is a deploy that never completes.
+const SHUTDOWN_DRAIN_TRIES: u32 = 1_600;
 
 /// UDP socket buffer we ask the OS for, both directions
 /// (`NETCODE.md` §2.2). quinn's README is explicit that its one socket
@@ -789,6 +790,21 @@ pub fn bake_catalog(
                     .or_else(|| combat.held_melee(idx as u16).map(|d| d.damage))
                     .or_else(|| combat.held_throw(idx as u16).map(|d| d.damage))
                     .unwrap_or(0),
+                // The spear's throw (v157) or a grenade's (v159): its windup,
+                // 0 if it is not thrown.
+                hurl_ticks: combat
+                    .held_hurl(idx as u16)
+                    .map(|(h, _)| h)
+                    .or_else(|| combat.held_lob(idx as u16).map(|(h, _)| h))
+                    .map_or(0, |h| h.windup_ticks),
+                // What refills it (v159), the bake's own pair
+                // (`craft::ChargeDef`).
+                charged_by: item
+                    .charged_by
+                    .as_ref()
+                    .and_then(|c| content.item_index(c))
+                    .map_or(0, |i| i as u8 + 1),
+                lob: combat.held_lob(idx as u16).is_some(),
                 gun,
                 // An attachment (v144): its bit and slot off the sim's
                 // table, the view's half (kick, zoom, laser, light) off the
@@ -863,6 +879,8 @@ pub struct SimTables {
     /// The attack helicopter (`heli.rs`). Armed by the boot alone: test
     /// shards assign their tables field by field and leave it inert.
     pub heli: sim_core::heli::HeliDef,
+    /// The announced things (`beacon.rs`), armed like the heli.
+    pub beacons: sim_core::beacon::BeaconDef,
     /// THE GATE's sentries (`sentry.rs`), armed by the boot alone like the
     /// heli.
     pub sentry: sim_core::sentry::SentryDef,
@@ -921,6 +939,7 @@ pub fn bake_all(content: &content::Content) -> Result<SimTables, String> {
         mobs: content.bake_mobs()?,
         nets: content.bake_nets()?,
         heli: content.bake_heli()?,
+        beacons: content.bake_beacons()?,
         sentry: content.bake_sentry()?,
         turret: content.bake_turret()?,
         power: content.bake_power()?,
@@ -972,6 +991,7 @@ pub fn install_tables(
         mobs,
         nets,
         heli,
+        beacons,
         sentry,
         turret,
         power,
@@ -1005,6 +1025,7 @@ pub fn install_tables(
     core.world.mob = mobs;
     *core.world.nets = nets;
     core.world.heli_def = heli;
+    core.world.beacon_def = beacons;
     core.world.sentry_def = sentry;
     core.world.turret_def = turret;
     core.world.power_def = power;
@@ -1127,10 +1148,11 @@ pub async fn spawn_shard(
 ) -> Result<ShardHandle, String> {
     // The island validates at boot the way content does (CLAUDE.md wall 7),
     // and here rather than in `bin/shard.rs` so that every path that raises a
-    // shard — the binary, the bots, the wire tests — refuses the same seed.
+    // shard — the binary, the bots, the wire tests — refuses a short island.
+    // The binary also refuses one too tall (`boot::check_island`).
     // First, before an identity is loaded or a port is bound: a refusal this
     // cheap should cost neither.
-    crate::boot::check_seed(cfg.seed)?;
+    crate::boot::check_sites(cfg.seed, &sim_core::terrain::haven(cfg.seed))?;
 
     // A PUBLIC shard serves a real certificate chain and browsers trust it
     // outright; the dev flow self-signs for loopback and the page passes the
@@ -1343,6 +1365,10 @@ pub async fn spawn_shard(
         let dev_spawn = cfg.dev_spawn;
         let dev_env = cfg.dev_env;
         let dev_arc_hour = cfg.dev_arc_hour;
+        let dev_panic = cfg.dev_panic.as_deref() == Some("sim");
+        let dev_finale = cfg.dev_finale;
+        let dev_airdrop_s = cfg.dev_airdrop_s;
+        let dev_beacons_s = cfg.dev_beacons_s;
         let admins = cfg.admins.clone();
         let team_max = cfg.team_max;
         let standings_base = cfg
@@ -1380,6 +1406,10 @@ pub async fn spawn_shard(
                     dev_spawn,
                     dev_env,
                     dev_arc_hour,
+                    dev_panic,
+                    dev_finale,
+                    dev_airdrop_s,
+                    dev_beacons_s,
                     tables,
                     world_blob,
                     world_idents,
@@ -1425,9 +1455,11 @@ pub async fn spawn_shard(
         // including an accept.
         let stats = stats.clone();
         let file = saves.file;
+        let dev_panic = cfg.dev_panic.as_deref() == Some("store");
         std::thread::Builder::new()
             .name("store".into())
             .spawn(move || {
+                assert!(!dev_panic, "dev_panic: the store thread, as asked");
                 store_thread(
                     file,
                     write_rx,
@@ -1456,7 +1488,12 @@ pub async fn spawn_shard(
             // in every welcome — that bit is the client's only dev gate.
             // A shard with a fake network is a dev shard as surely as one
             // with a pinned spawn — the client's dev affordances key on this.
-            dev: cfg.dev_spawn.is_some() || cfg.netsim.is_some() || cfg.dev_arc_hour.is_some(),
+            dev: cfg.dev_spawn.is_some()
+                || cfg.netsim.is_some()
+                || cfg.dev_arc_hour.is_some()
+                || cfg.dev_finale.is_some()
+                || cfg.dev_airdrop_s.is_some()
+                || cfg.dev_beacons_s.iter().any(|s| s.is_some()),
             require_auth: cfg.require_auth,
             siwe_domains: cfg.siwe_accepts().into(),
             pass_key: cfg.elo_account_key,
@@ -1958,6 +1995,8 @@ async fn accept_loop(
     let in_flight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let bound = endpoint.local_addr().ok().map(|a| a.ip());
     let sources = Arc::new(SourceGate::new(bound, &facts.own_sources));
+    // Guest addresses `/ban` refused (`admin::GuestBans`): this uptime only.
+    let mut guest_bans = crate::admin::GuestBans::new();
     // The sign-ins waiting on a person.
     let signing = Arc::new(SignWait::new());
     // The work a signature starts — its check, the ticket read — a few at a
@@ -2171,8 +2210,18 @@ async fn accept_loop(
                 // refused with the code its ban closed it on — so the
                 // screen says what it said then. (A watcher is anonymous:
                 // its auth is never verified, so it carries no key a ban
-                // could match.)
-                if done.key.as_ref().is_some_and(|k| bans.contains(k)) {
+                // could match.) A guest has no wallet: what a ban on one
+                // held is the address it joined from, and a wallet signing
+                // in from there still passes.
+                let banned = done.key.as_ref().is_some_and(|k| bans.contains(k))
+                    || guest_banned(
+                        done.key.as_ref(),
+                        done.hello.is_spectator(),
+                        sources.counted(done.connection.remote_address().ip()),
+                        &guest_bans,
+                        Instant::now(),
+                    );
+                if banned {
                     door_log.push(door_rec(&done, crate::playlog::Door::Banned, 0, 0));
                     ShardStats::bump(&stats.refused_banned);
                     spawn_refusal(done.connection, done.send, protocol::REFUSE_ADMIN);
@@ -2549,6 +2598,30 @@ async fn accept_loop(
                         crate::admin::AdminAct::Kick { by, id } => (by, id, None),
                         crate::admin::AdminAct::Ban { by, id, key } => (by, id, Some(key)),
                         crate::admin::AdminAct::Travel { .. } => continue,
+                        crate::admin::AdminAct::BanGuest { by, id } => {
+                            let line = ban_guest(
+                                id,
+                                &mut guest_bans,
+                                &mut keys,
+                                &slots,
+                                &stats,
+                                Instant::now(),
+                            );
+                            answer_admin(&mut answer_tx, by, &line, &stats);
+                            continue;
+                        }
+                        crate::admin::AdminAct::UnbanGuests { by } => {
+                            let lifted = guest_bans.clear(Instant::now());
+                            let counter = if lifted > 0 {
+                                &stats.admin_unbanned
+                            } else {
+                                &stats.admin_refused
+                            };
+                            ShardStats::bump(counter);
+                            let line = crate::admin::unban_guests_line(lifted);
+                            answer_admin(&mut answer_tx, by, &line, &stats);
+                            continue;
+                        }
                         crate::admin::AdminAct::Unban { by, prefix } => {
                             let how = bans.remove_prefix(&prefix);
                             match how {
@@ -2624,7 +2697,26 @@ async fn accept_loop(
                     // nobody would ever read.
                     drain_until_abandoned(&mut save_rx, &mut write_tx, &mut store, &keys, &stats)
                         .await;
-                    endpoint.close(wtransport::VarInt::from_u32(0), b"shutdown");
+                    // Every session is told which it is: its event writer
+                    // posts the code (a page cannot read a close code), then
+                    // the close carries it. The sim is gone, so nothing frees
+                    // these slots again.
+                    let code = if ShardStats::raised(&stats.wipe_due) {
+                        protocol::REFUSE_WIPE
+                    } else {
+                        protocol::REFUSE_RESTART
+                    };
+                    for s in 0..MAX_CONNS {
+                        let w = slots.load(s);
+                        if state_of(w) == SLOT_LIVE {
+                            slots.mark_leaving_why(s, generation_of(w), code);
+                        }
+                    }
+                    tokio::time::sleep(KICK_GRACE).await;
+                    endpoint.close(
+                        wtransport::VarInt::from_u32(code as u32),
+                        protocol::refuse_text(code).unwrap_or("closed").as_bytes(),
+                    );
                     return;
                 }
             }
@@ -4935,12 +5027,76 @@ fn travel_tenant(
 /// the two must not be kicked in the first one's name.
 fn admin_kick(id: u32, keys: &mut [KeySlot; MAX_PLAYERS], slots: &SlotTable) -> bool {
     // The tenant with that id, wallet or guest: a guest griefs as well as
-    // anyone, and a kick needs no wallet (a ban does — `core.rs` refuses
-    // that one before it reaches here). `kick_tenant` checks it is live.
+    // anyone, and a kick needs no wallet (a guest's ban is its address,
+    // `ban_guest`). `kick_tenant` checks it is live.
     let Some(slot) = (0..MAX_PLAYERS).find(|&s| keys[s].id == id && keys[s].conn.is_some()) else {
         return false;
     };
     kick_tenant(slot, keys, slots, protocol::REFUSE_ADMIN)
+}
+
+/// Is `slot`'s `KeySlot` its live tenant's (not a stale earlier one's)?
+fn live_tenant(slot: usize, keys: &[KeySlot; MAX_PLAYERS], slots: &SlotTable) -> bool {
+    let word = slots.load(slot);
+    crate::slot::state_of(word) == crate::slot::SLOT_LIVE
+        && crate::slot::generation_of(word) == keys[slot].generation
+}
+
+/// `/ban` on guest `id` (`admin::AdminAct::BanGuest`): ban the source it
+/// joined from in `guest_bans`, close every live guest from that source with
+/// `REFUSE_ADMIN` (the door would refuse each of them next time anyway),
+/// and say how it went. Wallets from the same source stay: a ban on a guest
+/// is the guests'. A guest from the shard's own host is only kicked — the
+/// inhabitants and the house agents dial from there — and a full list
+/// refuses the ban without kicking, as a wallet ban's does.
+fn ban_guest(
+    id: u32,
+    guest_bans: &mut crate::admin::GuestBans,
+    keys: &mut [KeySlot; MAX_PLAYERS],
+    slots: &SlotTable,
+    stats: &ShardStats,
+    now: Instant,
+) -> String {
+    let guest = |s: usize, keys: &[KeySlot; MAX_PLAYERS]| {
+        keys[s].key.is_none() && live_tenant(s, keys, slots)
+    };
+    let Some(slot) = (0..MAX_PLAYERS).find(|&s| keys[s].id == id && guest(s, keys)) else {
+        ShardStats::bump(&stats.admin_refused);
+        return crate::admin::kicked_line(id, false);
+    };
+    let Some(ip) = keys[slot].source else {
+        // Live, checked above, so the kick lands.
+        kick_tenant(slot, keys, slots, protocol::REFUSE_ADMIN);
+        ShardStats::bump(&stats.admin_kicked);
+        return crate::admin::local_guest_line(id);
+    };
+    if !guest_bans.insert(ip, now) {
+        ShardStats::bump(&stats.admin_refused);
+        return crate::admin::guest_ban_full_line(id);
+    }
+    let mut kicked = 0;
+    for s in 0..MAX_PLAYERS {
+        let from_there = keys[s].source.is_some_and(|x| same_source(x, ip));
+        if from_there && guest(s, keys) && kick_tenant(s, keys, slots, protocol::REFUSE_ADMIN) {
+            kicked += 1;
+        }
+    }
+    ShardStats::bump(&stats.admin_kicked);
+    crate::admin::guest_banned_line(id, &crate::admin::GuestSource::of(ip), kicked)
+}
+
+/// Is this join a guest from a source `/ban` refused (`admin::GuestBans`)?
+/// A wallet is never (its ban is its own), nor a watcher (anonymous, and
+/// never seated), nor the shard's own host (`source` is `None`:
+/// `SourceGate::counted`).
+fn guest_banned(
+    key: Option<&PlayerKey>,
+    spectator: bool,
+    source: Option<std::net::IpAddr>,
+    guest_bans: &crate::admin::GuestBans,
+    now: Instant,
+) -> bool {
+    key.is_none() && !spectator && source.is_some_and(|ip| guest_bans.hit(ip, now))
 }
 
 /// End `slot`'s live tenant with `code`: marked leaving (the sim's sweep
@@ -5283,6 +5439,10 @@ fn sim_thread(
     dev_spawn: Option<(f32, f32)>,
     dev_env: Option<(u8, u16)>,
     dev_arc_hour: Option<u32>,
+    dev_panic: bool,
+    dev_finale: Option<(bool, u32)>,
+    dev_airdrop_s: Option<u32>,
+    dev_beacons_s: [Option<u32>; sim_core::limits::MAX_BEACONS],
     tables: SimTables,
     world_blob: Vec<u8>,
     world_idents: crate::worldfile::Identities,
@@ -5340,6 +5500,7 @@ fn sim_thread(
         wipe.number(),
     );
     core.standings.exits = exits;
+    core.tell_last_crown();
     // Achievements: a career, so beside the hall and not in what a wipe moves.
     if !achievements.unresolved.is_empty() {
         eprintln!(
@@ -5400,6 +5561,31 @@ fn sim_thread(
             Err(_) => ShardStats::bump(&stats.world_load_errors),
         }
     }
+    // `dev_airdrop_s`: the first plane that long after boot, whatever hour
+    // the world stands at, over the ground `dev_spawn`'s camera looks at.
+    if let Some(s) = dev_airdrop_s {
+        let def = &mut core.world.beacon_def;
+        def.first = core.world.tick + u64::from(s) * u64::from(sim_core::limits::TICK_HZ);
+        def.jitter = 0;
+        def.min_awake = 0;
+        def.near = dev_spawn.map(|(x, z)| (x, z + crate::config::DEV_AIRDROP_AHEAD_M));
+    }
+    // `dev_coffer_s` and the rest: that slot already filled.
+    for (i, s) in dev_beacons_s.into_iter().enumerate() {
+        use sim_core::beacon;
+        let Some(s) = s else { continue };
+        let w = &mut core.world;
+        let left = u64::from(s) * u64::from(sim_core::limits::TICK_HZ);
+        w.beacons.b[i] = if i == beacon::BEACON_COFFER {
+            beacon::coffer(&w.haven, w.tick, left).unwrap_or_default()
+        } else {
+            let (x, z) = dev_spawn.unwrap_or((w.haven.x, w.haven.z));
+            // Side by side, a signal's crate ahead and a star to its right.
+            let x = x + 8.0 * (i as f32 - beacon::BEACON_SIGNAL as f32);
+            let z = z + crate::config::DEV_AIRDROP_AHEAD_M;
+            beacon::staged(w.seed, &w.haven, &w.beacon_def, i, w.tick + left, x, z)
+        };
+    }
     drop(world_blob);
     // A world nobody has salted draws its secret now (`sim_core::mech`): a
     // fresh world, or one saved before the arc had one. The puzzles' answers
@@ -5418,6 +5604,12 @@ fn sim_thread(
     // before the first tick: a saved world already holds them and this is a
     // no-op there.
     core.world.seed_authored();
+    // The finale has its hour on this wipe, counted from the tick this world
+    // is on; or where `dev_finale` stages it.
+    match dev_finale {
+        Some((fed, secs)) => core.stage_finale(fed, secs),
+        None => core.post_finale(unix_now()),
+    }
     // `dev_env`: the admin lane's sky/clock verb, queued so it lands on the
     // first tick and in the WAL like any other.
     if let Some((weather, time_pm)) = dev_env {
@@ -5465,6 +5657,7 @@ fn sim_thread(
     if ready.send(core.world.blight_salt).is_err() {
         return;
     }
+    assert!(!dev_panic, "dev_panic: the sim thread, as asked");
     let tick_dur = Duration::from_nanos(1_000_000_000 / TICK_HZ as u64);
     let mut next = Instant::now();
     let mut lead = PaceLead::default();
@@ -6233,7 +6426,13 @@ mod tests {
             ADMIT_PER_PREFIX as usize,
             "one /24, one allowance"
         );
-        let next: std::net::IpAddr = "198.51.100.250".parse().unwrap();
+        // An address that shares no source bucket with one held: the table's
+        // key is random, so a fixed one would share now and then.
+        let next = (1..=u8::MAX)
+            .rev()
+            .map(|h| std::net::IpAddr::from([198, 51, 100, h]))
+            .find(|ip| gate.held[gate.bucket(*ip)].load(Ordering::Relaxed) == 0)
+            .unwrap();
         assert!(SourceGate::take(&gate, next).is_none());
         assert_eq!(
             gate.held[gate.bucket(next)].load(Ordering::Relaxed),
@@ -6325,6 +6524,78 @@ mod tests {
         assert_eq!(gate.counted("127.0.0.1".parse().unwrap()), None);
         assert_eq!(gate.counted("192.0.2.1".parse().unwrap()), None);
         assert_eq!(gate.counted("::ffff:203.0.113.9".parse().unwrap()), Some(a));
+    }
+
+    /// **`/ban` on a guest bans its source and closes the guests from it**:
+    /// the named guest and its sibling on the same address go, a wallet on
+    /// that address and a guest elsewhere stay, and the door then refuses
+    /// guests from there — not wallets, not watchers. A guest from the
+    /// shard's own host is kicked and never banned.
+    #[test]
+    fn a_guest_ban_closes_its_sources_guests_and_holds_the_door() {
+        let slots = SlotTable::new(MAX_CONNS);
+        let stats = ShardStats::default();
+        let mut keys: [KeySlot; MAX_PLAYERS] = std::array::from_fn(|_| KeySlot::default());
+        let a: std::net::IpAddr = "203.0.113.9".parse().unwrap();
+        let elsewhere: std::net::IpAddr = "198.51.100.4".parse().unwrap();
+        let wallet = PlayerKey::new(b"0x00112233445566778899aabbccddeeff00112233").unwrap();
+        for (s, source, key) in [
+            (0, Some(a), None),
+            (1, Some(a), None),
+            (2, Some(a), Some(wallet)),
+            (3, Some(elsewhere), None),
+            (4, None, None),
+        ] {
+            let generation = slots.claim(s).unwrap();
+            keys[s] = KeySlot {
+                key,
+                id: 1000 + s as u32,
+                generation,
+                source,
+                ..KeySlot::default()
+            };
+        }
+        let live = |s: usize| state_of(slots.load(s)) == SLOT_LIVE;
+        let now = Instant::now();
+        let mut bans = crate::admin::GuestBans::new();
+        let mut ban = |id: u32, keys: &mut [KeySlot; MAX_PLAYERS]| {
+            ban_guest(id, &mut bans, keys, &slots, &stats, now)
+        };
+
+        assert_eq!(
+            ban(1002, &mut keys),
+            "1002 is not on",
+            "a wallet is no guest"
+        );
+        assert_eq!(
+            ban(1000, &mut keys),
+            "address ban 203.0.113.x (1000): guests, lapses in 24h or at a restart, 2 kicked"
+        );
+        assert!(!live(0) && !live(1), "both guests from there are closed");
+        assert!(live(2) && live(3) && live(4));
+        assert_eq!(ban(1000, &mut keys), "1000 is not on", "already gone");
+        assert_eq!(
+            ban(1004, &mut keys),
+            "1004 is a local guest: kicked, not banned"
+        );
+        assert!(!live(4));
+        assert_eq!(bans.len(), 1, "the shard's own host is never banned");
+        assert_eq!(ShardStats::get(&stats.admin_kicked), 2);
+        assert_eq!(ShardStats::get(&stats.admin_refused), 2);
+
+        let mapped: std::net::IpAddr = "::ffff:203.0.113.9".parse().unwrap();
+        assert!(guest_banned(None, false, Some(a), &bans, now));
+        assert!(guest_banned(None, false, Some(mapped), &bans, now));
+        assert!(
+            !guest_banned(Some(&wallet), false, Some(a), &bans, now),
+            "a wallet from there signs in"
+        );
+        assert!(!guest_banned(None, true, Some(a), &bans, now), "a watcher");
+        assert!(!guest_banned(None, false, Some(elsewhere), &bans, now));
+        assert!(
+            !guest_banned(None, false, None, &bans, now),
+            "the shard's own host"
+        );
     }
 
     /// **The human feed's delay line holds every message for exactly its
@@ -6563,7 +6834,7 @@ mod tests {
         // The demux itself: this frame is chat, and an action frame is not.
         assert_eq!(peek_kind(&frame[..n]), Ok(KIND_CHAT));
         let mut act = [0u8; MAX_STREAM_MSG_BYTES];
-        let an = protocol::encode_action_cancel(0, &mut act).expect("encodes");
+        let an = protocol::encode_action_cancel(0, 0, &mut act).expect("encodes");
         assert_eq!(peek_kind(&act[..an]), Ok(protocol::KIND_ACTION));
 
         // The burst is accepted and ringed; everything past it is refused

@@ -210,15 +210,20 @@ impl Reports {
     }
 }
 
-/// The composer's line. One node, spawned once, never composed out of two
+/// The composer's line: its box, spawned once, never composed out of two
 /// helpers — `CLAUDE.md`'s duplicate-component trap is a runtime panic no gate
 /// in this repo can see.
 #[derive(Component)]
 pub struct ReportLine;
 
-/// How far up the composer's line sits. The death screen lifts it over its
-/// bottom bar while it is up (`render::death`) and puts it back here.
-pub const LINE_BOTTOM: f32 = 52.0;
+/// The words in the [`ReportLine`]'s box.
+#[derive(Component)]
+pub struct ReportWords;
+
+/// How far up the composer's line sits: clear of the hotbar. The death screen
+/// lifts it over its bottom bar while it is up (`render::death`) and puts it
+/// back here.
+pub const LINE_BOTTOM: f32 = 80.0;
 
 pub fn setup(mut commands: Commands) {
     commands.spawn((
@@ -226,17 +231,25 @@ pub fn setup(mut commands: Commands) {
         Node {
             position_type: PositionType::Absolute,
             bottom: Val::Px(LINE_BOTTOM),
-            left: Val::Px(22.0),
+            left: Val::Px(16.0),
             max_width: Val::Percent(92.0),
+            padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+            display: Display::None,
             ..default()
         },
-        Text::new(""),
-        super::ui::font(15.0),
-        TextColor(Color::srgba(0.98, 0.94, 0.80, 0.95)),
+        // Read over whatever is behind it: chat, the build line, a panel.
+        BackgroundColor(super::panels::SCRIM),
         Pickable::IGNORE,
         // Over every screen, the death screen's opaque sheet included — its
         // REPORT CHEAT opens this composer.
         GlobalZIndex(super::death::DEATH_Z + 1),
+        children![(
+            ReportWords,
+            Text::new(""),
+            super::ui::font(15.0),
+            TextColor(Color::srgba(0.98, 0.94, 0.80, 0.95)),
+            Pickable::IGNORE,
+        )],
     ));
 }
 
@@ -720,12 +733,16 @@ pub fn screen_slug(screen: &Screen) -> &'static str {
 /// `chat::draw`'s reason: a string built 60 to 144 times a second to be
 /// compared against itself is exactly the shape `CLAUDE.md`'s
 /// no-per-frame-allocation rule is about.
-pub fn draw(mut reports: ResMut<Reports>, mut line: Query<&mut Text, With<ReportLine>>) {
+pub fn draw(
+    mut reports: ResMut<Reports>,
+    mut line: Query<&mut Node, With<ReportLine>>,
+    mut words: Query<&mut Text, With<ReportWords>>,
+) {
     if !reports.dirty {
         return;
     }
     reports.dirty = false;
-    let Ok(mut text) = line.single_mut() else {
+    let (Ok(mut node), Ok(mut text)) = (line.single_mut(), words.single_mut()) else {
         return;
     };
     text.0 = if reports.open {
@@ -738,6 +755,11 @@ pub fn draw(mut reports: ResMut<Reports>, mut line: Query<&mut Text, With<Report
         )
     } else {
         reports.notice.clone()
+    };
+    node.display = if text.0.is_empty() {
+        Display::None
+    } else {
+        Display::Flex
     };
 }
 
@@ -752,13 +774,27 @@ pub fn draw(mut reports: ResMut<Reports>, mut line: Query<&mut Text, With<Report
 /// Called from the binary rather than from a plugin: `set_hook` is
 /// process-global, and a test harness that installed it would be a test
 /// harness changing how every other test in the binary reports its failures.
+///
+/// Once a run: a second panic is the first one's echo, and each send may hold
+/// its thread for [`CRASH_TIMEOUT_S`].
+///
+/// **A player's crash is sent; a developer's is not.** A debug build, a film
+/// and a capture write their file and leave the intake to the people playing.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn install_panic_hook() {
     let dir = shot::dir();
+    let tool = |a: String| a == "--film" || a == "--capture";
+    let sends = !cfg!(debug_assertions) && !std::env::args().any(tool);
     let url = report::intake_url(crate::ui::names::PLATFORM_ORIGIN);
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let r = Report::crash(location(info), &info.to_string(), shot::now_secs());
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static SENT: AtomicBool = AtomicBool::new(false);
+        if SENT.swap(true, Ordering::Relaxed) {
+            return previous(info);
+        }
+        let (location, text) = report::panicked(info);
+        let r = Report::crash(location, &text, shot::now_secs());
         if let Some(dir) = &dir {
             if let Ok((stem, _)) = report::write_pair(dir, &r) {
                 eprintln!(
@@ -767,9 +803,11 @@ pub fn install_panic_hook() {
                 );
             }
         }
-        match post(&url, r.submission(None), CRASH_TIMEOUT_S) {
-            Ok(receipt) => eprintln!("gates: crash report sent, ref {}", receipt.id),
-            Err(why) => eprintln!("gates: crash report not sent: {why}"),
+        if sends {
+            match post(&url, r.submission(None), CRASH_TIMEOUT_S) {
+                Ok(receipt) => eprintln!("gates: crash report sent, ref {}", receipt.id),
+                Err(why) => eprintln!("gates: crash report not sent: {why}"),
+            }
         }
         previous(info);
     }));
@@ -782,7 +820,7 @@ pub fn install_panic_hook() {
 /// after it is gone. Once per page — a second panic is the first one's echo.
 #[cfg(target_arch = "wasm32")]
 pub fn web_crash(info: &std::panic::PanicHookInfo<'_>) {
-    web_beacon(location(info), &info.to_string());
+    web_beacon(report::location(info), &info.to_string());
 }
 
 /// A trap the panic hook never saw: an out-of-memory abort, a stack overflow
@@ -791,7 +829,9 @@ pub fn web_crash(info: &std::panic::PanicHookInfo<'_>) {
 /// The module is still callable after one, and the first thing that calls
 /// into it panics on a `RefCell` the trap left borrowed (winit's runner,
 /// #535), so this one goes first and that echo is the second report the
-/// once-per-page rule drops. Grouped by the trap's first line.
+/// once-per-page rule drops. Grouped by the trap's first line. A JS
+/// exception thrown through the module comes here too, named by its class
+/// (`TypeError: …`): it leaves the same borrow behind (#604).
 #[cfg(target_arch = "wasm32")]
 pub fn web_trap(msg: &str) {
     let first = msg.lines().next().unwrap_or("").trim();
@@ -813,12 +853,6 @@ fn web_beacon(location: String, text: &str) {
             .navigator()
             .send_beacon_with_opt_str(&url, Some(&r.submission(None)));
     }
-}
-
-fn location(info: &std::panic::PanicHookInfo<'_>) -> String {
-    info.location()
-        .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
-        .unwrap_or_else(|| "unknown".into())
 }
 
 /// Wire the report key in. **Not on a capture run** — the caller enforces

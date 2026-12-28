@@ -50,6 +50,100 @@ fn bounds(j: &serde_json::Value) -> ([f64; 3], [f64; 3]) {
     (v("min"), v("max"))
 }
 
+/// The first primitive's vertices, glTF frame.
+fn vertices(rel: &str) -> Vec<[f32; 3]> {
+    let j = glb_json(rel);
+    let raw = std::fs::read(asset_path(rel)).unwrap();
+    let json = u32::from_le_bytes(raw[12..16].try_into().unwrap()) as usize;
+    let bin = &raw[20 + json + 8..];
+    let n = |v: &serde_json::Value| v.as_u64().unwrap_or(0) as usize;
+    let a = &j["accessors"][n(&j["meshes"][0]["primitives"][0]["attributes"]["POSITION"])];
+    let view = &j["bufferViews"][n(&a["bufferView"])];
+    let at = n(&view["byteOffset"]) + n(&a["byteOffset"]);
+    let step = n(&view["byteStride"]).max(12);
+    (0..n(&a["count"]))
+        .map(|i| {
+            std::array::from_fn(|k| {
+                let o = at + i * step + k * 4;
+                f32::from_le_bytes(bin[o..o + 4].try_into().unwrap())
+            })
+        })
+        .collect()
+}
+
+/// A carrier's load sits on the back of every tier's stag, a stray's eyes
+/// and a lurcher's ears are set in the skull of the wolf they wear, and a
+/// warden's plates lie along the pig's back: all numbers read off models
+/// somebody can re-make.
+#[test]
+fn the_load_sits_on_the_stag_and_the_eyes_in_the_wolf() {
+    use client::render::{carrier, dwellers, guise, stray};
+    for (glb, y) in BEAST_GLB[FEL_STAG].iter().zip(carrier::BACK_Y) {
+        let back = vertices(glb)
+            .iter()
+            .filter(|v| v[0].abs() < 0.06 && (v[2] - carrier::SADDLE_Z).abs() < 0.2)
+            .map(|v| v[1])
+            .fold(0.0, f32::max);
+        assert!(
+            (back - y).abs() < 0.04,
+            "{glb}: back at {back}, load at {y}"
+        );
+    }
+    let e = stray::EYE_AT;
+    let near = |e: bevy::prelude::Vec3| {
+        vertices(BEAST_GLB[FEL_WOLF][guise::TIER])
+            .iter()
+            .map(|v| {
+                let d = [v[0].abs() - e.x, v[1] - e.y, v[2] - e.z];
+                (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+            })
+            .fold(f32::MAX, f32::min)
+    };
+    let off = near(e);
+    assert!(off < stray::EYE_R_M * 2.0, "{off} m off the skull");
+    let off = near(dwellers::EAR_AT);
+    assert!(off < 0.04, "an ear {off} m off the skull");
+    // A corner that is no number takes the whole mesh off the screen.
+    let [stone, glow] = dwellers::plate_meshes();
+    for mesh in [dwellers::ear_mesh(), stone, glow] {
+        let at = mesh
+            .attribute(bevy::prelude::Mesh::ATTRIBUTE_POSITION)
+            .and_then(|a| a.as_float3())
+            .expect("positions");
+        assert!(at.iter().flatten().all(|v| v.is_finite()));
+    }
+    let pig = vertices(BEAST_GLB[FEL_PIG][guise::TIER]);
+    for [z0, z1, y0, y1] in dwellers::PLATES {
+        for (z, y) in [(z0, y0), (z1, y1)] {
+            let back = pig
+                .iter()
+                .filter(|v| v[0].abs() < 0.06 && (v[2] - z).abs() < 0.04)
+                .map(|v| v[1])
+                .fold(0.0, f32::max);
+            assert!((back - y).abs() < 0.04, "back at {back}, plate at {y}");
+        }
+    }
+    // And both lie where the carcass does.
+    use bevy::prelude::{Transform, Vec3};
+    let onto = |glb: &str, at: Vec3, (h, half): (f32, f32)| {
+        let p = dwellers::lain(Transform::from_translation(at), h, half).translation;
+        vertices(glb)
+            .iter()
+            .map(|v| Vec3::from_array(*v).distance(p))
+            .fold(f32::MAX, f32::min)
+    };
+    for [z0, z1, y0, y1] in dwellers::PLATES {
+        for (z, y) in [(z0, y0), (z1, y1)] {
+            let glb = BEAST_CARCASS_GLB[FEL_PIG][guise::TIER];
+            let off = onto(glb, Vec3::new(0.0, y, z), dwellers::PIG_LAIN);
+            assert!(off < 0.08, "a dead warden's plate {off} m off at {z}");
+        }
+    }
+    let glb = BEAST_CARCASS_GLB[FEL_WOLF][guise::TIER];
+    let off = onto(glb, dwellers::EAR_AT, dwellers::WOLF_LAIN);
+    assert!(off < 0.08, "a dead lurcher's ear {off} m off");
+}
+
 fn arc(states: &[(u8, u8)]) -> ArcView {
     let mut a = ArcView {
         count: states.len() as u8,
@@ -73,8 +167,10 @@ fn the_tier_climbs_with_the_arc() {
     assert_eq!(tier_of(&arc(&[(2, WORK_LIT), (2, WORK_OPEN)])), 1);
     // Every act-II work has burned.
     assert_eq!(tier_of(&arc(&[(2, WORK_LIT), (2, WORK_LIT)])), 2);
-    // Act III is heavy whatever act II looks like.
-    assert_eq!(tier_of(&arc(&[(2, WORK_OPEN), (3, WORK_OPEN)])), 2);
+    // The open Gate is heavy whatever act II looks like; one still taking
+    // deposits is not.
+    assert_eq!(tier_of(&arc(&[(2, WORK_OPEN), (3, WORK_OPEN)])), 1);
+    assert_eq!(tier_of(&arc(&[(2, WORK_OPEN), (3, WORK_LIT)])), 2);
 }
 
 /// A turned animal wears the top tier whatever the island's; one that is not

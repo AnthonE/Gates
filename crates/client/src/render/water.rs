@@ -124,6 +124,11 @@ pub const SKIRT_RATIO: f32 = 1.7;
 /// have sea drawn past the far one; this is that diagonal with margin.
 pub const SEA_REACH_M: f32 = sim_core::terrain::ISLAND_SIZE * 1.27;
 
+/// Where the sheet ends, metres: one flat ring past [`SEA_REACH_M`]. Without
+/// it the edge showed from a mountain top, and from the crown's ride, 3 km up,
+/// a third of the way down the screen; out here it lies on the horizon.
+pub const SEA_RIM_M: f32 = 120_000.0;
+
 /// The grid re-centres on a lattice this coarse, metres.
 ///
 /// **Snapping is what makes the depth cache legal.** An eye-centred grid that
@@ -2214,7 +2219,7 @@ impl Sea {
 }
 
 /// The axis coordinate table: a uniform core out to [`CORE_M`], then a
-/// geometric skirt to [`SEA_REACH_M`], mirrored about zero.
+/// geometric skirt to [`SEA_REACH_M`] and the rim, mirrored about zero.
 pub fn axis_coords() -> Vec<f32> {
     let mut half = vec![0.0f32];
     while *half.last().unwrap() < CORE_M - 1e-3 {
@@ -2227,6 +2232,7 @@ pub fn axis_coords() -> Vec<f32> {
         let next = half.last().unwrap() + gap;
         half.push(next);
     }
+    half.push(SEA_RIM_M);
     let mut out: Vec<f32> = half
         .iter()
         .rev()

@@ -67,7 +67,10 @@ use crate::collide::ColIndex;
 use crate::combat::{held_item, CombatContent};
 use crate::gather::{ItemStack, NO_ITEM};
 use crate::input::{InputFrame, BTN_SPRINT};
-use crate::limits::{INV_SLOTS, MAX_MOBS, MAX_PLAYERS, MOB_ID_TAG, MOB_THINK_TICKS};
+use crate::limits::{
+    INV_SLOTS, MAX_CONVOY, MAX_LAB_DWELLERS, MAX_MOBS, MAX_PLAYERS, MAX_STRAYS, MOB_ID_TAG,
+    MOB_THINK_TICKS,
+};
 use crate::movement::{self, Body, POS_XZ_Q, POS_Y_Q};
 use crate::nav::{self, Ground, Nav, NavPath};
 use crate::noise::Hearing;
@@ -84,19 +87,75 @@ pub const MOB_PIG: u8 = 0;
 pub const MOB_WOLF: u8 = 1;
 /// The stag: prey that only ever runs (`attack = 0`), Rust's deer.
 pub const MOB_STAG: u8 = 2;
+/// The stray: what leaks out of the sealed vaults once THE SEVERED GATE
+/// opens (`ARC.md` §2 act III, "things leak out and roam"). It hatches only
+/// while the Gate is open, at a landmark's vault door ([`STRAY_SLOT0`]'s
+/// block, `stray_home_of`), roams far from it, and goes to the newest noise
+/// in its hearing (`brain::STRAY`): a base going up draws it in. The client
+/// draws it with the wolf's model.
+pub const MOB_STRAY: u8 = 3;
+/// The carrier: a pack beast in a convoy hauling salvage in off the ring
+/// road to THE SEVERED GATE (`convoy.rs`). It never fights and is never
+/// homed: `mob::step` leaves its [`CARRIER_SLOT0`] block alone and
+/// `convoy::step` walks it down the town's road. Killed, its carcass is its
+/// load. The client draws it with the stag's model.
+pub const MOB_CARRIER: u8 = 4;
+/// The lurcher: what most of a lab's dwellers are ([`LAB_SLOT0`]). It hunts
+/// by ear alone ([`MobDef::ear`]): stand still and it loses you, crouch and
+/// it never hears you.
+pub const MOB_LURCHER: u8 = 5;
+/// The warden: the one that keeps the deep lab's inner room, and stays by it.
+pub const MOB_WARDEN: u8 = 6;
 /// The content species — the rows `content/mobs.toml` bakes.
-pub const MOB_KINDS: usize = 3;
+pub const MOB_KINDS: usize = 7;
 /// The attack helicopter (`heli.rs`), in [`HELI_SLOT`]. **Not a content
 /// species**: past [`MOB_KINDS`], so `MobContent::def` hands back
 /// `MobDef::INERT` for it (no hit volume, no hp, no loot) and nothing here
 /// steps it — the slot is never homed. It rides the roster for the wire's
 /// sake alone.
-pub const MOB_HELI: u8 = 3;
+pub const MOB_HELI: u8 = 7;
 pub use crate::heli::HELI_SLOT;
 /// THE GATE's sentry guns (`sentry.rs`), in the slots just below the heli's.
 /// Not a content species either: the slots are never homed and have no hit
 /// volume, and they ride the roster for the wire's sake alone.
-pub const MOB_SENTRY: u8 = 4;
+pub const MOB_SENTRY: u8 = 8;
+
+/// The first stray's roster slot: [`MAX_STRAYS`] of them, just below the
+/// turrets'. A block at the top of the free roster rather than a stride, so
+/// the pigs', wolves' and stags' ordinals below it do not move (each
+/// species enrols its lowest slots first, and none reaches this high).
+/// The block holds the labs' dwellers too, at its top ([`LAB_SLOT0`]).
+pub const STRAY_SLOT0: usize = crate::turret::TURRET_SLOT0 - MAX_STRAYS - MAX_LAB_DWELLERS;
+
+/// Whether a roster slot is a stray's, the labs' dwellers among them.
+#[inline]
+pub const fn is_stray_slot(slot: usize) -> bool {
+    slot >= STRAY_SLOT0 && slot < crate::turret::TURRET_SLOT0
+}
+
+/// The first of the labs' dwellers (`lab.rs`, [`MAX_LAB_DWELLERS`]). Each is
+/// homed in a room of one lab, which also says its species (`lab::dweller`),
+/// and leashed to it (`lab::LEASH_CM`); like every stray it stands up only
+/// once THE SEVERED GATE opens, which is when the labs' doors do, and never
+/// in front of a looter ([`step`]). A lab this island has not got enrols
+/// none of its own.
+pub const LAB_SLOT0: usize = crate::turret::TURRET_SLOT0 - MAX_LAB_DWELLERS;
+
+/// Whether a roster slot is one of the labs' dwellers.
+#[inline]
+pub const fn is_lab_slot(slot: usize) -> bool {
+    slot >= LAB_SLOT0 && slot < crate::turret::TURRET_SLOT0
+}
+
+/// The first carrier's roster slot: [`MAX_CONVOY`] of them, just below the
+/// strays', for the strays' reason.
+pub const CARRIER_SLOT0: usize = STRAY_SLOT0 - MAX_CONVOY;
+
+/// Whether a roster slot is a convoy carrier's.
+#[inline]
+pub const fn is_carrier_slot(slot: usize) -> bool {
+    slot >= CARRIER_SLOT0 && slot < STRAY_SLOT0
+}
 
 /// One roster slot in this many is a predator (`DECISIONS.md` §open,
 /// "predator v0"): 256 slots at 1-in-4 is room for 64 wolves (the site
@@ -134,6 +193,15 @@ pub const fn kind_of(slot: usize) -> u8 {
         MOB_HELI
     } else if crate::sentry::is_sentry_slot(slot) || crate::turret::is_turret_slot(slot) {
         MOB_SENTRY
+    } else if is_lab_slot(slot) {
+        match crate::lab::dweller(slot - LAB_SLOT0) {
+            Some((_, _, kind)) => kind,
+            None => MOB_STRAY,
+        }
+    } else if is_stray_slot(slot) {
+        MOB_STRAY
+    } else if is_carrier_slot(slot) {
+        MOB_CARRIER
     } else if slot.is_multiple_of(WOLF_SLOT_EVERY) {
         MOB_WOLF
     } else if slot % WOLF_SLOT_EVERY == STAG_SLOT_PHASE {
@@ -311,6 +379,13 @@ pub const MOB_LOOT_ROWS: usize = 6;
 /// Noise channels. Disjoint from every channel `terrain.rs` and `world.rs`
 /// spend, which is the only property that matters about them.
 const CH_MOB_HOME: u32 = 112;
+/// Which vault a stray comes out of, and where in front of its door.
+const CH_MOB_STRAY: u32 = 113;
+
+/// A stray stands up this far in front of its vault's door, metres: past
+/// the door's swing and the capsule, and inside the landmark's apron.
+const STRAY_DOOR_MIN_M: f32 = 3.0;
+const STRAY_DOOR_SPAN_M: f32 = 5.0;
 
 /// Candidate homes drawn before a roster slot gives up and stays empty.
 /// Bounded like the spawn ring's `SPAWN_CANDIDATES` and for the same
@@ -474,6 +549,10 @@ pub struct MobDef {
     /// out, to bed down rather than roam (`brain::Cond::Drowsy`). Only a
     /// design with a way into `Sleep` asks.
     pub sleep_pct: u8,
+    /// It hunts by ear alone: only a player on the move and upright is
+    /// noticed, a light means nothing to it, and when the steps stop it goes
+    /// to where it last heard one (`brain::sense`).
+    pub ear: bool,
     /// How far it hears each kind of noise (`noise.rs`).
     pub hear: Hearing,
     /// What the corpse holds: the killing blow stands these rows up as a
@@ -513,6 +592,7 @@ impl MobDef {
         orbit_cm: 0,
         sleep_pct: 0,
         fel_bite: 0,
+        ear: false,
         hear: Hearing::DEAF,
         loot: [ItemStack {
             item: NO_ITEM,
@@ -751,6 +831,7 @@ impl MobContent {
             orbit_cm: 700,
             sleep_pct: 40,
             fel_bite: 0,
+            ear: false,
             hear: Self::FIXTURE_EARS,
             loot: [ItemStack {
                 item: NO_ITEM,
@@ -790,6 +871,7 @@ impl MobContent {
             orbit_cm: 700,
             sleep_pct: 40,
             fel_bite: 0,
+            ear: false,
             hear: Self::FIXTURE_EARS,
             loot: [ItemStack {
                 item: NO_ITEM,
@@ -799,8 +881,112 @@ impl MobContent {
                 ..ItemStack::EMPTY
             }; MOB_LOOT_ROWS],
         };
+        // The stray: the fixture wolf's fight, the shipped row's leash, ear
+        // and density, no pack, no fire, no bed. It hatches only once a
+        // work past act II burns, so a fixture world without one never
+        // stands a stray up.
+        c.defs[MOB_STRAY as usize] = MobDef {
+            roam_cm: 30_000,
+            night_spook_cm: 3_000,
+            respawn_ticks: 18_000,
+            per_km2_milli: 1_000,
+            habitat_pm: [0, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000],
+            sight_dot_pm: -174,
+            pack_cm: 0,
+            fire_fear_cm: 0,
+            sleep_pct: 0,
+            hear: Self::STRAY_EARS,
+            ..c.defs[MOB_WOLF as usize]
+        };
+        // The carrier: the pig's senses with no bite, no density and the
+        // stag's body, carrying a little of the work fixture's two inputs
+        // (`works::WorksContent::probe_fixture`). It stands up only in a
+        // convoy, so a fixture world without one never meets it.
+        let mut load = c.defs[MOB_PIG as usize].loot;
+        load[0] = ItemStack {
+            item: 0,
+            count: 3,
+            ..ItemStack::EMPTY
+        };
+        load[1] = ItemStack {
+            item: 1,
+            count: 1,
+            ..ItemStack::EMPTY
+        };
+        c.defs[MOB_CARRIER as usize] = MobDef {
+            hp: 120,
+            gait: 100,
+            attack: 0,
+            attack_range_cm: 0,
+            attack_ticks: 0,
+            brave_pct: 0,
+            per_km2_milli: 0,
+            habitat_pm: [0; terrain::BIOMES],
+            body_r_cm: 55,
+            body_h_cm: 130,
+            sleep_pct: 0,
+            loot: load,
+            ..c.defs[MOB_PIG as usize]
+        };
+        // The labs' two: the shipped rows' senses and leashes. They stand up
+        // only behind an open Gate, as the strays do.
+        c.defs[MOB_LURCHER as usize] = MobDef {
+            hp: 80,
+            flee_gait: 120,
+            run_pct: 95,
+            flee_ticks: 30,
+            attack: 25,
+            body_r_cm: 62,
+            body_h_cm: 75,
+            roam_cm: 2_400,
+            spook_cm: 800,
+            night_spook_cm: 800,
+            respawn_ticks: 54_000,
+            per_km2_milli: 0,
+            habitat_pm: [0; terrain::BIOMES],
+            orbit_cm: 300,
+            ear: true,
+            hear: Self::LAB_EARS,
+            ..c.defs[MOB_STRAY as usize]
+        };
+        c.defs[MOB_WARDEN as usize] = MobDef {
+            hp: 500,
+            gait: 50,
+            flee_gait: 95,
+            attack: 45,
+            attack_range_cm: 300,
+            roam_cm: 900,
+            spook_cm: 800,
+            night_spook_cm: 800,
+            respawn_ticks: 108_000,
+            per_km2_milli: 0,
+            habitat_pm: [0; terrain::BIOMES],
+            body_r_cm: 93,
+            body_h_cm: 133,
+            orbit_cm: 400,
+            hear: Self::LAB_EARS,
+            ..c.defs[MOB_STRAY as usize]
+        };
         c
     }
+
+    /// The shipped stray's ears (`content/mobs.toml` `mob.stray` `hear_m`):
+    /// a gunshot at 150 m, a bow at 20, a strike at 60 and a blast at 300.
+    pub const STRAY_EARS: Hearing = Hearing {
+        gun_cm: 15_000,
+        bow_cm: 2_000,
+        strike_cm: 6_000,
+        blast_cm: 30_000,
+    };
+
+    /// The labs' own two's (`mob.lurcher`, `mob.warden`): any of it, from
+    /// anywhere in one lab.
+    pub const LAB_EARS: Hearing = Hearing {
+        gun_cm: 6_000,
+        bow_cm: 2_000,
+        strike_cm: 4_000,
+        blast_cm: 10_000,
+    };
 
     pub fn def(&self, kind: u8) -> MobDef {
         self.defs
@@ -1068,7 +1254,7 @@ pub const fn capacity(kind: u8) -> usize {
     let mut n = 0;
     let mut s = 0;
     while s < MAX_MOBS {
-        if kind_of(s) == kind {
+        if kind_of(s) == kind && !is_lab_slot(s) {
             n += 1;
         }
         s += 1;
@@ -1088,6 +1274,8 @@ pub const fn ordinal(slot: usize) -> Option<usize> {
     if slot == HELI_SLOT
         || crate::sentry::is_sentry_slot(slot)
         || crate::turret::is_turret_slot(slot)
+        || is_carrier_slot(slot)
+        || is_lab_slot(slot)
         || guard_site_of(slot).is_some()
     {
         return None;
@@ -1095,6 +1283,7 @@ pub const fn ordinal(slot: usize) -> Option<usize> {
     match kind_of(slot) {
         MOB_WOLF => Some(slot / WOLF_SLOT_EVERY - SITE_GUARDS),
         MOB_STAG => Some(slot / WOLF_SLOT_EVERY),
+        MOB_STRAY => Some(slot - STRAY_SLOT0),
         // The odd slots.
         _ => Some(slot / 2),
     }
@@ -1111,13 +1300,17 @@ fn takes_part(
     want: &[usize; MOB_KINDS],
 ) -> bool {
     let kind = kind_of(slot);
-    if kind == MOB_HELI || kind == MOB_SENTRY || mc.def(kind).hp == 0 {
+    // A carrier is stood up by its convoy (`convoy.rs`), never enrolled.
+    if kind == MOB_HELI || kind == MOB_SENTRY || kind == MOB_CARRIER || mc.def(kind).hp == 0 {
         return false;
     }
     match (ordinal(slot), guard_site_of(slot)) {
         (Some(i), _) => i < want[kind as usize],
         (None, Some(site)) => guard_home_of(seed, haven, slot, site).is_some(),
-        (None, None) => false,
+        // A lab's dwellers, wherever the island has their lab.
+        (None, None) => {
+            is_lab_slot(slot) && crate::lab::dweller_home(&haven.marks, slot - LAB_SLOT0).is_some()
+        }
     }
 }
 
@@ -1283,6 +1476,7 @@ pub fn step(
     howls: &mut Howls,
     nets: &brain::Nets,
     tier: u8,
+    gate_open: bool,
 ) {
     bites.clear();
     howls.clear();
@@ -1320,9 +1514,19 @@ pub fn step(
             // cheap, it is off a tick comparison, and an animal that only
             // came back when somebody was standing there to watch would be
             // a shard whose population depends on who logged in.
-            // Always as the island's animal: the next think turns it.
-            if island.hp > 0 && tick >= mob.respawn_at && !day {
-                hatch(seed, haven, tick, slot, mob, &island, leader_home);
+            // Always as the island's animal: the next think turns it. A
+            // stray waits behind its sealed door until THE SEVERED GATE
+            // opens (`works::gate_open_of`), and from then on comes out of
+            // one whenever its slot is empty. The labs' dwellers wait the
+            // same, whatever their species, and never stand up in front of a
+            // looter: a lab refills once it is empty.
+            let sealed = is_stray_slot(slot) && !gate_open;
+            if island.hp > 0 && tick >= mob.respawn_at && !day && !sealed {
+                if is_lab_slot(slot) && visited(haven, players, slot) {
+                    mob.respawn_at = tick + HOME_RETRY_TICKS;
+                } else {
+                    hatch(seed, haven, tick, slot, mob, &island, leader_home);
+                }
             }
             continue;
         }
@@ -1354,7 +1558,9 @@ pub fn step(
                 netted: false,
                 pick: brain::NO_PICK,
             };
+            ctx.nav.down = is_lab_slot(slot);
             brain::think(&mut ctx, slot, &def, mob, bites);
+            ctx.nav.down = false;
             peers[slot] = brain::Peer::of(mob, tick);
         }
         if !mob.awake {
@@ -1450,7 +1656,23 @@ fn run_scale(def: &MobDef, frame: &InputFrame) -> f32 {
     }
 }
 
-/// A failed home draw tries again this many ticks later, with fresh draws.
+/// Whether an awake, living player is in the lab dweller `slot` lives in, or
+/// on its stair. One waiting outside its door is not: whoever stands there as
+/// the Gate opens would walk into an empty lab.
+fn visited(haven: &Haven, players: &[Player; MAX_PLAYERS], slot: usize) -> bool {
+    let Some((k, ..)) = crate::lab::dweller(slot - LAB_SLOT0) else {
+        return false;
+    };
+    players.iter().any(|p| {
+        p.active && !p.sleeping && !p.dead && {
+            let (x, y, z) = p.body.at_m();
+            crate::lab::within(&haven.marks, k, x, y, z)
+        }
+    })
+}
+
+/// A failed home draw tries again this many ticks later, with fresh draws,
+/// and so does a dweller whose lab has somebody in it.
 const HOME_RETRY_TICKS: u64 = 30;
 
 /// Stand the animal up at a fresh home, with an empty head: its post for a
@@ -1465,8 +1687,13 @@ fn hatch(
     def: &MobDef,
     leader_home: Option<(i32, i32)>,
 ) {
+    if is_lab_slot(slot) {
+        post(seed, haven, slot, mob, def);
+        return;
+    }
     let home = match guard_site_of(slot) {
         Some(site) => guard_home_of(seed, haven, slot, site),
+        None if is_stray_slot(slot) => stray_home_of(seed, haven, slot, tick),
         None => leader_home
             .and_then(|l| den_of(seed, haven, slot, tick, l))
             .or_else(|| home_of(seed, haven, slot, tick, def)),
@@ -1475,6 +1702,30 @@ fn hatch(
         mob.respawn_at = tick + HOME_RETRY_TICKS;
         return;
     };
+    stand_up(seed, haven, mob, def, x, z);
+}
+
+/// Stand a lab's dweller up at home, on its own floor, which the ground
+/// under it need not be: a lab may be two levels deep.
+pub(crate) fn post(seed: u64, haven: &Haven, slot: usize, mob: &mut Mob, def: &MobDef) {
+    let Some((x, y, z)) = crate::lab::dweller_home(&haven.marks, slot - LAB_SLOT0) else {
+        return;
+    };
+    stand_up(seed, haven, mob, def, x, z);
+    mob.body.qy = movement::quant_y(y);
+}
+
+/// Stand the animal up at `(x, z)`, which becomes its home, whole and with
+/// an empty head: the tail of every hatch, and how a convoy stands its
+/// carriers up at the road's end (`convoy.rs`).
+pub(crate) fn stand_up(
+    seed: u64,
+    haven: &crate::terrain::Haven,
+    mob: &mut Mob,
+    def: &MobDef,
+    x: f32,
+    z: f32,
+) {
     mob.home_qx = movement::quant_xz(x);
     mob.home_qz = movement::quant_xz(z);
     // `Body::at` puts the capsule on the heightfield — the same one the
@@ -1821,6 +2072,61 @@ fn home_of(seed: u64, haven: &Haven, slot: usize, tick: u64, def: &MobDef) -> Op
             || crate::town::covers(&haven.town, x, z, 20.0)
             || crate::monument::covers(&haven.ziggurat, x, z, 20.0)
             || crate::landmark::covers(&haven.marks, x, z, 20.0)
+        {
+            continue;
+        }
+        return Some((x, z));
+    }
+    None
+}
+
+/// A stray comes out of a vault: one landmark's sealed door, drawn per
+/// hatch among the island's live landmarks, and it stands up a few metres
+/// in front of it — inside a quarter turn either side of where the door
+/// faces, which `landmark::vault_face` turns to open ground. The door is
+/// its home and the leash's centre, so its roam (`roam_m`, far wider than a
+/// wolf's) spreads outward from the landmark across the island.
+///
+/// Rejected like a guard's apron (the land line, the slope) and against the
+/// landmark's own boxes, which a body standing in a wall would be shoved
+/// out of. An island with no landmark keeps its strays behind no door at
+/// all: the slot retries and stays empty.
+fn stray_home_of(seed: u64, haven: &Haven, slot: usize, tick: u64) -> Option<(f32, f32)> {
+    let live = haven.marks.iter().filter(|m| m.live).count();
+    if live == 0 {
+        return None;
+    }
+    for attempt in 0..HOME_TRIES {
+        let h = cell_hash(seed, slot as i32, draw_key(tick, attempt), CH_MOB_STRAY);
+        let pick = (h % live as u64) as usize;
+        let Some(m) = haven.marks.iter().filter(|m| m.live).nth(pick) else {
+            continue;
+        };
+        let mut k = 0;
+        let door = loop {
+            match crate::landmark::anchor(m, k) {
+                Some((x, z, yaw, terrain::Occupant::Vault)) => break Some((x, z, yaw)),
+                Some(_) => k += 1,
+                None => break None,
+            }
+        };
+        let Some((vx, vz, yaw)) = door else {
+            continue;
+        };
+        // ±32 of the bearing byte's 256 is a quarter turn either side.
+        let spread = (((h >> 16) & 0x3F) as u8).wrapping_sub(32);
+        let (fx, fz) = yaw_dir((yaw.wrapping_add(spread) as u16) << 8);
+        let r = STRAY_DOOR_MIN_M + ((h >> 24) & 0xFFFF) as f32 / 65536.0 * STRAY_DOOR_SPAN_M;
+        let (x, z) = (vx + fx * r, vz + fz * r);
+        if terrain::height(seed, x, z) <= terrain::LAND_MIN_H
+            || terrain::slope(seed, x, z) >= HOME_MAX_SLOPE
+        {
+            continue;
+        }
+        let feet = terrain::ground(seed, haven, x, z);
+        if crate::landmark::blocks(&haven.marks, x, z, feet + 0.1, 0.6, 1.0)
+            || crate::lab::blocks(&haven.marks, 0, x, z, feet + 0.1, 0.6, 1.0)
+            || crate::lab::sweep(&haven.marks, x, z) > 0.0
         {
             continue;
         }

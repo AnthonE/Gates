@@ -14,11 +14,12 @@
 //! loop seam) before any number about it is read.
 
 use client::sound::birds::Birds;
+use client::sound::hiss::Hisses;
 use client::sound::mixer::{Mixer, Request};
 use client::sound::music::{self, Director, Mode, Tier, Track};
 use client::sound::steps::{remote, surface_cue, Steps, STRIDE_M};
 use client::sound::synth;
-use client::sound::{hit, hurt};
+use client::sound::{falloff, hiss, hit, hurt};
 use client::sound::{
     Bus, Cue, Mix, CUES, CUE_COUNT, CUE_QUEUE_CAP, MAX_AUDIBLE_M, MAX_SAME_CUE, RESERVE_PRIORITY,
     SAMPLE_RATE, STARTS_PER_FRAME, VOICE_CAP, VOICE_RESERVE,
@@ -122,7 +123,6 @@ fn stackable_cues_carry_a_cooldown() {
 /// radius, so a source crossing it fades rather than clicking.
 #[test]
 fn falloff_reaches_zero_at_the_radius() {
-    use client::sound::falloff;
     assert_eq!(falloff(0.0, 40.0), 1.0);
     assert_eq!(falloff(40.0, 40.0), 0.0);
     assert_eq!(falloff(41.0, 40.0), 0.0);
@@ -873,9 +873,9 @@ fn the_local_swing_is_heard_where_the_arm_moves_and_not_on_the_click() {
         .filter(|l| l.contains("Request::own(crate::sound::Cue::Swing)"))
         .count();
     assert_eq!(
-        play, 1,
+        play, 2,
         "viewmodel.rs plays the swing cue {play} times; it is one line at the \
-         stroke's start"
+         stroke's start and one as a spear leaves the hand, which is no stroke"
     );
     // And the score's small bump moved with it: a swing is one musical
     // event, and it is the same event the cue is.
@@ -2269,6 +2269,61 @@ fn intensity_decays_when_nothing_happens() {
     assert_eq!(d.intensity(), 0.0, "never decayed to calm");
 }
 
+/// **The score answers the open Gate at once** (`Director::answer`): over
+/// the intro mid-play and through a fight, never restarting the song it
+/// asked for; after it the gaps run as ever and the next song is another.
+/// The menus ignore it, and leaving the world drops one not yet started.
+#[test]
+fn an_answer_starts_its_song_at_once() {
+    let dt = 1.0 / 60.0;
+    let mut d = Director::new(Mode::World);
+    run(&mut d, 60.0);
+    assert_eq!(d.playing(), Some(music::INTRO));
+    d.bump(1.0);
+    assert_eq!(d.tier(), Tier::Combat);
+    d.answer(music::TENSE_TRACK);
+    assert_eq!(d.tick(dt), Some(music::TENSE_TRACK), "the answer waited");
+    assert_eq!(d.playing(), Some(music::TENSE_TRACK));
+    d.answer(music::TENSE_TRACK);
+    assert_eq!(d.tick(dt), None, "the song it asked for started over");
+
+    let len = music::TENSE_TRACK.len_s();
+    let played = run(&mut d, len + music::SONG_GAP_MAX_S + 60.0);
+    let (t, next) = played[0];
+    let gap = t - (len - dt);
+    assert!(
+        (music::SONG_GAP_MIN_S - 1.0..=music::SONG_GAP_MAX_S + 1.0).contains(&gap),
+        "{gap:.1}s of silence after the answer"
+    );
+    assert_ne!(next, music::TENSE_TRACK, "the answer played twice running");
+
+    // In a gap it starts at once too.
+    let mut t = 0.0;
+    while d.playing().is_some() && t < 1200.0 {
+        d.tick(1.0);
+        t += 1.0;
+    }
+    assert!(d.playing().is_none() && d.gap_s() > 0.0, "no gap found");
+    d.answer(music::TENSE_TRACK);
+    assert_eq!(
+        d.tick(dt),
+        Some(music::TENSE_TRACK),
+        "the answer waited out a gap"
+    );
+
+    let mut m = Director::new(Mode::Menu);
+    run(&mut m, 1.0);
+    m.answer(music::TENSE_TRACK);
+    assert!(run(&mut m, 1.0).is_empty(), "the menu answered");
+    assert_eq!(m.playing(), Some(music::INTRO));
+
+    let mut w = Director::new(Mode::World);
+    run(&mut w, 1.0);
+    w.answer(music::TENSE_TRACK);
+    w.reset(Mode::Menu);
+    assert!(run(&mut w, 1.0).is_empty(), "an answer outlived the world");
+}
+
 /// **The track table is the files.** Each `len_s` is read off the shipped
 /// Ogg's last granule, so a re-encode that changed a length fails here
 /// rather than cutting a song short or leaving a dead gap.
@@ -2414,21 +2469,28 @@ fn every_species_speaks_with_its_own_voice() {
                 seen.push(cue);
             }
             match mob::kind_of(slot) {
-                mob::MOB_WOLF => assert!(
+                // A stray wears the wolf's model, so it has the wolf's voice.
+                mob::MOB_WOLF | mob::MOB_STRAY => assert!(
                     cue == Cue::Howl || cue == Cue::Growl,
                     "wolf slot {slot} says {cue:?}"
                 ),
-                mob::MOB_STAG => assert_eq!(cue, Cue::Bellow, "stag slot {slot} says {cue:?}"),
+                // A carrier wears the stag's model, so it has the stag's voice.
+                mob::MOB_STAG | mob::MOB_CARRIER => {
+                    assert_eq!(cue, Cue::Bellow, "stag slot {slot} says {cue:?}")
+                }
+                // The labs' two are told from the animals they are drawn from.
+                mob::MOB_LURCHER => assert_eq!(cue, Cue::LurcherClick),
+                mob::MOB_WARDEN => assert_eq!(cue, Cue::WardenGrunt),
                 _ => assert_eq!(cue, Cue::Snort, "pig slot {slot} says {cue:?}"),
             }
         }
         match mob::kind_of(slot) {
-            mob::MOB_WOLF => wolves += 1,
-            mob::MOB_STAG => stags += 1,
+            mob::MOB_WOLF | mob::MOB_STRAY => wolves += 1,
+            mob::MOB_STAG | mob::MOB_CARRIER => stags += 1,
             _ => pigs += 1,
         }
     }
-    assert_eq!(seen.len(), 4, "the roster speaks {seen:?} - expected four");
+    assert_eq!(seen.len(), 6, "the roster speaks {seen:?} - expected six");
     assert!(
         wolves > 0 && pigs > 0 && stags > 0,
         "the roster is missing a species"
@@ -2941,8 +3003,14 @@ fn the_shipped_weapons_are_spread_across_the_curve() {
     // rock's blow, a tap rather than a hit, and ON the floor by design — so
     // it is left out of the spread, like the charge that saturates it.
     let mut light = false;
+    // A row's own numbers, not its `[weapon.throw]`'s: a beancan that hits
+    // somebody on its way knocks for 5 and blows for 115.
+    let mut own = true;
     for line in src.lines().chain(std::iter::once("[[weapon]]")) {
         let l = line.trim();
+        if l.starts_with('[') {
+            own = l.starts_with("[[");
+        }
         if l.starts_with("[[") {
             if let (Some(k), Some(d)) = (kind.take(), damage.take()) {
                 if !light {
@@ -2968,7 +3036,7 @@ fn the_shipped_weapons_are_spread_across_the_curve() {
                 .split('=')
                 .nth(1)
                 .map(|s| s.trim().trim_matches('"').to_string());
-        } else if let Some(v) = l.strip_prefix("damage") {
+        } else if let Some(v) = l.strip_prefix("damage").filter(|_| own) {
             damage = v.split('=').nth(1).and_then(|s| s.trim().parse().ok());
         }
     }
@@ -3542,6 +3610,335 @@ fn a_charging_pig_snorts_fast_and_the_hunt_is_an_edge() {
     assert!(!s.rouse(pig, true), "a held charge announced twice");
 }
 
+// ---- the arc, heard (`ui::arc::work_cue`) -----------------------------------
+
+/// What a work changing sounds like, island-wide: the Gate opening and a
+/// countdown starting are thunder, a work waking, burning or fed again is
+/// the chime, a tank going dry is silent.
+#[test]
+fn a_work_event_plays_the_cue_its_table_names() {
+    use client::ui::arc::{frame_work_cue, work_cue};
+    use client_core::arc::ArcView;
+    use sim_core::works::{
+        WORK_EV_CONVOY, WORK_EV_COUNTDOWN, WORK_EV_EMBERS, WORK_EV_FALLBACK, WORK_EV_LIT,
+        WORK_EV_MAX, WORK_EV_OPENED, WORK_EV_REKINDLED,
+    };
+    // (what, with a tank, tankless)
+    let table: [(u32, Option<Cue>, Option<Cue>); 7] = [
+        (WORK_EV_OPENED, Some(Cue::GateChime), Some(Cue::GateChime)),
+        (WORK_EV_LIT, Some(Cue::GateChime), Some(Cue::Thunder)),
+        (WORK_EV_FALLBACK, None, Some(Cue::Thunder)),
+        // Only a finale nobody fed goes dark without a tank.
+        (WORK_EV_EMBERS, None, Some(Cue::Thunder)),
+        (
+            WORK_EV_REKINDLED,
+            Some(Cue::GateChime),
+            Some(Cue::GateChime),
+        ),
+        (WORK_EV_COUNTDOWN, Some(Cue::Thunder), Some(Cue::Thunder)),
+        // A convoy is read, not heard: its line says it.
+        (WORK_EV_CONVOY, None, None),
+    ];
+    assert_eq!(table.len() as u32, WORK_EV_MAX, "an event kind is missing");
+    for (what, tanked, tankless) in table {
+        assert_eq!(work_cue(what as u8, false), tanked, "event {what} tanked");
+        assert_eq!(
+            work_cue(what as u8, true),
+            tankless,
+            "event {what} tankless"
+        );
+    }
+    assert_eq!(work_cue(0, true), None);
+    assert_eq!(work_cue(WORK_EV_MAX as u8 + 1, true), None);
+
+    // A frame plays one cue, thunder over the chime, and a work whose row
+    // has not arrived is silent.
+    let mut a = ArcView {
+        count: 3,
+        ..ArcView::default()
+    };
+    a.works[0].known = true;
+    a.works[0].def.fuel_max = 1000;
+    a.works[1].known = true;
+    a.works[1].def.act = 3;
+    let lit = WORK_EV_LIT as u8;
+    assert_eq!(frame_work_cue(&a, &[]), None);
+    assert_eq!(frame_work_cue(&a, &[(0, lit, 0)]), Some(Cue::GateChime));
+    assert_eq!(frame_work_cue(&a, &[(1, lit, 0)]), Some(Cue::Thunder));
+    assert_eq!(
+        frame_work_cue(&a, &[(1, lit, 0), (0, lit, 0)]),
+        Some(Cue::Thunder)
+    );
+    assert_eq!(frame_work_cue(&a, &[(2, lit, 0)]), None, "an unknown row");
+    // The crown going has a sound of its own, over the thunder; going dark
+    // is thunder.
+    a.works[2].known = true;
+    a.works[2].def.act = sim_core::works::ACT_FINALE;
+    let dark = WORK_EV_EMBERS as u8;
+    assert_eq!(
+        frame_work_cue(&a, &[(1, lit, 0), (2, lit, 0)]),
+        Some(Cue::CrownGoes)
+    );
+    assert_eq!(frame_work_cue(&a, &[(2, dark, 0)]), Some(Cue::Thunder));
+    a.works[2].known = false;
+    assert_eq!(frame_work_cue(&a, &[(255, lit, 0)]), None, "past the table");
+}
+
+/// The arc's cues reach the speakers. The mixer refuses a positional cue
+/// with no place and counts it as dropped, so every cue `work_cue` names
+/// (played as an own-fact) must be admitted, and a lock solve, placed at
+/// the ears, must be too — far from the origin, so a solve placed there
+/// instead would be culled.
+#[test]
+fn the_arc_s_cues_are_admitted_by_a_mixer_frame() {
+    use client::ui::arc::{solve_request, work_cue};
+    use sim_core::works::WORK_EV_MAX;
+    let ears = [900.0, 12.0, -700.0];
+    let mix = Mix::default();
+    let admitted = |req: Request| {
+        let mut m = Mixer::new();
+        m.push(req);
+        let started: Vec<Cue> = m.tick(16.0, ears, 0, &mix).iter().map(|s| s.cue).collect();
+        (started, m.dropped)
+    };
+
+    assert!(solve_request(&[], ears).is_none(), "no solve, no sound");
+    let solve = solve_request(&[(0, 7), (1, 9)], ears).expect("a solve is heard");
+    assert_eq!(solve.cue, Cue::Unlock);
+    assert_eq!(admitted(solve), (vec![Cue::Unlock], 0), "the solve");
+
+    assert_eq!(
+        admitted(Request::own(Cue::CrownGoes)),
+        (vec![Cue::CrownGoes], 0)
+    );
+    for what in 0..=WORK_EV_MAX as u8 {
+        for tankless in [false, true] {
+            if let Some(cue) = work_cue(what, tankless) {
+                assert_eq!(
+                    admitted(Request::own(cue)),
+                    (vec![cue], 0),
+                    "work event {what}, tankless {tankless}"
+                );
+            }
+        }
+    }
+}
+
+/// THE SEVERED GATE opening, paid or on its own hour, asks the score for
+/// its song; nothing else a work does, no other work, and no row that has
+/// not arrived does.
+#[test]
+fn the_gate_opening_asks_the_score_for_its_song() {
+    use client::ui::arc::{frame_score_answer, GATE_TRACK};
+    use client_core::arc::ArcView;
+    use sim_core::works::{WORK_EV_FALLBACK, WORK_EV_LIT, WORK_EV_MAX};
+    assert!(music::WORLD.contains(&GATE_TRACK), "{GATE_TRACK:?}");
+    let mut a = ArcView {
+        count: 4,
+        ..ArcView::default()
+    };
+    // An act III work with a tank, the Gate (past act II, no tank), and a
+    // tankless act II work; row 3 has not arrived.
+    a.works[0].known = true;
+    a.works[0].def.act = 3;
+    a.works[0].def.fuel_max = 1000;
+    a.works[1].known = true;
+    a.works[1].def.act = 3;
+    a.works[2].known = true;
+    a.works[2].def.act = 2;
+    a.works[3].def.act = 3;
+    for what in 0..=WORK_EV_MAX as u8 {
+        let opens = matches!(what as u32, WORK_EV_LIT | WORK_EV_FALLBACK);
+        assert_eq!(
+            frame_score_answer(&a, &[(1, what, 0)]),
+            opens.then_some(GATE_TRACK),
+            "the Gate, event {what}"
+        );
+        for other in [0u8, 2, 3, 255] {
+            assert_eq!(
+                frame_score_answer(&a, &[(other, what, 0)]),
+                None,
+                "work {other}, event {what}"
+            );
+        }
+    }
+    let lit = WORK_EV_LIT as u8;
+    assert_eq!(frame_score_answer(&a, &[]), None);
+    assert_eq!(
+        frame_score_answer(&a, &[(0, lit, 0), (1, lit, 7)]),
+        Some(GATE_TRACK)
+    );
+}
+
+// ---- the countdown's toll (`ui::arc::Toll`) ----------------------------------
+
+mod toll {
+    use super::{Cue, Mix, Mixer};
+    use client::ui::arc::{toll_mark, Toll, TOLL_CUE, TOLL_FROM_H, TOLL_GAIN, TOLL_LAST_MIN};
+    use client_core::arc::ArcView;
+    use sim_core::limits::TICK_HZ;
+    use sim_core::works::{WORK_COUNTDOWN, WORK_LIT};
+
+    const SEC: i64 = TICK_HZ as i64;
+    const MIN: i64 = 60 * SEC;
+    const HOUR: i64 = 60 * MIN;
+    /// The tick the test's countdown opens on.
+    const OPENS: u32 = 3_000_000;
+
+    /// An island whose Gate (work 1) counts down to [`OPENS`], beside a
+    /// sealed work.
+    fn counting() -> ArcView {
+        let mut a = ArcView {
+            count: 2,
+            ..ArcView::default()
+        };
+        for w in &mut a.works[..2] {
+            w.known = true;
+            w.synced = true;
+        }
+        let g = &mut a.works[1];
+        g.def.act = 3;
+        g.def.countdown = (12 * HOUR) as u64;
+        g.state = WORK_COUNTDOWN;
+        g.lights_at = OPENS;
+        a
+    }
+
+    /// One frame with `left` ticks to go: whether it tolled.
+    fn at(t: &mut Toll, a: &ArcView, left: i64) -> bool {
+        t.step(a, (OPENS as i64 - left) as f64).is_some()
+    }
+
+    /// The ticks left at every toll from `from` down to `to`, a frame every
+    /// `dt` ticks.
+    fn tolls(t: &mut Toll, a: &ArcView, from: i64, to: i64, dt: i64) -> Vec<i64> {
+        (0..=(from - to) / dt)
+            .map(|i| from - i * dt)
+            .filter(|&left| at(t, a, left))
+            .collect()
+    }
+
+    #[test]
+    fn a_mark_is_the_hour_or_the_last_minute_it_passed() {
+        let m = |left: i64| toll_mark(left as f64);
+        assert_eq!(m(6 * HOUR), 360, "a countdown starts on its mark");
+        assert_eq!(m(6 * HOUR - 1), 360);
+        assert_eq!(m(5 * HOUR), 300);
+        for early in [6 * HOUR + 1, 12 * HOUR, 24 * HOUR] {
+            assert_eq!(m(early), 420, "one mark before the bells begin");
+        }
+        assert_eq!(m(HOUR + 1), 120);
+        assert_eq!(m(HOUR), 60);
+        let last = TOLL_LAST_MIN as i64 * MIN;
+        assert_eq!(m(last + 1), 60, "the last hour waits for its minutes");
+        assert_eq!(m(last), TOLL_LAST_MIN);
+        assert_eq!(m(MIN + 1), 2);
+        assert_eq!(m(30 * SEC), 1);
+        assert_eq!(m(1), 1);
+        assert_eq!(m(0), 0, "due is the opening's own sound");
+        assert_eq!(m(-5 * SEC), 0);
+    }
+
+    /// A twelve-hour countdown, a frame a second: silent until its last
+    /// [`TOLL_FROM_H`] hours, then one toll at each whole hour left and one a
+    /// minute in the last few, and the opening is no toll. Each toll
+    /// is the far bell, an own-fact the mixer admits wherever the ears are.
+    #[test]
+    fn a_countdown_tolls_each_hour_then_each_last_minute() {
+        let a = counting();
+        let mut t = Toll::default();
+        let heard = tolls(&mut t, &a, 12 * HOUR, -10 * SEC, SEC);
+        let want: Vec<i64> = (1..=TOLL_FROM_H as i64)
+            .rev()
+            .map(|h| h * HOUR)
+            .chain((1..=TOLL_LAST_MIN as i64).rev().map(|m| m * MIN))
+            .collect();
+        assert_eq!(heard, want);
+
+        let mut t = Toll::default();
+        assert!(!at(&mut t, &a, 2 * HOUR + 1));
+        let req = t
+            .step(&a, (OPENS as i64 - 2 * HOUR) as f64)
+            .expect("the two-hour mark tolled");
+        assert_eq!((req.cue, req.at, req.gain), (TOLL_CUE, None, TOLL_GAIN));
+        let mut mixer = Mixer::new();
+        mixer.push(req);
+        let started: Vec<Cue> = mixer
+            .tick(16.0, [900.0, 12.0, -700.0], 0, &Mix::default())
+            .iter()
+            .map(|s| s.cue)
+            .collect();
+        assert_eq!((started, mixer.dropped), (vec![TOLL_CUE], 0));
+    }
+
+    /// A clock estimate trailing the tick a paid countdown started on reads
+    /// it a little over its length: still no toll until the first hour
+    /// down, not one right behind the start's thunder.
+    #[test]
+    fn a_trailing_clock_hears_no_toll_at_the_start() {
+        let mut a = counting();
+        a.works[1].def.countdown = (6 * HOUR) as u64;
+        let mut t = Toll::default();
+        assert!(!at(&mut t, &a, 6 * HOUR + 2), "the start tolled");
+        assert!(!at(&mut t, &a, 6 * HOUR + 1));
+        assert!(!at(&mut t, &a, 6 * HOUR - 1), "the estimate caught up");
+        assert!(!at(&mut t, &a, 5 * HOUR + 1));
+        assert!(at(&mut t, &a, 5 * HOUR));
+    }
+
+    /// A join mid-countdown has passed no mark: it hears the next one.
+    #[test]
+    fn a_join_mid_countdown_waits_for_the_next_mark() {
+        let a = counting();
+        let mut t = Toll::default();
+        assert!(!at(&mut t, &a, 3 * HOUR + 20 * MIN), "the join tolled");
+        assert!(!at(&mut t, &a, 3 * HOUR + 1));
+        assert!(at(&mut t, &a, 3 * HOUR));
+    }
+
+    /// A mark tolls once: the estimate settling back over it, then forward
+    /// again, is silent, and a frame that leaps marks tolls one. Two
+    /// countdowns passing marks on one frame are one toll.
+    #[test]
+    fn a_mark_tolls_once() {
+        let mut a = counting();
+        let mut t = Toll::default();
+        assert!(!at(&mut t, &a, 2 * HOUR + 1));
+        assert!(at(&mut t, &a, 2 * HOUR - 1));
+        assert!(!at(&mut t, &a, 2 * HOUR + 3), "back over the mark");
+        assert!(!at(&mut t, &a, 2 * HOUR - 2), "the mark again");
+        assert!(at(&mut t, &a, 30 * SEC), "the leap");
+        assert!(!at(&mut t, &a, 20 * SEC));
+        assert!(!at(&mut t, &a, -SEC), "the opening tolled");
+
+        a.count = 3;
+        a.works[2] = a.works[1];
+        let mut t = Toll::default();
+        assert!(!at(&mut t, &a, HOUR + 1));
+        assert!(at(&mut t, &a, HOUR));
+    }
+
+    /// The watch reads a countdown afresh after the arc lost its sync (a
+    /// rejoin's drip) and after the work left the countdown.
+    #[test]
+    fn a_resync_or_a_new_countdown_starts_over() {
+        let mut a = counting();
+        let mut t = Toll::default();
+        assert!(!at(&mut t, &a, 5 * HOUR + 1));
+        a.works[0].synced = false;
+        assert!(!at(&mut t, &a, 5 * HOUR - 1), "an unsynced arc tolled");
+        a.works[0].synced = true;
+        assert!(!at(&mut t, &a, 4 * HOUR - 1), "the last session's mark");
+        assert!(at(&mut t, &a, 3 * HOUR));
+
+        a.works[1].state = WORK_LIT;
+        assert!(!at(&mut t, &a, HOUR));
+        a.works[1].state = WORK_COUNTDOWN;
+        assert!(!at(&mut t, &a, 2 * HOUR - 1), "an old countdown's mark");
+        assert!(at(&mut t, &a, HOUR));
+    }
+}
+
 // ---- the Verdigris counter (`sound::geiger`) --------------------------------
 
 mod geiger {
@@ -3673,4 +4070,150 @@ mod geiger {
             );
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// A grenade's hiss.
+// ---------------------------------------------------------------------------
+
+/// The hiss played out: the real beat, mixer and take length, a frame at a
+/// time. `lit(t)` is what burns at `t`; returns each start's time and place
+/// and when its voice ends.
+fn hissed(
+    fps: f32,
+    secs: f32,
+    lit: impl Fn(f32) -> Vec<(u32, [f32; 3])>,
+) -> Vec<(f32, [f32; 3], f32)> {
+    let (pcm, takes) = client::sound_bank::recording(Cue::Sizzle).expect("the recording");
+    let take_s = pcm.len() as f32 / f32::from(takes) / SAMPLE_RATE as f32;
+    let (mut hisses, mut m, mix) = (Hisses::default(), Mixer::new(), Mix::default());
+    let mut voices: Vec<(f32, [f32; 3], f32)> = Vec::new();
+    let dt = 1.0 / fps;
+    for frame in 0..(secs * fps) as u32 {
+        let t = frame as f32 * dt;
+        hisses.tick(dt, AT_ORIGIN, &mut lit(t), |at| {
+            m.push(Request::at(Cue::Sizzle, at))
+        });
+        let live = voices.iter().filter(|v| v.2 > t).count();
+        let mut of = [0u8; CUE_COUNT];
+        of[Cue::Sizzle.idx()] = live as u8;
+        m.set_live_of(of);
+        for s in m.tick(dt * 1000.0, AT_ORIGIN, live, &mix) {
+            voices.push((t, s.at.unwrap(), t + take_s / s.speed));
+        }
+    }
+    voices
+}
+
+fn sounding(voices: &[(f32, [f32; 3], f32)], t: f32) -> usize {
+    voices.iter().filter(|v| v.0 <= t && t < v.2).count()
+}
+
+/// **The hiss is the fuse**: from the throw on without a gap or a pile, handed
+/// from the flight to the stack it comes down as, and over within half a
+/// second of the blast or of a dud going out. A stack missing for a few
+/// frames while the shard resends its list starts nothing twice.
+#[test]
+fn a_grenade_hisses_for_as_long_as_it_burns() {
+    const LANDS: f32 = 1.0;
+    const OUT: f32 = 3.0;
+    let lit = |t: f32| match t {
+        t if t < LANDS => vec![(u32::MAX, [3.0 + 14.0 * t, 1.0, 0.0])],
+        t if (2.0..2.1).contains(&t) => vec![],
+        t if t < OUT => vec![(7, [17.0, 0.1, 0.0])],
+        _ => vec![],
+    };
+    for fps in [20.0, 60.0, 144.0] {
+        let voices = hissed(fps, 5.0, lit);
+        for ms in 100..5000 {
+            let t = ms as f32 / 1000.0;
+            let n = sounding(&voices, t);
+            assert!(n <= 2, "{n} voices at {t} s, {fps} fps");
+            assert!(n >= 1 || t > OUT, "silent at {t} s, {fps} fps");
+            assert!(n == 0 || t < OUT + 0.5, "hissing at {t} s, {fps} fps");
+        }
+        assert!(voices.iter().any(|v| v.0 < LANDS) && voices.iter().any(|v| v.1[1] < 0.5));
+    }
+}
+
+/// Many at once: the nearest three, each without a gap, never past what one
+/// cue may hold, and the fourth takes over when one of them blows.
+#[test]
+fn a_pile_of_grenades_hisses_at_the_nearest() {
+    let lit = |t: f32| {
+        let first = if t < 2.0 { 0 } else { 1 };
+        (first..9)
+            .map(|i| (i, [4.0 + 3.0 * i as f32, 0.0, 0.0]))
+            .collect()
+    };
+    let voices = hissed(60.0, 4.0, lit);
+    for ms in (0..3900).step_by(5) {
+        assert!(sounding(&voices, ms as f32 / 1000.0) <= MAX_SAME_CUE as usize);
+    }
+    let gaps = |x: f32, from: f32, to: f32| {
+        let of: Vec<_> = voices.iter().copied().filter(|v| v.1[0] == x).collect();
+        (0..)
+            .map(|i| from + i as f32 * 0.01)
+            .take_while(|t| *t < to)
+            .filter(|t| sounding(&of, *t) == 0)
+            .count()
+    };
+    assert_eq!(gaps(4.0, 0.1, 2.0) + gaps(7.0, 0.1, 3.9), 0);
+    assert_eq!(gaps(13.0, 2.6, 3.9), 0, "the next one never took over");
+    assert!(voices.iter().all(|v| v.1[0] < 14.0), "one too many hissed");
+}
+
+/// The takes join: laid over each other on the beat, the level holds, no
+/// sample jumps more than two takes at once could, and each ends at nothing.
+#[test]
+fn a_hiss_joins_itself_without_a_click() {
+    let (pcm, takes) = client::sound_bank::recording(Cue::Sizzle).expect("the recording");
+    let takes: Vec<Vec<f32>> = pcm
+        .chunks(pcm.len() / takes as usize)
+        .map(|t| t.iter().map(|&s| f32::from(s) / 32_768.0).collect())
+        .collect();
+    let step = |s: &[f32]| s.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+    let rms = |s: &[f32]| (s.iter().map(|v| v * v).sum::<f32>() / s.len() as f32).sqrt();
+    let sr = SAMPLE_RATE as f32;
+    let beat = (hiss::BEAT_S * sr) as usize;
+    let inside = takes.iter().map(|t| step(t)).fold(0.0, f32::max);
+    let mut out = vec![0.0f32; beat * 41];
+    for i in 0..40 {
+        // A frame early or late, as a start is.
+        let jitter = [0, 300, 700, 150][i % 4];
+        for (o, s) in out[i * beat + jitter..].iter_mut().zip(&takes[i * 3 % 4]) {
+            *o += s;
+        }
+    }
+    for t in &takes {
+        let ends = t[0].abs().max(t[t.len() - 1].abs());
+        assert!(ends < 0.005, "a take starts or ends at {ends}");
+    }
+    assert!(step(&out) < inside * 1.42, "{} v {inside}", step(&out));
+    let body = &out[beat..beat * 39];
+    let mean = rms(body);
+    for w in body.chunks_exact((0.05 * sr) as usize) {
+        let db = 20.0 * (rms(w) / mean).log10();
+        assert!(db.abs() < 3.0, "the level moves {db:.1} dB at a join");
+    }
+}
+
+/// A grenade's hiss is louder than the loudest of a footstep beside it, from
+/// as far as it must be run from.
+#[test]
+fn a_hiss_is_over_the_steps_around_it() {
+    let loudest = |cue: Cue| {
+        let (pcm, _) = client::sound_bank::recording(cue).expect("a recording");
+        let ms50 = SAMPLE_RATE as usize / 20;
+        let power = |w: &[i16]| w.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>();
+        let top = pcm.chunks_exact(ms50).map(power).fold(0.0, f64::max);
+        (top / ms50 as f64).sqrt() as f32
+    };
+    let (hiss, step) = (loudest(Cue::Sizzle), loudest(Cue::RemoteStepGrass));
+    for d in [2.0, 10.0, 20.0] {
+        let at = |cue: Cue| cue.def().gain * falloff(d, cue.def().radius_m);
+        let (h, s) = (hiss * at(Cue::Sizzle), step * at(Cue::RemoteStepGrass));
+        assert!(h > s, "{h} under a footstep's {s} at {d} m");
+    }
+    assert!(Cue::Sizzle.def().priority > Cue::RemoteStepGrass.def().priority);
 }

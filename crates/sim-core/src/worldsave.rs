@@ -253,8 +253,12 @@ use crate::worldcont::WorldContRec;
 /// **35 — peacekeeper**: each turret record ends with its mode (+1); no
 /// older file reads.
 /// **36 — electricity** (`power.rs`): the wires and the batteries' charges,
-/// two counted sections after the turrets' lists; no older file reads.
-pub const WORLD_SAVE_FORMAT: u16 = 36;
+/// two counted sections after the turrets' lists; no older file reads. And
+/// the announced things (`beacon.rs`), every slot, after the blight salt.
+/// **37 — boxes that hold a base** (`limits::BOX_SLOTS` 12 → 30): every
+/// container record carries thirty stacks and cook counters (+252), and every
+/// body's `PlayerSave` three more craft jobs (+18); no older file reads.
+pub const WORLD_SAVE_FORMAT: u16 = 37;
 /// The one older format [`decode_into`] still reads. None since 27 moved
 /// every body's record: the current format stands in, so the check reads
 /// one format.
@@ -269,6 +273,13 @@ pub const ARC_SAVE_BYTES: usize = 8 + crate::limits::MAX_MECHS * crate::mech::ME
 
 /// The head's blight block: the salt that draws this wipe's outbreaks.
 pub const BLIGHT_SAVE_BYTES: usize = 4;
+
+/// The head's beacons (`beacon.rs`): every slot, so a crate on its way down
+/// lands after a restart.
+pub const BEACON_SAVE_BYTES: usize = crate::limits::MAX_BEACONS * crate::beacon::BEACON_BYTES;
+
+/// The head's seals (`lab::Seal`), one a lab: a breach outlasts a restart.
+pub const SEAL_SAVE_BYTES: usize = crate::limits::MAX_LABS * crate::lab::SEAL_BYTES;
 
 /// The head's works block: every slot, written whether or not content
 /// names a work there, so the head stays a fixed size.
@@ -300,6 +311,8 @@ pub const HEAD_BYTES: usize = 2
     + WORKS_SAVE_BYTES
     + ARC_SAVE_BYTES
     + BLIGHT_SAVE_BYTES
+    + BEACON_SAVE_BYTES
+    + SEAL_SAVE_BYTES
     + SECTION_COUNTS;
 /// Twelve `u16` counts and one `u32` (`slot_lives`, whose cap is 16 384 and
 /// so does not fit a `u16` with room to be over-cap and *refused* rather
@@ -381,9 +394,10 @@ const HEARTH_BYTES: usize = 10 + HEARTH_STOCK_ROWS * 4 + 1 + HEARTH_CREW_CAP * 4
 /// A container record plus its oven state, which lives in a parallel
 /// array for `bag_ready`'s reason and is written inline here for
 /// `DEPLOY_BYTES`'s: a file has no parallel arrays worth having. Every
-/// container carries the state — a storage box's says `ARCH_BOX` and is
-/// six zeroed bytes plus twelve zeroed counters, which is the price of
-/// the two stores staying one store (`deploy::holds_items`).
+/// container carries the state — a storage box's says which box it is and is
+/// zeroed counters after that, which is the price of the two stores staying
+/// one store (`deploy::holds_items`). Every record is `BOX_SLOTS` wide, and
+/// one holding anything past its own `deploy::box_slots` is refused.
 /// Four more at format 19: the body slot and the pose. Four more at 29: the
 /// planter's water.
 const BOX_BYTES: usize = 13 + BOX_SLOTS * STACK_BYTES + 6 + BOX_SLOTS * 2 + 4;
@@ -543,6 +557,8 @@ pub enum WorldSaveError {
     /// A plant names a crop, stage, genome, spot or id that cannot be, or
     /// two plants share an id (format 30).
     BadPlant,
+    /// A beacon lies off the island or opens before it began.
+    BadBeacon,
 }
 
 impl WorldSaveError {
@@ -574,6 +590,7 @@ impl WorldSaveError {
             Self::BadPlant => {
                 "a plant names an impossible crop, stage, spot or id, or a place another holds"
             }
+            Self::BadBeacon => "an announced thing lies off the island or opens before it began",
         }
     }
 }
@@ -673,6 +690,12 @@ pub fn encode(w: &World, out: &mut [u8]) -> Result<usize, WorldSaveError> {
         o.bytes(&m.to_bytes());
     }
     o.u32(w.blight_salt);
+    for b in w.beacons.b.iter() {
+        o.bytes(&b.to_bytes());
+    }
+    for s in w.seals.iter() {
+        o.bytes(&s.to_bytes());
+    }
 
     // Bodies. Everyone in the file is written as a sleeper *by the loader*,
     // not here — see `decode_into`. What is written is who was in the world.
@@ -1182,6 +1205,25 @@ pub fn decode_into(w: &mut World, blob: &[u8]) -> Result<(), WorldSaveError> {
         }
     }
     let blight_salt = r.u32()?;
+    let mut beacons = crate::beacon::Beacons::default();
+    for b in beacons.b.iter_mut() {
+        let raw: &[u8; crate::beacon::BEACON_BYTES] = r
+            .take(crate::beacon::BEACON_BYTES)?
+            .try_into()
+            .map_err(|_| WorldSaveError::Truncated)?;
+        *b = crate::beacon::Beacon::from_bytes(raw);
+        if !b.sane() {
+            return Err(WorldSaveError::BadBeacon);
+        }
+    }
+    let mut seals = [crate::lab::Seal::default(); crate::limits::MAX_LABS];
+    for s in seals.iter_mut() {
+        let raw: &[u8; crate::lab::SEAL_BYTES] = r
+            .take(crate::lab::SEAL_BYTES)?
+            .try_into()
+            .map_err(|_| WorldSaveError::Truncated)?;
+        *s = crate::lab::Seal::from_bytes(raw);
+    }
 
     let n_players = r.count(MAX_PLAYERS)?;
     let n_pieces = r.count(MAX_PIECES)?;
@@ -1285,6 +1327,7 @@ pub fn decode_into(w: &mut World, blob: &[u8]) -> Result<(), WorldSaveError> {
             shot_due: 0,
             trigger_spent: false,
             draw_on: 0,
+            draw_with: crate::gather::NO_ITEM,
             ws_cell,
             ws_mark,
             death_by,
@@ -1325,6 +1368,7 @@ pub fn decode_into(w: &mut World, blob: &[u8]) -> Result<(), WorldSaveError> {
             under: 0,
             skins,
             safe: false,
+            taken: false,
             hostile: 0,
             comfort: 0,
             calm: 0,
@@ -1334,6 +1378,7 @@ pub fn decode_into(w: &mut World, blob: &[u8]) -> Result<(), WorldSaveError> {
             use_slot: 0,
             use_sel: 0,
             use_item: crate::gather::NO_ITEM,
+            use_target: 0,
             gate_spawn: false,
             gate_spawn_at: 0,
             // Not on disk: a restored body's life clock starts at the load.
@@ -1644,6 +1689,11 @@ pub fn decode_into(w: &mut World, blob: &[u8]) -> Result<(), WorldSaveError> {
         // would be a container that is neither box nor oven, and every
         // reader downstream would disagree about which.
         if !crate::deploy::holds_items(arch) {
+            return Err(WorldSaveError::BadContentRow);
+        }
+        // A stack in a slot the box does not have: nobody could take it out.
+        let width = crate::deploy::box_slots(arch);
+        if items[width..].iter().any(|s| s.count > 0) || cook[width..].iter().any(|&c| c > 0) {
             return Err(WorldSaveError::BadContentRow);
         }
         // Only a planter or a catcher has a tank; anything else's is the
@@ -2000,6 +2050,7 @@ pub fn decode_into(w: &mut World, blob: &[u8]) -> Result<(), WorldSaveError> {
             },
             expires,
             dir,
+            lit: cond != 0 && w.combat.held_lob(item).is_some(),
         };
     }
 
@@ -2229,6 +2280,8 @@ pub fn decode_into(w: &mut World, blob: &[u8]) -> Result<(), WorldSaveError> {
     w.works.refresh(&w.works_def);
     *w.arc = arc;
     w.set_blight_salt(blight_salt);
+    w.beacons = beacons;
+    w.seals = seals;
     w.players = players;
     w.pieces.restore(
         &pieces[..n_pieces],
@@ -2368,7 +2421,7 @@ mod tests {
         // twelve bytes (item data, +4 × 37) and the per-body magazines gone
         // (−64 with the masks).
         assert_eq!(
-            PLAYER_BYTES, 681,
+            PLAYER_BYTES, 699,
             "a body is PlayerSave plus every other hashed field"
         );
         // The sum, spelled out, so the number below is checkable by
@@ -2378,13 +2431,13 @@ mod tests {
         // is 9 + 12 stacks = 57, and 55 is what you get by forgetting that
         // a stack is four bytes and not two. A constant a reader cannot
         // re-derive is a constant nobody checks twice.
-        let by_hand = 1_520                 // head (format 15: eleven section counts + the 26 B sky/clock; a twelfth at 20; the works' 8 × 161 at 21; the salt and 8 × 16 dials at 22; the blight salt at 25)
-            + 512 * 681                     // players (2 worn at format 8, light_acc at 11, the magazine at 12, the crawl at 13, wet and cold at 15, 8 B stacks + the owned skins at 16, the Verdigris at 24, the mask's high word and a third worn stack at 27, seven worn + teas at 31, item data at 33)
+        let by_hand = 1_706                 // head (format 15: eleven section counts + the 26 B sky/clock; a twelfth at 20; the works' 8 × 161 at 21; the salt and 8 × 16 dials at 22; the blight salt at 25; the beacons' 4 × 33 at 36, and the seals' 3 × 18)
+            + 512 * 699                     // players (seven craft jobs at 37, 2 worn at format 8, light_acc at 11, the magazine at 12, the crawl at 13, wet and cold at 15, 8 B stacks + the owned skins at 16, the Verdigris at 24, the mask's high word and a third worn stack at 27, seven worn + teas at 31, item data at 33)
             + 4 + 2 + 4_096 * 16            // the id counter and the buildings (format 29)
             + 32_768 * 37                   // pieces + plate + placement tick + id, building and footprint (29)
             + 4_096 * 38                    // deploys (+ the pose at 19, the skin at 32) + bag_ready + placed
             + 512 * 67                      // hearths (26 with the slot + the crew: 1 + 10*4)
-            + 2_048 * 191                   // containers: 13 + 12 twelve-byte stacks (33) + the oven's 30 + the planter's water (30)
+            + 2_048 * 443                   // containers: 13 + 30 twelve-byte stacks (37) + the oven's 66 + the planter's water (30)
             + 2_048 * 106                   // code locks (format 17: ten auth ids)
             + 1_024 * 388                   // bags: 28 + 30 twelve-byte stacks (33)
             + 256 * 381                     // world containers: 21 + 30 twelve-byte stacks (33) (256 at roadside junk)
@@ -2416,7 +2469,9 @@ mod tests {
         // 1380 -> 1516 at format 22: the arc's salt and every mechanism.
         assert_eq!(crate::mech::MECH_BYTES, 16);
         // 1516 -> 1520 at format 25: the blight's salt.
-        assert_eq!(HEAD_BYTES, 1_520);
+        // 1520 -> 1652 at format 36: the beacons, 4 × 33; 1706 with the
+        // labs' seals, 3 × 18.
+        assert_eq!(HEAD_BYTES, 1_706);
         // 4 id + 12 position + 12 stack + 8 deadline + 3 stuck direction.
         assert_eq!(GROUND_ITEM_BYTES, 39);
         // Three millimetre coordinates, the round, the ready deadline, the
@@ -2541,8 +2596,12 @@ mod tests {
         // 6_421_508 with no format change, the 512-player cap: 412 more
         // bodies × 681, 768 more bags × 388, 4,944 more charges × 25 —
         // counts, so old saves load.
+        // 6_421_640: the beacons in the head. 6_946_952 at format 37: every
+        // container thirty stacks and cook counters, 252 bytes on 2,048, and
+        // three more craft jobs, 18 bytes on 512 bodies. 6_947_006: the
+        // labs' three seals in the head.
         assert_eq!(
-            WORLD_SAVE_MAX_BYTES, 6_421_508,
+            WORLD_SAVE_MAX_BYTES, 6_947_006,
             "the world save ceiling moved"
         );
     }

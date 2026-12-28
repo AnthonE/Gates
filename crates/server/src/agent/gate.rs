@@ -15,15 +15,17 @@
 //! its terminal), lights when the quota is met, unlocking things for the
 //! whole island, and burns fuel while lit. A feed ([`WorkJob`]) walks to the
 //! nearest work that takes something the pack holds and puts it all in, or
-//! tops a lit one's tank up; credit for it is the depositor's.
+//! tops a lit one's tank up; credit for it is the depositor's. The wipe's
+//! finale is a work up a climb (`lore::ClimbJob`), taken by [`Feeds`].
 
 use crate::agent::intent::{yaw_toward, Intent};
+use crate::agent::lore::ClimbJob;
 use crate::agent::route::{Route, Step};
 use crate::agent::stash::carried;
 use crate::mind::Why;
 use client_core::core::ClientCore;
 use protocol::EntityState;
-use sim_core::limits::{MAX_WORK_INPUTS, TICK_HZ};
+use sim_core::limits::{INV_SLOTS, MAX_WORK_INPUTS, TICK_HZ};
 use sim_core::movement::{POS_XZ_Q, POS_Y_Q};
 use sim_core::terrain::Haven;
 use sim_core::vend::{VEND_REACH_M, VEND_TIMES_MAX};
@@ -32,7 +34,7 @@ use sim_core::works::{
 };
 
 /// A sale keeps this many lots of what it sells.
-pub const SELL_KEEP_LOTS: u32 = 2;
+pub const SELL_KEEP_LOTS: u32 = 1;
 /// A purchase buys at most this many lots at once, and one of anything
 /// that does not stack.
 pub const BUY_LOTS_MAX: u32 = 5;
@@ -51,9 +53,10 @@ fn junk(core: &ClientCore) -> Option<u16> {
 }
 
 /// The offer and how many times over, as the pack and the stalls stand
-/// now: buying `item` with junk (as many lots as it can pay for, up to
-/// [`BUY_LOTS_MAX`], one of what does not stack), or selling it for junk
-/// (all but [`SELL_KEEP_LOTS`] lots). `None` when no such trade can be made.
+/// now: buying `item` with junk (as many lots as it can pay for and has room
+/// for, up to [`BUY_LOTS_MAX`], one of what does not stack), or selling it
+/// for junk (all but [`SELL_KEEP_LOTS`] lots). `None` when no such trade can
+/// be made.
 pub fn trade_for(core: &ClientCore, item: u16, sell: bool) -> Option<(u8, u8)> {
     let junk = junk(core)?;
     (0..usize::from(core.vend.count)).find_map(|k| {
@@ -70,16 +73,46 @@ pub fn trade_for(core: &ClientCore, item: u16, sell: bool) -> Option<(u8, u8)> {
             if o.get != item || o.pay != junk {
                 return None;
             }
-            let single = core.catalog.row(usize::from(item)).stack_max <= 1;
+            let stack_max = u32::from(core.catalog.row(usize::from(item)).stack_max.max(1));
+            let single = stack_max <= 1;
             if single && carried(core, item) > 0 {
                 return None;
             }
             let cap = if single { 1 } else { BUY_LOTS_MAX };
-            (carried(core, junk) / u32::from(o.pay_n)).min(cap)
+            // As much as goes in: a stall refuses the whole of a trade the
+            // pack cannot take, and a starving founder's was refused all day.
+            let room: u32 = core.inv[..INV_SLOTS]
+                .iter()
+                .map(|s| match s.count {
+                    0 => stack_max,
+                    n if s.item == item => stack_max.saturating_sub(u32::from(n)),
+                    _ => 0,
+                })
+                .sum();
+            (carried(core, junk) / u32::from(o.pay_n))
+                .min(cap)
+                .min(room / u32::from(o.get_n))
         };
         let lots = lots.min(u32::from(VEND_TIMES_MAX));
         (lots > 0).then_some((k as u8, lots as u8))
     })
+}
+
+/// The junk the stalls want for `needs`, as far as they sell them: the item
+/// and the units. `None` when they sell none of it.
+pub fn junk_for(core: &ClientCore, needs: &[(u16, u32)]) -> Option<(u16, u32)> {
+    let junk = junk(core)?;
+    let price: u32 = needs
+        .iter()
+        .filter_map(|&(item, units)| {
+            let o = (0..usize::from(core.vend.count))
+                .filter_map(|k| core.vend.get(k))
+                .find(|o| o.get == item && o.pay == junk && o.get_n > 0)?;
+            (units > 0 && core.arc.holds(o.unlock))
+                .then(|| units.div_ceil(u32::from(o.get_n)) * u32::from(o.pay_n))
+        })
+        .sum();
+    (price > 0).then_some((junk, price))
 }
 
 /// The trades it could make now, into `out` as `(item, sell)`: what it
@@ -140,19 +173,20 @@ pub fn gate(core: &ClientCore) -> Option<[f32; 2]> {
 }
 
 /// Walk to THE GATE, stopping within `stop` of its first stall: where an
-/// agent waits for its friend (`Goal::Meet`). `None` once there; a town
-/// that is down is somewhere it cannot go.
+/// agent waits for its friend (`Goal::Meet`), at a run if it is to `hurry`.
+/// `None` once there; a town that is down is somewhere it cannot go.
 pub fn approach(
     core: &mut ClientCore,
     body: &EntityState,
     route: &mut Route,
     stop: f32,
+    hurry: bool,
     tick: u32,
 ) -> Option<Result<Intent, Why>> {
     let Some(to) = gate(core) else {
         return Some(Err(Why::NotFound));
     };
-    walk(core, body, route, to, stop, tick)
+    walk(core, body, route, to, stop, hurry, tick)
 }
 
 /// THE GATE as a travel goal names it (`Goal::Go`).
@@ -160,36 +194,42 @@ pub const GATE_NAME: &str = "THE GATE";
 
 /// Where a public place stands, by the name its summary gives it (the
 /// travel goal, `Goal::Go`): THE GATE while the town is up, a work its
-/// client knows, or a lock it has found.
+/// client knows, an announced thing on its map, or a lock it has found.
 pub fn place(core: &ClientCore, name: &str) -> Option<[f32; 2]> {
     if name == GATE_NAME {
         return gate(core);
     }
-    if let Some((_, w)) = core.arc.known().find(|(_, w)| w.name() == name) {
+    if let Some((_, w)) = works(core).find(|(_, w)| w.name() == name) {
         return sim_core::spot::world(core.haven(), &w.def.spot).map(|(x, _, z)| [x, z]);
+    }
+    if let Some(slot) = crate::agent::news::mark_slot(name) {
+        let (x, _, z) = (*core.beacons.get(slot)?)?.beacon().pos();
+        return Some([x, z]);
     }
     let (m, mech) = core.lore.known_mechs().find(|(_, m)| m.name() == name)?;
     let middle = usize::from(mech.n_dials.saturating_sub(1) / 2);
     crate::agent::lore::dial_at(core, m, middle).map(|p| [p[0], p[2]])
 }
 
-/// Walk to `to`, stopping within `stop`. `None` once there.
+/// Walk to `to`, at a run if it is to `hurry`, stopping within `stop`.
+/// `None` once there.
 pub fn walk(
     core: &mut ClientCore,
     body: &EntityState,
     route: &mut Route,
     to: [f32; 2],
     stop: f32,
+    hurry: bool,
     tick: u32,
 ) -> Option<Result<Intent, Why>> {
     let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
     if (to[0] - x).hypot(to[1] - z) <= stop {
         return None;
     }
-    Some(match route.to(core, body, to, stop - 0.2, false, tick) {
+    Some(match route.to(core, body, to, stop - 0.2, hurry, tick) {
         step @ Step::Walk { .. } => Ok(step.walk().unwrap_or(Intent::IDLE)),
         Step::Wait | Step::Arrived => Ok(Intent::walk(yaw_toward(to[0] - x, to[1] - z))),
-        Step::Blocked => Err(Why::Stuck),
+        Step::Blocked => Err(route.blocked_why()),
     })
 }
 
@@ -274,7 +314,15 @@ impl TradeJob {
         else {
             return Visit::Fail(Why::NotFound);
         };
-        match walk(core, body, route, at, VEND_REACH_M - STAND_SLACK_M, tick) {
+        match walk(
+            core,
+            body,
+            route,
+            at,
+            VEND_REACH_M - STAND_SLACK_M,
+            false,
+            tick,
+        ) {
             Some(Ok(intent)) => Visit::Go(intent),
             Some(Err(why)) => Visit::Fail(why),
             None => Visit::Vend { offer, times },
@@ -282,13 +330,43 @@ impl TradeJob {
     }
 }
 
+/// The works an agent knows.
+pub fn works(core: &ClientCore) -> impl Iterator<Item = (usize, &client_core::arc::WorkView)> {
+    core.arc.known()
+}
+
+/// What a feed makes of the finale, up its climb.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Feeds {
+    /// Not that one: nothing worth the climb, or the pad is for others now.
+    #[default]
+    NotCrown,
+    /// It carries a climb's worth: line `.0` of the quota, or all it holds.
+    CrownFirst(Option<u8>),
+    /// A work like the rest, the climb counted as [`CLIMB_COST_M`] more.
+    Near,
+}
+
+/// What the climb to the finale costs beside a walk to another work.
+const CLIMB_COST_M: f32 = 60.0;
+
 /// The work a feed goes to, and what it does there: the nearest that
 /// takes something the pack holds, an open one's quota or a lit one's
 /// fuel. `(work, op, where its terminal stands)`.
-pub fn pick_work(core: &ClientCore, haven: &Haven, x: f32, z: f32) -> Option<(u8, u8, [f32; 3])> {
+pub fn pick_work(
+    core: &ClientCore,
+    haven: &Haven,
+    x: f32,
+    z: f32,
+    feeds: Feeds,
+) -> Option<(u8, u8, [f32; 3])> {
     let mut best: Option<(f32, u8, u8, [f32; 3])> = None;
-    for (k, w) in core.arc.known() {
+    for (k, w) in works(core) {
         let def = &w.def;
+        let crown = def.is_finale();
+        if crown && feeds == Feeds::NotCrown {
+            continue;
+        }
         let op = if w.state == WORK_OPEN
             && def
                 .inputs
@@ -311,7 +389,11 @@ pub fn pick_work(core: &ClientCore, haven: &Haven, x: f32, z: f32) -> Option<(u8
         let Some((sx, sy, sz)) = sim_core::spot::world(haven, &def.spot) else {
             continue;
         };
-        let d = (sx - x).hypot(sz - z);
+        let d = match (crown, feeds) {
+            (true, Feeds::CrownFirst(_)) => 0.0,
+            (true, _) => (sx - x).hypot(sz - z) + CLIMB_COST_M,
+            _ => (sx - x).hypot(sz - z),
+        };
         if best.is_none_or(|b| d < b.0) {
             best = Some((d, k as u8, op, [sx, sy, sz]));
         }
@@ -354,6 +436,7 @@ pub struct WorkJob {
     refused: Option<u8>,
     /// Units given.
     pub gave: u32,
+    climb: ClimbJob,
 }
 
 impl WorkJob {
@@ -365,6 +448,11 @@ impl WorkJob {
         {
             self.refused = Some(code);
         }
+    }
+
+    /// The verb is out and unanswered: it stands where it is.
+    pub fn in_flight(&self) -> bool {
+        self.sent.is_some()
     }
 
     /// What the pack holds of what work `k` takes now.
@@ -394,6 +482,7 @@ impl WorkJob {
         haven: &Haven,
         body: &EntityState,
         route: &mut Route,
+        feeds: Feeds,
         tick: u32,
     ) -> Visit {
         let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
@@ -413,17 +502,27 @@ impl WorkJob {
             }
             return Visit::Go(Intent::IDLE);
         }
-        let Some((k, op, at)) = pick_work(core, haven, x, z) else {
+        let Some((k, op, at)) = pick_work(core, haven, x, z, feeds) else {
             return Visit::Fail(Why::NotFound);
         };
-        match walk(
-            core,
-            body,
-            route,
-            [at[0], at[2]],
-            WORK_REACH_M - STAND_SLACK_M,
-            tick,
-        ) {
+        let crown = core.arc.works[usize::from(k)].def.is_finale();
+        let step = if crown {
+            // Its place on the pad, drawn in to the terminal's reach.
+            let (sx, sz) = crate::agent::crown::spot(core.player_id);
+            let by = (sx * 0.5, sz * 0.5);
+            self.climb.step(core, body, route, by, false, false, tick)
+        } else {
+            walk(
+                core,
+                body,
+                route,
+                [at[0], at[2]],
+                WORK_REACH_M - STAND_SLACK_M,
+                false,
+                tick,
+            )
+        };
+        match step {
             Some(Ok(intent)) => Visit::Go(intent),
             Some(Err(why)) => Visit::Fail(why),
             None => {
@@ -433,9 +532,56 @@ impl WorkJob {
                 if (feet - at[1]).abs() > WORK_REACH_M {
                     return Visit::Fail(Why::Stuck);
                 }
-                let arg = if op == OP_DEPOSIT { ARG_ALL } else { 0 };
+                let arg = match (op, feeds) {
+                    (OP_DEPOSIT, Feeds::CrownFirst(Some(line))) if crown => line,
+                    (OP_DEPOSIT, _) => ARG_ALL,
+                    _ => 0,
+                };
                 Visit::Arc { op, target: k, arg }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sim_core::gather::ItemStack;
+    use sim_core::works::NO_UNLOCK;
+
+    #[test]
+    fn a_purchase_is_no_more_than_goes_in_the_pack() {
+        let mut core = Box::new(ClientCore::new(1, 1, 0));
+        for (i, name, stack_max) in [(1, JUNK, 1000), (2, "Corn", 20), (3, "Rock", 1)] {
+            let row = protocol::ItemRow {
+                stack_max,
+                ..protocol::ItemRow::EMPTY
+            };
+            core.catalog.set(i, name.as_bytes(), row).unwrap();
+        }
+        core.catalog.count = 4;
+        core.vend.offers[0] = sim_core::vend::VendOffer {
+            vendor: 0,
+            pay: 1,
+            pay_n: 3,
+            get: 2,
+            get_n: 4,
+            unlock: NO_UNLOCK,
+        };
+        core.vend.count = 1;
+        let stack = |item, count| ItemStack {
+            item,
+            count,
+            ..ItemStack::EMPTY
+        };
+        assert_eq!(junk_for(&core, &[(2, 9), (3, 1)]), Some((1, 9)));
+        assert_eq!(junk_for(&core, &[(3, 1)]), None);
+        core.inv[..INV_SLOTS].fill(stack(3, 1));
+        core.inv[0] = stack(1, 100);
+        assert_eq!(trade_for(&core, 2, false), None, "a full pack");
+        core.inv[1] = stack(2, 10);
+        assert_eq!(trade_for(&core, 2, false), Some((0, 2)));
+        core.inv[2] = ItemStack::EMPTY;
+        assert_eq!(trade_for(&core, 2, false), Some((0, 5)));
     }
 }

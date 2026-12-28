@@ -6,7 +6,8 @@
 # `ops/personas/<instance>.toml` (`--character`; one per village, installed
 # to /opt/gates-agents/personas). `--memory` keeps places and people for a
 # body with a mind (the leader, under `gates-village-claude.conf`); a scripted
-# body keeps none. `--scripted` makes no model
+# body keeps none, but the village keeps whom it met and who struck it, in
+# memory-village.json. `--scripted` makes no model
 # calls, so a village costs nothing but a few percent of a core. `--shift`
 # plays ON_S seconds, goes home and logs off for OFF_S, so the compound sleeps
 # the way a clan's does. Bots are named NAME-1..NAME-N, each with its own

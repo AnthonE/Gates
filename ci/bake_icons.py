@@ -444,6 +444,7 @@ ELSEWHERE = {
     "pumpkin": "crops.py",
     "pumpkin_seed": "crops.py",
     "berry_seed": "crops.py",
+    "signal": "signal_can.py",
 }
 
 # Ours, and NOT an item — so it cannot live in `OURS`, which is held equal to
@@ -479,6 +480,12 @@ OURS_UI = {
     **{s: s for s in SHAPE_STEMS},
 
     "map_player": "map_player",
+    # A supply drop on the map and the compass (`render::map`).
+    "map_drop": "map_drop",
+    "map_coffer": "map_coffer",
+    "map_plane": "map_plane",
+    "map_shop": "map_shop",
+    "map_star": "map_star",
 }
 OURS_SRC = ROOT / "ci/icons"
 

@@ -8,6 +8,7 @@
 //! costs the same wherever the body is.
 
 use client_core::core::ClientCore;
+use sim_core::ranged::ARROW_R_M;
 use sim_core::terrain::{self, Occupant, CELL_SIZE};
 use sim_core::yaw_dir;
 
@@ -88,7 +89,7 @@ pub fn find(
             while edge < EDGE_MAX_M {
                 let (x, z) = (o[0] + away[0] * edge, o[1] + away[1] * edge);
                 let y = terrain::ground(seed, island.haven, x, z) + 0.5;
-                if !island.blocks_volume(seed, x, z, y, 0.0, 0.0) {
+                if !island.blocks_volume(seed, x, z, y, ARROW_R_M, 0.0) {
                     break;
                 }
                 edge += EDGE_STEP_M;
@@ -153,7 +154,7 @@ mod tests {
                     let (x, z) = (spot[0] + ux * 0.2 * k as f32, spot[1] + uz * 0.2 * k as f32);
                     let (seed, mut island) = core.island();
                     let y = terrain::ground(seed, &haven, x, z) + HIDE_Y_M;
-                    island.blocks_volume(seed, x, z, y, 0.0, 0.0)
+                    island.blocks_volume(seed, x, z, y, ARROW_R_M, 0.0)
                 });
                 assert!(hidden, "nothing in front of {spot:?}");
                 let other = find(&mut core, me, threat, 20.0, Some(spot), None);

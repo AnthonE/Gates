@@ -48,6 +48,11 @@ fn every_landmark_crate_is_a_scatter_slot() {
             let mut k = 0;
             while let Some((x, z, _, occ)) = landmark::anchor(m, k) {
                 k += 1;
+                // One of its own may have gone down with a lab's cut.
+                let l = landmark::anchors(m.kind)[k - 1];
+                if sim_core::lab::of(m).is_some_and(|(_, lab)| !lab.keeps(l.0, l.1)) {
+                    continue;
+                }
                 want += 1;
                 let (cx, cz) = ((x / CELL_SIZE) as i32, (z / CELL_SIZE) as i32);
                 let s = terrain::scatter(seed, &table, &haven, cx, cz);

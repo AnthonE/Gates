@@ -19,7 +19,7 @@ use sim_core::build::{
     SHAPE_TRI_FOUNDATION, SHAPE_TRI_ROOF, SHAPE_WALL, SHAPE_WINDOW,
 };
 use sim_core::combat::{
-    AmmoDef, ArmorDef, CombatContent, MeleeDef, RangedDef, ThrowDef, NO_MAG, WEAR_NONE,
+    AmmoDef, ArmorDef, CombatContent, HurlDef, MeleeDef, RangedDef, ThrowDef, NO_MAG, WEAR_NONE,
 };
 use sim_core::craft::{
     CraftContent, RecipeDef, STATION_FURNACE, STATION_NONE, STATION_WORKBENCH1, STATION_WORKBENCH2,
@@ -75,11 +75,31 @@ pub fn container_index(name: &str) -> Option<usize> {
         "roadsign" => sim_core::loot::LOOT_ROADSIGN,
         "food" => sim_core::loot::LOOT_FOOD,
         "vault" => sim_core::loot::LOOT_VAULT,
+        "supply" => sim_core::loot::LOOT_SUPPLY,
+        "star" => sim_core::loot::LOOT_STAR,
         _ => return None,
     })
 }
 
 /// Gatherable index (`sim_core::gather::node_index`) of each archetype.
+fn species_of(id: &str) -> Result<u8, String> {
+    use sim_core::mob::{MOB_CARRIER, MOB_LURCHER, MOB_STAG, MOB_STRAY, MOB_WARDEN};
+    Ok(match id {
+        "mob.pig" => MOB_PIG,
+        "mob.wolf" => MOB_WOLF,
+        "mob.stag" => MOB_STAG,
+        "mob.stray" => MOB_STRAY,
+        "mob.carrier" => MOB_CARRIER,
+        "mob.lurcher" => MOB_LURCHER,
+        "mob.warden" => MOB_WARDEN,
+        other => {
+            return Err(format!(
+                "bake: mobs names species `{other}`, which the sim has no roster kind for"
+            ))
+        }
+    })
+}
+
 fn node_slot(a: NodeArchetype) -> usize {
     let o = match a {
         NodeArchetype::Stump => return sim_core::gather::STUMP_NODE,
@@ -106,6 +126,11 @@ fn node_slot(a: NodeArchetype) -> usize {
 pub const EXTRACT_UNLOCK: &str = "unlock.extraction";
 /// The coin that leaves through it.
 pub const EXTRACT_COIN: &str = "item.junk";
+/// The longest work name and unlock display name the wire carries
+/// (`protocol::WORK_NAME_BYTES`, `UNLOCK_NAME_BYTES`): past either, the
+/// work's row is refused there and no client ever hears of it.
+pub const WORK_NAME_BYTES: usize = 20;
+pub const UNLOCK_NAME_BYTES: usize = 16;
 
 /// The fel tier a bred brain starts driving in when its row does not say
 /// (`mobs.toml` `genome_tier`): act II's wolves are bred, wipe day's are not.
@@ -330,6 +355,38 @@ impl Content {
             }
             cc.recipes[idx] = def;
         }
+        // `bake_building`'s posture: validated to 1..=100 already, refused
+        // here anyway for a fixture that never ran the validator.
+        cc.repair_pct = u16::try_from(self.balance.globals.item_repair_cost_pct)
+            .ok()
+            .filter(|&p| p <= 100)
+            .ok_or_else(|| {
+                format!(
+                    "bake: item_repair_cost_pct {} is past 100",
+                    self.balance.globals.item_repair_cost_pct
+                )
+            })?;
+        let mut rows = cc.charges.iter_mut();
+        for i in &self.items {
+            let Some(cell) = &i.charged_by else { continue };
+            let row = rows.next().ok_or_else(|| {
+                format!(
+                    "bake: `{}` is one charged item past the sim's {}",
+                    i.id,
+                    sim_core::limits::MAX_CHARGED
+                )
+            })?;
+            *row = sim_core::craft::ChargeDef {
+                gear: self.item_index(&i.id).expect("own id resolves"),
+                cell: self
+                    .item_index(cell)
+                    .ok_or_else(|| format!("bake: `{}` charged by unknown `{cell}`", i.id))?,
+                points: u16::try_from(i.condition_max * i.charge_pct / 100)
+                    .ok()
+                    .filter(|&p| p > 0)
+                    .ok_or_else(|| format!("bake: `{}` charge_pct {}", i.id, i.charge_pct))?,
+            };
+        }
         Ok(cc)
     }
 
@@ -511,6 +568,7 @@ impl Content {
                     DeployArchetype::Bag => ARCH_BAG,
                     DeployArchetype::Hearth => ARCH_HEARTH,
                     DeployArchetype::Box => ARCH_BOX,
+                    DeployArchetype::BoxLarge => sim_core::deploy::ARCH_BOX_LARGE,
                     DeployArchetype::Fire => ARCH_FIRE,
                     DeployArchetype::Furnace => ARCH_FURNACE,
                     DeployArchetype::Workbench => ARCH_WORKBENCH,
@@ -522,6 +580,7 @@ impl Content {
                     DeployArchetype::Workbench3 => ARCH_WORKBENCH3,
                     DeployArchetype::WindowBars => ARCH_WINDOW_BARS,
                     DeployArchetype::GarageDoor => ARCH_GARAGE_DOOR,
+                    DeployArchetype::DoubleDoor => sim_core::deploy::ARCH_DOUBLE_DOOR,
                     DeployArchetype::WindowGlass => sim_core::deploy::ARCH_WINDOW_GLASS,
                     DeployArchetype::WindowShutter => sim_core::deploy::ARCH_WINDOW_SHUTTER,
                     DeployArchetype::Barricade => sim_core::deploy::ARCH_BARRICADE,
@@ -531,6 +590,7 @@ impl Content {
                     DeployArchetype::BarricadeBarbed => sim_core::deploy::ARCH_BARRICADE_BARBED,
                     DeployArchetype::FloorSpikes => sim_core::deploy::ARCH_FLOOR_SPIKES,
                     DeployArchetype::Rug => sim_core::deploy::ARCH_RUG,
+                    DeployArchetype::Ladder => sim_core::deploy::ARCH_LADDER,
                     DeployArchetype::Catcher => sim_core::deploy::ARCH_CATCHER,
                     DeployArchetype::Generator => sim_core::deploy::ARCH_GENERATOR,
                     DeployArchetype::Solar => sim_core::deploy::ARCH_SOLAR,
@@ -811,7 +871,9 @@ impl Content {
                     w.id, w.range_m
                 )
             })?;
-            if reach_cm == 0 {
+            // A grenade with none is thrown and never planted.
+            let thrown_only = w.kind == WeaponKind::Throwable && w.throw.is_some();
+            if reach_cm == 0 && !thrown_only {
                 return Err(format!("bake: `{}` has no reach", w.id));
             }
             let structure = u16::try_from(w.structure)
@@ -821,6 +883,25 @@ impl Content {
             }
             let damage = u16::try_from(w.damage)
                 .map_err(|_| format!("bake: `{}` damage {} overflows u16", w.id, w.damage))?;
+            // The spear's throw, or a grenade's, in the round's units (`bake_ammo`):
+            // `validate` held every number to what the sim can fly.
+            if let Some(t) = &w.throw {
+                let rate2 = TICK_HZ * TICK_HZ;
+                let hurl = HurlDef {
+                    speed_mmpt: u16::try_from(t.speed_mps * 1000 / TICK_HZ)
+                        .map_err(|_| format!("bake: `{}` throw speed overflows u16", w.id))?,
+                    drop_mmpt2: u16::try_from((t.drop_mps2 * 1000 + rate2 / 2) / rate2)
+                        .map_err(|_| format!("bake: `{}` throw drop overflows u16", w.id))?,
+                    damage: u16::try_from(t.damage)
+                        .map_err(|_| format!("bake: `{}` throw damage overflows u16", w.id))?,
+                    windup_ticks: u8::try_from(u64::from(t.windup_ms) * u64::from(TICK_HZ) / 1000)
+                        .map_err(|_| format!("bake: `{}` throw windup overflows a byte", w.id))?,
+                };
+                if hurl.speed_mmpt == 0 || hurl.damage == 0 || hurl.windup_ticks == 0 {
+                    return Err(format!("bake: `{}` throws nothing", w.id));
+                }
+                cc.hurl[idx] = hurl;
+            }
             if w.kind == WeaponKind::Throwable {
                 // Seconds → ticks, the reach column's treatment: the
                 // division lives here so the sim reads an integer it never
@@ -2364,7 +2445,13 @@ impl Content {
         for it in &self.items {
             if let Some(i) = self.item_index(&it.id) {
                 let w = crate::balance::worth_minutes(self, &it.id) * 100.0;
-                out[i as usize] = w.round().clamp(0.0, u32::MAX as f64) as u32;
+                // What a kiosk sells rounds down, or the rounding itself
+                // would make buying it pay.
+                let w = match crate::balance::kiosk_price(self, &it.id) {
+                    Some(_) => (w + 1e-6).floor(),
+                    None => w.round(),
+                };
+                out[i as usize] = w.clamp(0.0, u32::MAX as f64) as u32;
             }
         }
         out
@@ -2383,6 +2470,13 @@ impl Content {
                 ids.len()
             ));
         }
+        for (id, name) in ids.iter().zip(self.bake_unlock_names()) {
+            if name.len() > UNLOCK_NAME_BYTES {
+                return Err(format!(
+                    "arc: `{id}` shows as `{name}`, over {UNLOCK_NAME_BYTES} bytes"
+                ));
+            }
+        }
         if self.works.len() > MAX_WORKS {
             return Err(format!(
                 "arc: {} works, the sim holds {MAX_WORKS}",
@@ -2395,6 +2489,9 @@ impl Content {
         let a = &self.arc;
         if a.quiet_burn_pct > 100 || a.busy_players < a.quiet_players {
             return Err("arc: quiet_burn_pct is 0..=100 and busy_players ≥ quiet_players".into());
+        }
+        if !(24..=2160).contains(&a.wipe_hours) {
+            return Err("arc: wipe_hours is 24..=2160".into());
         }
         let mut wc = WorksContent::EMPTY;
         wc.quiet_players = a.quiet_players;
@@ -2409,18 +2506,21 @@ impl Content {
             }
         };
         for (k, w) in self.works.iter().enumerate() {
-            if !w.id.starts_with("work.") || w.name.is_empty() || w.name.len() > 24 {
+            if !w.id.starts_with("work.") || w.name.is_empty() || w.name.len() > WORK_NAME_BYTES {
                 return Err(format!(
-                    "arc: work {k}: id must start `work.`, name 1..=24 bytes"
+                    "arc: work {k}: id must start `work.`, name 1..={WORK_NAME_BYTES} bytes"
                 ));
             }
             if !(1..=4).contains(&w.act) {
                 return Err(format!("arc: {}: act is 1..=4", w.id));
             }
-            if w.opens_hour > w.fallback_hour || w.fallback_hour > 24 * 90 {
+            if w.opens_hour > w.fallback_hour {
+                return Err(format!("arc: {}: opens_hour ≤ fallback_hour", w.id));
+            }
+            if w.fallback_hour > a.wipe_hours {
                 return Err(format!(
-                    "arc: {}: opens_hour ≤ fallback_hour ≤ 90 days",
-                    w.id
+                    "arc: {}: falls back at hour {}, after the {}-hour wipe",
+                    w.id, w.fallback_hour, a.wipe_hours
                 ));
             }
             if w.countdown_hours > w.fallback_hour - w.opens_hour {
@@ -2466,6 +2566,7 @@ impl Content {
                 opens_at: w.opens_hour as u64 * hour,
                 fallback_at: w.fallback_hour as u64 * hour,
                 countdown: w.countdown_hours as u64 * hour,
+                ends: false,
                 floor: code(&w.floor_unlock, &w.id)?,
                 ceiling: code(&w.ceiling_unlock, &w.id)?,
                 fuel,
@@ -2492,8 +2593,66 @@ impl Content {
                     need: s.count,
                 };
             }
+            if def.is_finale() {
+                if def.countdown != def.fallback_at - def.opens_at
+                    || def.fuel_max > 0
+                    || (def.floor, def.ceiling)
+                        != (sim_core::works::NO_UNLOCK, sim_core::works::NO_UNLOCK)
+                    || w.convoy_carriers > 0
+                {
+                    return Err(format!(
+                        "arc: {}: act 4 is the finale: countdown_hours is its whole window, \
+                         and it has no tank, unlock or convoy",
+                        w.id
+                    ));
+                }
+                if self.works[..k].iter().any(|o| o.act == w.act) {
+                    return Err(format!("arc: {}: one finale ends a wipe", w.id));
+                }
+            }
             wc.defs[k] = def;
+            if w.convoy_carriers > 0 || w.convoy_minutes > 0 {
+                if w.convoy_carriers == 0
+                    || w.convoy_carriers as usize > sim_core::limits::MAX_CONVOY
+                    || !(1..=24 * 60).contains(&w.convoy_minutes)
+                {
+                    return Err(format!(
+                        "arc: {}: a convoy is 1..={} carriers every 1..=1440 minutes",
+                        w.id,
+                        sim_core::limits::MAX_CONVOY
+                    ));
+                }
+                if w.act <= 2 || wc.convoy_work != sim_core::works::NO_CONVOY {
+                    return Err(format!(
+                        "arc: {}: convoys feed one work, the war effort past act II",
+                        w.id
+                    ));
+                }
+                wc.convoy_work = k as u8;
+                wc.convoy_carriers = w.convoy_carriers;
+                wc.convoy_every = w.convoy_minutes as u64 * 60 * TICK_HZ as u64;
+            }
         }
+        let s = &self.seal;
+        let ticks = |m: u32| (1..=600).contains(&m).then(|| m * 60 * TICK_HZ);
+        wc.seal = match (
+            u16::try_from(s.hp),
+            ticks(s.open_minutes),
+            ticks(s.mend_minutes),
+        ) {
+            (Ok(hp), Some(open_ticks), Some(mend_ticks)) if hp > 0 => sim_core::lab::SealDef {
+                hp,
+                open_ticks,
+                mend_ticks,
+            },
+            _ => {
+                return Err(format!(
+                    "arc: [seal] hp {} for {} min, mending in {}: hp is 1–65535 and each \
+                     span 1–600 minutes",
+                    s.hp, s.open_minutes, s.mend_minutes
+                ))
+            }
+        };
         wc.count = self.works.len() as u8;
         for (i, e) in self.arc_effects.iter().enumerate() {
             let unlock = self
@@ -2722,7 +2881,7 @@ impl Content {
         Ok(lc)
     }
 
-    /// `text` with each `{mech.x}` hole checked and removed.
+    /// `text` with each `{mech.x}` or `{last.crown}` hole checked and removed.
     fn strip_holes(&self, what: &str, text: &str) -> Result<String, String> {
         let mut out = String::new();
         let mut rest = text;
@@ -2732,7 +2891,7 @@ impl Content {
                 .find('}')
                 .ok_or_else(|| format!("arc: {what}: an unclosed `{{`"))?;
             let name = &rest[open + 1..open + close];
-            if !self.mechanisms.iter().any(|m| m.id == name) {
+            if name != LAST_CROWN && !self.mechanisms.iter().any(|m| m.id == name) {
                 return Err(format!("arc: {what}: `{{{name}}}` names no mechanism"));
             }
             rest = &rest[open + close + 1..];
@@ -2798,6 +2957,9 @@ impl Content {
             "burning" => When::Burning(work()?),
             "embers" => When::Embers(work()?),
             "counting" => When::Counting(work()?),
+            "took" => When::Last(work()?, LastCrown::Took),
+            "empty" => When::Last(work()?, LastCrown::Empty),
+            "dark" => When::Last(work()?, LastCrown::Dark),
             "holds" => When::Holds(unlock()?),
             "lacks" => When::Lacks(unlock()?),
             "gift" => When::Gift(match arg {
@@ -2900,6 +3062,8 @@ impl Content {
             inscriptions: self.inscriptions.iter().map(|i| i.text.clone()).collect(),
             mech_ids: self.mechanisms.iter().map(|m| m.id.clone()).collect(),
             mech_names: self.mechanisms.iter().map(|m| m.name.clone()).collect(),
+            last: LastCrown::None,
+            last_crown: "NOBODY YET".into(),
         })
     }
 
@@ -2952,6 +3116,60 @@ impl Content {
             gap_ticks: ms_ticks(h.burst_gap_ms)?,
             // Centimetres per 10 m is millimetres per metre.
             spread_pm: h.spread_cm_per_10m as u16,
+        })
+    }
+
+    /// The announced things (`[airdrop]`, `[coffer]`, `[star]`), in ticks, each inert
+    /// for a set without its table. Validate bounded every number.
+    pub fn bake_beacons(&self) -> Result<sim_core::beacon::BeaconDef, String> {
+        let table = |name: &str| {
+            container_index(name)
+                .map(|i| i as u8)
+                .ok_or_else(|| format!("mobs.toml: no container `{name}`"))
+        };
+        let seconds = |s: u32| s as u64 * TICK_HZ as u64;
+        let mut def = sim_core::beacon::BeaconDef::INERT;
+        if let Some(k) = &self.coffer {
+            def.coffer = sim_core::beacon::CofferDef {
+                count: seconds(k.count_minutes * 60),
+                rest: seconds(k.rest_minutes * 60),
+                container: table(&k.container)?,
+                rolls: k.rolls as u8,
+            };
+        }
+        if let Some(s) = &self.star {
+            def.star = sim_core::beacon::StarDef {
+                nights: s.one_night_in,
+                unlock: self
+                    .unlock_code(&s.unlock)
+                    .ok_or_else(|| format!("star: no work unlocks `{}`", s.unlock))?,
+                container: table(&s.container)?,
+            };
+        }
+        let Some(a) = &self.airdrop else {
+            return Ok(def);
+        };
+        Ok(sim_core::beacon::BeaconDef {
+            signal: self
+                .item_index(&a.signal)
+                .ok_or_else(|| format!("airdrop: `{}` is not an item", a.signal))?,
+            signal_lock: seconds(a.signal_lock_seconds),
+            first: seconds(a.first_minutes * 60),
+            every: seconds(a.every_minutes * 60),
+            jitter: seconds(a.jitter_minutes * 60),
+            lock: seconds(a.lock_seconds),
+            keep: seconds(a.mark_minutes * 60),
+            min_awake: a.min_awake as u16,
+            container: table(&a.container)?,
+            early_container: table(&a.early_container)?,
+            early_rolls: a.early_rolls as u8,
+            until_unlock: self.unlock_code(&a.until_unlock).ok_or_else(|| {
+                format!(
+                    "airdrop: waits for `{}`, which no work unlocks",
+                    a.until_unlock
+                )
+            })?,
+            ..def
         })
     }
 
@@ -3084,16 +3302,7 @@ impl Content {
             let Some(text) = &m.genome else {
                 continue;
             };
-            let kind = match m.id.as_str() {
-                "mob.pig" => MOB_PIG,
-                "mob.wolf" => MOB_WOLF,
-                "mob.stag" => sim_core::mob::MOB_STAG,
-                other => {
-                    return Err(format!(
-                        "bake: mobs names species `{other}`, which the sim has no roster kind for"
-                    ))
-                }
-            };
+            let kind = species_of(&m.id)?;
             let genome =
                 sim_core::genome::Genome::decode(sim_core::brain::WOLF_NET_PREFIX, text.as_bytes())
                     .map_err(|e| format!("bake: mob `{}` genome: {e:?}", m.id))?;
@@ -3108,16 +3317,7 @@ impl Content {
     pub fn bake_mobs(&self) -> Result<MobContent, String> {
         let mut mc = MobContent::EMPTY;
         for m in &self.mobs {
-            let which = match m.id.as_str() {
-                "mob.pig" => MOB_PIG as usize,
-                "mob.wolf" => MOB_WOLF as usize,
-                "mob.stag" => sim_core::mob::MOB_STAG as usize,
-                other => {
-                    return Err(format!(
-                        "bake: mobs names species `{other}`, which the sim has no roster kind for"
-                    ))
-                }
-            };
+            let which = species_of(&m.id)? as usize;
             if mc.defs[which].hp != 0 {
                 return Err(format!("bake: duplicate mob row for `{}`", m.id));
             }
@@ -3216,6 +3416,7 @@ impl Content {
                     .ok_or_else(|| format!("bake: mob `{}` howl cooldown overflows", m.id))?,
                 orbit_cm: m.orbit_m as i64 * 100,
                 sleep_pct: m.sleep_pct as u8,
+                ear: m.hunts_by_ear,
                 hear: sim_core::noise::Hearing {
                     gun_cm: m.hear_m.gun as i64 * 100,
                     bow_cm: m.hear_m.bow as i64 * 100,
@@ -3333,6 +3534,22 @@ pub fn station_code(s: Station) -> u8 {
 /// The longest line a speaker says or a stone holds, bytes (one event).
 pub const ARC_TEXT_BYTES: usize = 280;
 
+/// The hole a stone spells the last crown's names in ([`ArcText::last_crown`]).
+pub const LAST_CROWN: &str = "last.crown";
+
+/// What the last island's crown did (`server/src/standings.rs`'s hall).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LastCrown {
+    /// No island behind this one had its hour.
+    #[default]
+    None,
+    /// It was not fed.
+    Dark,
+    /// It went, and took nobody.
+    Empty,
+    Took,
+}
+
 /// A speaker line's condition, against the works (`sim_core::works`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum When {
@@ -3344,6 +3561,9 @@ pub enum When {
     Embers(u8),
     /// Its quota is met and it is counting down (`works::WORK_COUNTDOWN`).
     Counting(u8),
+    /// It is sealed and has yet to wake, and this is what the last island's
+    /// did (`took:`, `empty:`, `dark:`).
+    Last(u8, LastCrown),
     Holds(u8),
     Lacks(u8),
     /// A gift topic's outcome, said by [`ArcText::gift_line`] and never by
@@ -3371,17 +3591,19 @@ pub enum Gift {
 }
 
 impl When {
-    pub fn holds(&self, works: &sim_core::works::Works) -> bool {
+    pub fn holds(&self, works: &sim_core::works::Works, last: LastCrown) -> bool {
         use sim_core::works::{WORK_COUNTDOWN, WORK_LIT, WORK_OPEN, WORK_SEALED};
         let w = |k: u8| works.w.get(k as usize).copied().unwrap_or_default();
         match *self {
             When::Always => true,
-            When::Sealed(k) => w(k).state == WORK_SEALED,
+            // A finale that went dark is sealed too, and keeps when.
+            When::Sealed(k) => w(k).state == WORK_SEALED && w(k).lit_at == 0,
             When::Open(k) => w(k).state == WORK_OPEN,
             When::Lit(k) => w(k).state == WORK_LIT,
             When::Burning(k) => w(k).state == WORK_LIT && w(k).fuel > 0,
             When::Embers(k) => w(k).state == WORK_LIT && w(k).fuel == 0,
             When::Counting(k) => w(k).state == WORK_COUNTDOWN,
+            When::Last(k, did) => did == last && When::Sealed(k).holds(works, last),
             When::Holds(u) => sim_core::works::holds(works.unlocks, u),
             When::Lacks(u) => !sim_core::works::holds(works.unlocks, u),
             When::Gift(_) => false,
@@ -3414,6 +3636,10 @@ pub struct ArcText {
     pub speakers: Vec<SpeakerText>,
     /// Each inscription's text, `{mech.x}` holes and all.
     pub inscriptions: Vec<String>,
+    /// What the last crown did, and what a `{last.crown}` hole says of it in
+    /// the alphabet. The server's, from its hall.
+    pub last: LastCrown,
+    pub last_crown: String,
     pub mech_ids: Vec<String>,
     pub mech_names: Vec<String>,
 }
@@ -3425,7 +3651,7 @@ impl ArcText {
         topic
             .lines
             .iter()
-            .find(|(w, _)| w.holds(works))
+            .find(|(w, _)| w.holds(works, self.last))
             .map(|(_, s)| s.as_str())
     }
 
@@ -3450,7 +3676,8 @@ impl ArcText {
     }
 
     /// Inscription `k`'s text for this world: every `{mech.x}` replaced by
-    /// that mechanism's answer, digit by digit.
+    /// that mechanism's answer, digit by digit, and `{last.crown}` by whom
+    /// the last crown took.
     pub fn inscription(
         &self,
         k: usize,
@@ -3465,6 +3692,11 @@ impl ArcText {
             out.push_str(&rest[..open]);
             let close = rest[open..].find('}')?;
             let name = &rest[open + 1..open + close];
+            if name == LAST_CROWN {
+                out.push_str(&self.last_crown);
+                rest = &rest[open + close + 1..];
+                continue;
+            }
             let m = self.mech_ids.iter().position(|id| id == name)?;
             let def = mc.get(m)?;
             let answer = sim_core::mech::answers(salt, seed, m, def);

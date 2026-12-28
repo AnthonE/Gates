@@ -3,9 +3,7 @@
 //! over real WebTransport gathers from the inventory the shard announces.
 use server::botclient::{bot_endpoint, run_driven_bot};
 use server::explorer::Survivor;
-use server::mind::{
-    Choice, DecisionSource, Goal, Mind, MindConfig, Reason, Scripted, SourceKind, Summary,
-};
+use server::mind::{Choice, DecisionSource, Goal, Mind, MindConfig, Reason, SourceKind, Summary};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::Ordering;
@@ -124,6 +122,32 @@ fn tree_scene() -> (f32, f32) {
     panic!("fixture seed has no tree with a level approach");
 }
 
+/// Wants wood, whatever it has seen. The scripted mind would not do here: an
+/// idle body glances about while its eyes take the ground a patch a tick, and
+/// on a machine that stalls between the two it can have its back to every tree
+/// in its first look. That mind then explores for the whole run.
+struct Woodcutter;
+impl DecisionSource for Woodcutter {
+    fn kind(&self) -> SourceKind {
+        SourceKind::External
+    }
+    fn decide(&mut self, s: &Summary) -> Result<Choice, String> {
+        let goal = [Goal::GatherWood, Goal::Explore]
+            .into_iter()
+            .find(|g| s.offers(*g))
+            .unwrap_or(Goal::Wait);
+        Ok(Choice {
+            goal,
+            confidence: 1.0,
+            reason: Reason::from_text("test: wood"),
+            input_tokens: 0,
+            output_tokens: 0,
+            say: server::mind::Say::Quiet,
+            code: None,
+        })
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_survivor_gathers_over_real_webtransport_from_announced_inventory() {
     let content = content::Content::load_dir(
@@ -141,7 +165,7 @@ async fn a_survivor_gathers_over_real_webtransport_from_announced_inventory() {
     .await
     .unwrap();
     let endpoint = bot_endpoint().unwrap();
-    let mut bot = Survivor::new(Mind::new(Scripted::default(), MindConfig::default()).unwrap());
+    let mut bot = Survivor::new(Mind::new(Woodcutter, MindConfig::default()).unwrap());
     let result = run_driven_bot(
         &endpoint,
         shard.local_addr,

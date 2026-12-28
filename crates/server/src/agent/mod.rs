@@ -20,7 +20,12 @@
 //! the watchdog that ends a goal whose body will not move ([`wedge`]), and
 //! the stairs between a base's floors ([`floors`]), and the clan it may
 //! belong to: its crew, its job in it and its guild ([`society`]), and the
-//! crew's vending machine ([`shop`]).
+//! crew's vending machine ([`shop`]), and what a goal that came to
+//! nothing looked like, for a bug report ([`trace`]). [`greet`] is what it
+//! says to a person it does not know, [`crown`] its part in the last day,
+//! [`news`] what the island was told, [`convoy`] a convoy walked in or waited
+//! for, [`claim`] a crate everybody was told of, and [`outing`] when the
+//! scripted policy goes out for either or stays in.
 //! `explorer.rs` stays the orchestrator; these modules never drain
 //! `ClientCore`'s event rings — `Survivor::event_with` is the one reader
 //! and hands them facts.
@@ -31,21 +36,29 @@
 
 pub mod aim;
 pub mod build;
+pub mod claim;
 pub mod combat;
+pub mod company;
+pub mod convoy;
 pub mod cover;
+pub mod crown;
 pub mod defend;
 pub mod doors;
 pub mod far;
 pub mod floors;
 pub mod gate;
+pub mod greet;
 pub mod hands;
 pub mod home;
 pub mod intent;
+pub mod ladder;
 pub mod loadout;
 pub mod lock;
 pub mod loot;
 pub mod lore;
+pub mod news;
 pub mod orders;
+pub mod outing;
 pub mod oven;
 pub mod plan;
 pub mod raid;
@@ -55,6 +68,8 @@ pub mod site;
 pub mod society;
 pub mod stash;
 pub mod supply;
+pub mod trace;
 pub mod tracks;
+pub mod voices;
 pub mod wedge;
 pub mod wiki;

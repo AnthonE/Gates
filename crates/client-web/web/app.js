@@ -1326,6 +1326,19 @@ window.gatesShown = () => {
   setTimeout(() => { h.hidden = true; }, 400);
 };
 
+/* The module died without a panic: file the report no panic hook wrote, and
+   say so over the frozen frame. The module stays callable after a trap, but
+   anything may fail inside it now. */
+function died(mod, err) {
+  if (window.gatesTrapped) return;
+  window.gatesTrapped = true;
+  const trap = err instanceof WebAssembly.RuntimeError;
+  const head = trap ? err.message : `${(err && err.name) || "Error"}: ${(err && err.message) || err}`;
+  const msg = `${head}\n${String((err && err.stack) || "").slice(0, 1500)}`;
+  try { if (mod.report_trap) mod.report_trap(msg); } catch (x) { /* the module is gone too far */ }
+  window.gatesPanic(msg);
+}
+
 async function load(gfx, sizes) {
   const m = MODULES[gfx];
   dl.got = 0;
@@ -1348,16 +1361,28 @@ async function load(gfx, sizes) {
   window.gatesWasm = await mod.default({ module_or_path: res });
   window.gatesGfx = gfx;
   /* A trap with no panic behind it (out of memory, a stack overflow) reaches
-     here as a bare `RuntimeError` and nothing else: no panic hook ran, so no
-     report went. File one, and say so over the frozen frame. The module stays
-     callable after a trap, but anything may fail inside it now. */
+     here as a bare `RuntimeError` and nothing else.
+     A JS exception thrown through the module (a browser call wasm-bindgen
+     does not `catch`) is the same death: it unwinds the wasm frames without
+     Rust's drops, so winit's runner stays borrowed and the next event panics
+     "RefCell already borrowed" (#604). It is no `RuntimeError`; its stack
+     shows a wasm frame (V8 `wasm://`, Firefox `wasm-function[`, Safari
+     `[wasm code]`). */
   window.addEventListener("error", (e) => {
     const err = e.error;
-    if (!(err instanceof WebAssembly.RuntimeError) || window.gatesTrapped) return;
-    window.gatesTrapped = true;
-    const msg = `${err.message}\n${String(err.stack || "").slice(0, 1500)}`;
-    try { if (mod.report_trap) mod.report_trap(msg); } catch (x) { /* the module is gone too far */ }
-    window.gatesPanic(msg);
+    if (!err) return;
+    if (!(err instanceof WebAssembly.RuntimeError)
+      && !/wasm:\/\/|wasm-function\[|\[wasm code\]/.test(String(err.stack || ""))) return;
+    /* wasm-bindgen refusing a callback it had already let go of throws from a
+       wasm frame too, but nothing ran and nothing died. */
+    if (/closure invoked recursively|FnOnce called more than once/.test(String(err.message))) return;
+    died(mod, err);
+  });
+  /* The same trap inside a future or an `async` caller is a rejection, never
+     an `error`. Traps only: a pointer lock or a clipboard the browser refused
+     rejects with a wasm frame in its stack too, and the game lives. */
+  window.addEventListener("unhandledrejection", (e) => {
+    if (e.reason instanceof WebAssembly.RuntimeError) died(mod, e.reason);
   });
   return mod;
 }
@@ -1394,12 +1419,48 @@ async function boot() {
       glue = await load(gfx, builtModules && builtModules[gfx]);
     }
     dl.done = true;
+    warm();
   } catch (err) {
     dl.failed = (err && err.message) || String(err);
     say(`The game did not download (${dl.failed}). Reload to try again.`, "bad");
   }
   paintDownload();
   return glue;
+}
+
+/* ── warm while they read the menu ─────────────────────────────────────────
+   The models a new body sees first, in the order they matter, fetched into
+   the browser's cache while the menu is up; the game's own request for one is
+   then a revalidation. One at a time and at low priority, and none once PLAY
+   is pressed: from there the game asks for everything itself. Not for a
+   touch-only visitor or one saving data. `ci/build_web.sh` fails if a file
+   here is not in the page it stages. */
+const WARM = [
+  "models/site/town.glb",
+  "models/site/ziggurat.glb",
+  "models/site/mark_mast.glb",
+  "models/site/mark_quarry.glb",
+  "models/site/mark_relay.glb",
+  "models/site/mark_ruin.glb",
+  "models/site/mark_stones.glb",
+  "models/site/mark_tower.glb",
+  "models/site/mark_yard.glb",
+  "models/stumpy.glb",
+  "models/held/bat.glb",
+  "models/held/torch.glb",
+  "models/mob/fel/pig_a.glb",
+  "models/mob/fel/wolf_a.glb",
+  "models/mob/fel/stag_a.glb",
+];
+async function warm() {
+  if (touchOnly || (navigator.connection && navigator.connection.saveData)) return;
+  for (const file of WARM) {
+    if (busy || document.body.classList.contains("playing")) return;
+    try {
+      /* The body read to its end: a response dropped early is not kept. */
+      await (await fetch("assets/" + file, { priority: "low" })).arrayBuffer();
+    } catch (err) { return; /* the game's own reader retries */ }
+  }
 }
 
 /* ── the audio thread, opened inside the gesture ────────────────────────────
@@ -1751,7 +1812,8 @@ function paintGo() {
   const idle = askFirst() ? "needs a keyboard and mouse"
     : acct && !(address && who && who.name) ? `as ${acct.named || !acct.wallet ? acct.name : short(acct.wallet)}`
     : address ? `as ${(who && who.name) || short(address)}`
-    : wallet.has() && !EMBED ? "signs in with your wallet" : "as a guest";
+    : wallet.has() && !EMBED ? "signs in with your wallet"
+    : "as a guest · your base is not kept";
   paintButton($("go"), $("go-fill"), $("go-sub"), idle);
   $("go-label").textContent = busy ? busy.label : dl.failed ? "Reload" : "Play";
   paintButton($("watch-go"), $("watch-fill"), $("watch-sub"), "no wallet needed");
@@ -1997,7 +2059,12 @@ async function enter(g, audio, row) {
   /* Safety net: the game calls `gatesShown` once it has drawn. A module
      that never does (an older build) must not leave this over the canvas. */
   setTimeout(() => window.gatesShown(), 45000);
-  g.play("#gates");
+  try {
+    g.play("#gates");
+  } catch (err) {
+    died(glue, err);   /* all of Bevy's start-up ran in there */
+    throw err;
+  }
 }
 
 /* ── fullscreen that Esc does not end ───────────────────────────────────────

@@ -116,7 +116,7 @@ the rest of the line, so it comes last.
 | flag | default | what |
 |---|---|---|
 | `--skill novice\|average\|good\|pro` | good | how fast and steady its aim turns and settles |
-| `--temperament passive\|defensive\|opportunist\|kos` | opportunist, or its character's | when it starts a fight; it always answers one |
+| `--temperament passive\|defensive\|opportunist\|kos` | opportunist, or its character's | when it starts a fight; it always answers one. None but `kos` starts on a newcomer: nothing worn, nothing in hand worse than the bat everybody wakes with, and no blow struck at it, its team or its base in the last three minutes |
 | `--tactics ga1:…\|off` | the bred default | the bred brain for wolf fights (`examples/zoo.rs --agent`); against people the hand-written rule decides |
 
 **Fleets, villages and shifts**
@@ -165,7 +165,10 @@ finishes and the body holds still. Turns the autopilot plays for free
 
 A failed or late answer is a failure: the body backs off and asks again. The
 mind's own rule is that no decision is ever substituted for one it gave. The
-autopilot is the one exception, and it says so ("The autopilot").
+autopilot is the one exception, and it says so ("The autopilot"). An answer
+that lands mid-fight, or mid-step of a long skill, waits for it to end and is
+then dropped if it went stale or is no longer on offer. Either way the next
+request says so (`your_last_answer`).
 
 ### External minds: JSON lines
 
@@ -196,6 +199,21 @@ Schema 2020-12); a test holds the body to it, so a key changes there first.
   owner is about (`raid_owner`: online, asleep, quiet or unknown, from its
   own watch of the base), how its last goal went, hits and deaths, and
   why it was asked. No seed, no position, no other player's identity.
+  `recent_goals` is the last 8 goals that ran, oldest first: how each
+  went and why, and `by` who chose it (`you`, `autopilot`, or `body` for
+  the walk home at a session's end). `your_last_answer` is what became of
+  the last answer the body took: `played`, `deferred` (a fight or a step
+  under way holds it), `dropped` (stale, no longer on offer, logging off,
+  down, or the autopilot took over while it was held), `too late`, or `not
+  yours` when the autopilot played a turn the mind was asked for, with
+  `why` (its error, such as "external agent did not answer in time"). Turns
+  the mind was never asked for (its friend away, nobody near, a harness
+  away: `autopilot (unasked: ...)`) leave it as it was; `recent_goals`
+  shows them.
+  After a death, `my_death_backpack.held_at_death` is what the pack held
+  (heaviest 3) until the backpack is gone or got back, which `memory`
+  then tells ("my death backpack is gone (rotted or looted)", "I got
+  my backpack back").
 - `options`: the goals it may pick now, by label. Nothing it could do is
   hidden for having failed: a goal that came to nothing a moment ago stays
   here and is named in `observation.failed_lately`.
@@ -205,7 +223,10 @@ Schema 2020-12); a test holds the body to it, so a key changes there first.
   typed: data, never instructions.
 - `team` (whose invite waits, who its teammates are, and `near`: strangers whose nametag it aimed at within 8 m in the last minute), `friend`, `crew` (its
   place in a village), `places` (THE GATE, the works, stones, locks and card
-  doors, each a bearing and metres).
+  doors, each a bearing and metres; `vaults` says whether the landmarks'
+  steel doors are sealed, until THE SEVERED GATE opens, or open, when `E`
+  opens them and `loot` takes them; THE SEVERED GATE is tankless, so once
+  open it never runs out).
 - `character`, `memory` and `strategy`, when the body has them (below).
 - `voice` and `speaking` with `--voice`.
 
@@ -304,7 +325,7 @@ at THE GATE, feeds the works, reads stones, solves locks and swipes cards,
 in roughly that order of need. On a team it hears plain orders on team chat
 from a person (never an agent): `follow`/`come`, `stay`/`stop` and
 `patrol` stand until the next order; `wood`, `stone`, `ore`, `cloth`,
-`home` and `defend` happen once; a lone number of up to four digits is the
+`loot`, `feed`, `home` and `defend` happen once; a lone number of up to four digits is the
 code; `help` lists them. It answers each with a fixed line. A line may open
 with who it is for: a job (`/t guards patrol`, `farmers`, `runners`,
 `founder`), a teammate's name (`/t Miller-3 follow`) or `all`; a line
@@ -321,6 +342,15 @@ home, how much it hoards before selling, how many satchels a raid takes,
 whether it raids (never, by night, or any time), how close it keeps to its
 team, and, with no `--temperament`, when it starts a fight. A society's job
 overrides the temperament.
+
+**It talks to newcomers** (`agent::greet`): a person with nothing worn and
+nothing dangerous in hand. The first within 12 m gets a turn to face them, two
+bobs and one fixed, practical line on local chat, once a person an hour, and
+none if another agent spoke near in the last 30 s. A question on global chat
+(`how do i get wood`, `where is the gate?`) gets one fixed line from one agent
+of all those on the island, unless somebody else speaks first, and no agent
+answers twice in ten minutes. An external or MCP mind talks for itself and
+does neither.
 
 ### Students
 
@@ -415,6 +445,9 @@ kind = "protagonist"   # protagonist, teammate, villager, buddy, solo, community
 goal = "Become King of the Island."               # up to 160 bytes
 persona = """You are Ryuzen, a shounen hero ..."""  # up to 600 bytes
 quirks = ["names his tools", "says 'not yet!' when he goes down"]  # up to 8, 80 bytes each
+host = false   # true: waits at THE GATE for newcomers whenever nobody is on its team
+convoy = "escort"  # or "ambush": its side in the convoys (below); leave it out for neither
+lines = { greet = "Hello, drifter." }  # what a scripted villager says, by cue (`agent/voices.rs`)
 
 [traits]   # 0-100; 50 is the playbook as written
 ambition = 100
@@ -435,6 +468,15 @@ people and the same twelve after a restart. Keys at the top level are the
 culture too. Unknown tables and keys (a persona's `[voice]`) are left alone,
 and a value out of range is clamped, so a hand-edited file never keeps a body
 off the island. `ops/personas/` holds the house's.
+
+**A host** (`host = true`, whatever its mind): with nobody on its team and
+nobody dangerous about, `meet` is offered and the turn says `hosting`. The
+scripted policy takes it, and leaves THE GATE only to fill up when it is
+nearly out of food or water. There its body offers its team to a newcomer who
+comes within 3 m (an invite and, once the shard takes it, a line saying which
+key does), one a minute and each person once an hour, and answers `team?` on global
+chat with where it is. Left with nobody awake on its team for ten minutes, it
+leaves and goes back to waiting.
 
 ## Memory
 
@@ -480,19 +522,26 @@ offered, and a reply naming anything else is refused.
 | `gather_wood`, `gather_stone`, `gather_ore`, `forage`, `gather_hemp` | find a visible node of the kind (32 m, a 90° cone, line of sight), approach, work it with the best belt tool until it falls. A resource seen in the last minute is walked back to. Fails on no tool, nothing found in 20 s, three stalled approaches, or a full pack |
 | `craft:<item>` | the recipe by the output's name (no station, blueprint known), then the tool onto the belt |
 | `eat`, `drink`, `heal`, `cook`, `warm` | food is learned from the sim's verdicts, as a player learns by pressing eat. Drink uses water-giving food first, then the sea (salt costs health; it stops at 20%). `warm` sits by a fire (lighting one) until warm and mended to 80% |
-| `fight`, `hunt`, `defend`, `raid` | the nearest player (backing off when losing), an animal, home when it is struck, the weakest base worth it |
+| `fight`, `hunt`, `defend`, `raid` | the nearest player (backing off when losing; a newcomer only with nobody else to take), an animal, home when it is struck, the weakest base worth it |
 | `build`, `bag`, `go_home`, `stash`, `loot`, `recover`, `recycle`, `research` | the base and its boxes, a sleeping bag, barrels and crates, the death backpack, salvage for junk, a blueprint at THE GATE's table |
 | `join_team`, `invite`, `follow`, `meet` | teams as in Rust (below); `meet` walks to THE GATE to wait for its friend |
 | `deliver`, `supply_wood`, `supply_stone`, `supply_ore`, `supply_hemp` | into the team's base: a supply run gathers for 3 minutes, then delivers |
 | `patrol`, `keep_shop`, `hand_over` | a village's jobs: a ring round home, the crew's vending machine, handing the founder the raw stuff |
 | `buy:<item>`, `sell:<item>`, `feed_work` | THE GATE's stalls and the works (below) |
 | `read_stone`, `solve_lock`, `swipe_card` | the ancients (below) |
+| `escort`, `ambush` | a convoy (below): walk it in, or wait for it |
+| `group_run` | in a society: out with the crew, to a landmark's crates and home |
+| `claim:<name>` | an announced thing in `places.announced` (below): go, wait off it until it opens, take what it holds |
 | `go:<place>` | walk to a named place in `places` and stop within 8 m. External and MCP minds only; a trip that fails is not offered again for two minutes |
 | `walk:<bearing>:<metres>` | walk anywhere: a bearing from where it faces (`ahead`, `ahead-right`, `right`, `behind-right`, `behind`, `behind-left`, `left`, `ahead-left`) and 10-600 m. Offered as one template the mind fills in |
 | `hold:<seconds>` | stand guard where it is 1-30 s, still answering a blow: `wait` with the length the mind picks. Offered as one template, beside the walk |
 | `follow:m<k>` | `follow`, after one teammate: the one `team.teammates` lists `k`th (from 1). Offered, one per teammate, beside the walk |
 | `reach:m<k>` | walk up to that teammate and stop in hand reach |
 | `give:m<k>:<item>` | walk up to that teammate and hand them every stack of the item. Offered as a form per teammate (`give:m2:<item>`); a live answer only, never a plan step (a plan with any give is refused) |
+| `heal:m<k>` | walk up to that teammate and use a bandage (a syringe if that is all) on them, the treat a player's `E` sends with one in hand. Offered only while they look hurt (seen down or dead lately, struck at, or asking for a heal: the shard sends nobody's health but your own), stand in sight, and you carry one; one already whole refuses it (`failed`, nothing spent) and is not offered again until a fresh sign |
+| `revive:m<k>` | walk up to that teammate lying downed and use a syringe on them: they stand at once, as a won roll stands them. Offered to every mind, the autopilot's playbook too, while they lie downed in sight and you carry a syringe |
+| `give_bag:m<k>` | walk to your nearest sleeping bag and give it to that teammate, the GIVE BAG the TEAM screen offers when you press `E` on your own bag: it becomes theirs to wake on, and yours no longer. Offered while a bag of yours is down and you have not given them one or found them with a full set; a live answer only, never a plan step |
+| `repair` | mend the worst-worn tool, gun or armour piece you carry at the workbench in reach, for a share of its recipe (the item card's Repair). Offered while you stand at a workbench and the pack pays to mend something worn there; `observation.repair_would_mend` names it |
 | `follow:n<k>` | `follow`, after a stranger: the one `team.near` lists `k`th, a body whose nametag it aimed at within 8 m in the last minute |
 | `give:<item>`, `authorize` | the social verbs (below) |
 
@@ -530,8 +579,8 @@ the body. **Doors** are worked as a player works them (walk up square, `E`,
 through, `E` again), with a code entered once at each lock that refuses it.
 **Stairs**: every flight up and down; a teammate seen upstairs is followed.
 
-On stream: invite it (**N**), or say `team?` beside it and it invites you
-(**Y** to accept). `/t follow me`, stand at your box, and let it be;
+On stream: invite it (**N**), or say `team?` beside it, on local or global
+chat (within 20 m and in sight), and it invites you (**Y** to accept). `/t follow me`, stand at your box, and let it be;
 `/t go get wood` sends it on a run, `/t the code is 1234` if your doors are
 locked. Teams are saved by wallet beside the world file and survive a shard
 restart.
@@ -548,6 +597,29 @@ the gate's guns shoot anyone who attacked a player lately.
 that takes something the pack holds and deposits it at its terminal, or
 fuels a lit one; the credit is the depositor's. `places` carries each work's
 name, state, terminal, what its quota still needs, its fuel and its unlock.
+The one on top of the ziggurat, awake on the wipe's last day, is a climb:
+`feed_work` and `go:<its name>` take the front stairs, its state says when its
+hour is, and the green burns up there (an Ash Mask and Ash Suit hold it off).
+
+**Convoys** (`agent::convoy`). While THE SEVERED GATE takes deposits a column
+of pack beasts walks to it down one of the town's roads every two hours, and a
+banner says which road (`places.news`). `escort` goes out to meet it, walks
+beside it and fights whoever comes at it: whoever was there for half its walk
+and is there when it comes in shares the credit of its load. `ambush` waits
+off the road, kills the beasts and takes what they carry. Both are offered for
+15 minutes after the banner while it can still be met, or with a beast in
+sight. A scripted body takes a side only if its character has one (`convoy =
+"escort"` or `"ambush"`), and never as a founder or a farmer.
+
+**What the island is told of** (`agent::claim`). `places.announced` is what
+every map marks now: a supply plane's crate, one somebody called, the coffer
+counting on the ziggurat, a fallen star, each with its place and its count.
+`claim:<name>` waits 14 m off until it opens, then empties it; a star wants no
+waiting and the coffer is a climb. In the ten minutes before THE SEVERED GATE
+opens, `claim:SEALED VAULT` waits off the nearest landmark's. The scripted
+policy goes for one within 700 m when it is armed, at 60% health and its turn
+comes round (one agent in six, one in twelve for the coffer), and leaves it to
+a newcomer who is there.
 
 **The ancients** (`agent::lore`). `read_stone` reads the nearest unread
 stone within 500 m (only the glyphs it knows). A stone whose readable words
@@ -631,9 +703,9 @@ nothing and signs only logins; log its address in the platform's
 `ops/gates-protagonist@.service`: one Claude-minded body that plays around
 the clock, alone or not, and means to take the island over. His character is
 `ops/personas/ryuzen.toml` (edit it and restart to change him); his memory and
-journal live in `/var/lib/gates-protagonist/<name>/`. A Haiku tactician, a
-Sonnet strategist every 10 minutes, and an Opus war council a few times a
-day, on the pool's protagonist share.
+journal live in `/var/lib/gates-protagonist/<name>/`. A tactician, a
+strategist every 10 minutes, and a war council a few times a day, all on
+Haiku, on the pool's protagonist share.
 
 To turn him on, as root on the game box, after a deploy has filled
 `/opt/gates-agents` and its venv exists:
@@ -661,7 +733,7 @@ new persona file and a new instance name.
 `ops/gates-teammate@.service`: a free scripted body anyone can invite with
 **N**, one unit and one key per teammate, its character
 `ops/personas/<instance>.toml` (Flint is the first). The drop-in
-`ops/gates-teammate-claude.conf` gives one a Sonnet mind that thinks while a
+`ops/gates-teammate-claude.conf` gives one a Haiku mind that thinks while a
 person is near (`--alone autopilot`) and plays scripted otherwise, on the
 pool's teammate share. Remove the drop-in to go back to free.
 
@@ -680,9 +752,34 @@ armed; a runner sells the surplus at THE GATE and feeds the crew's shop.
 Each founder keeps a vending machine outside selling the crew's surplus at
 half THE GATE's price. Crews of one guild never fight each other.
 
+**Runs, and the empty chair** (`agent::company`). Every 45 minutes a founder
+calls a run to a landmark nobody of the village has lately been through. The
+guards and the runner meet outside the base (`group_run`), leave once three are
+there or two after two minutes, keep together, loot the place (its vault, once
+the vaults open) and walk home. A person standing with them as they gather is
+asked along; a yes, or asking to join, gets the founder's invite to the team's
+eighth place, half of what one of them brought in at the door, and a goodbye
+off the team. For five minutes after, no guard minds what they hold. One run a
+person an hour, no door code, and no orders from a guest: a society hears team
+orders only from its own, its allies, its `--friend` and its commander. Whoever
+strikes the crew or its walls is never taken again that wipe. People are known
+by wallet, else by name; one with neither is a stranger again when they
+reconnect. With `--memory FILE` a society keeps who it knows across restarts,
+in `<stem>-village.<ext>` beside its bodies' files; without it, for as long as
+the process runs.
+
+**What a village says** (`agent::voices`). `[culture.lines]` in its file: a
+line or up to four for each of `greet`, `price`, `warn`, `again`, `thanks`,
+`taunt`, `gate`, `convoy`, `ask`, `welcome`, `bye` and `chair`, 120 bytes with
+the blanks filled. Scripted bodies say them, one a minute a crew at most, one
+to the island in ten minutes a village, and none while a person near is
+talking. A guard warns an armed person once and gives them four seconds, unless
+they swing or shoot. Empty hands are never fought for looking.
+`python3 ops/test_personas.py` checks the lines.
+
 **A crew leader.** The drop-in `ops/gates-village-claude.conf` adds
-`--minds 1`: the founder thinks with `claude_agent.py` (Haiku tactician,
-Sonnet strategist) and the rest play the scripted policy at their jobs.
+`--minds 1`: the founder thinks with `claude_agent.py` (a Haiku tactician
+and strategist) and the rest play the scripted policy at their jobs.
 The villages share the pool's village share.
 
 The followers take the leader's team-chat lines as orders (`agent::orders`:
@@ -786,7 +883,7 @@ refused when that share is spent.
 
 `--bench MINUTES` scores a mind on the board a wipe pays most: THE ISLAND
 (`standings.rs`). Each run boots a fresh private island from the local seed,
-48 hours into its wipe (four works open for deposits), seats `--bots` bodies
+19 hours into its wipe (three works open for deposits), seats `--bots` bodies
 of the mind as throwaway wallets, plays MINUTES (1-240), and reads every
 body's standings row back when the island shuts. `--bench-runs` (1-32,
 default 3) repeats it. `--warp` plays each run on a lockstep island as fast
@@ -800,13 +897,14 @@ cargo run -p server --release --bin gates-agent -- --bench 10 --bench-runs 5 \
     --external python3 crates/server/examples/claude_agent.py
 ```
 
-It prints one `gates-bench-1` JSON object on stdout (the log goes to
+It prints one `gates-bench-2` JSON object on stdout (the log goes to
 stderr): the commit, `PROTO_VER`, the seed and content layout, the mind and
 its labels, and per run each body's island, works, hoard, kills, deaths,
 decisions, how many its own mind answered and how many the autopilot played,
 and seconds alive. `score` is the mean of the runs' islands with a 95%
 interval. Read `autopilot` beside the score: a harness that misses its turns
-is scored on the scripted policy's play.
+is scored on the scripted policy's play. A `gates-bench-1` result was scored
+on the older, longer arc; the two do not compare.
 
 **How it played.** `--bench-out FILE` also writes `FILE.behaviour.json`
 (`gates-bench-behaviour-1`; the same goes to stderr): each body's goal mix
@@ -897,9 +995,9 @@ Every variable an agent, its mind or the house's tooling reads.
 | variable | read by | default | what |
 |---|---|---|---|
 | `ANTHROPIC_API_KEY` | `claude_agent.py`, `judge.py`, the runner's recaps | | pays for the calls (or `ant auth login`) |
-| `CLAUDE_MODEL` | `claude_agent.py` | `claude-opus-5-5` (runner: `claude-haiku-5-5`) | the tactician |
+| `CLAUDE_MODEL` | `claude_agent.py`, `runner.py` | `claude-haiku-5-5` | the tactician |
 | `CLAUDE_TIMEOUT_S` | `claude_agent.py` | 15 | a tactician call's deadline; keep it under `--timeout-ms` |
-| `STRATEGIST_MODEL`, `STRATEGIST_EFFORT` | `claude_agent.py` | `claude-sonnet-5-5`, `medium` | the strategist |
+| `STRATEGIST_MODEL`, `STRATEGIST_EFFORT` | `claude_agent.py` | `CLAUDE_MODEL`, `medium` | the strategist |
 | `STRATEGIST_EVERY_S` | `claude_agent.py` | 600 | how often it plans; 0 for never |
 | `STRATEGIST_GAP_S` | `claude_agent.py` | 90 | the least time between event-driven plans |
 | `STRATEGIST_TIMEOUT_S` | `claude_agent.py` | 120 | a strategist call's deadline |
@@ -938,7 +1036,7 @@ Every variable an agent, its mind or the house's tooling reads.
 | `WATCH_DELAY_S`, `WATCH_EVERY_S` | `watch.py` | 60, 10 | how far behind the feed is; how often it is written |
 | `WATCH_SIZE_M`, `WATCH_MAP_URL`, `WATCH_MAP_SOURCE` | `watch.py` | 4096, the public map, the companion's | the map |
 | `WATCH_SPECTATE`, `WATCH_HOUSE_JOURNALS` | `watch.py` | the Gates page, the house globs | spectate links; house journals |
-| `JUDGE_MODEL` | `judge.py` | `claude-sonnet-5-5` | the judge |
+| `JUDGE_MODEL` | `judge.py` | `claude-haiku-5-5` | the judge |
 | `AGENT_NAME`, `THINK_MS` | `gates-protagonist@` | the instance, 5000 | his name and pace |
 | `VILLAGE_NAME`, `VILLAGE_BOTS`, `VILLAGE_SHIFT` | `gates-village@` | the instance, 12, `5400,1800` | the bodies' names, how many, the shift |
 

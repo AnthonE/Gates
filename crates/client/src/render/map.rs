@@ -136,6 +136,7 @@ pub(super) const GRID_LABEL_PX: f32 = 11.0;
 
 /// Everything this screen owns.
 #[derive(Component)]
+#[require(GlobalZIndex(super::ui::SCREEN_Z))]
 pub struct MapRoot;
 
 /// The player's marker.
@@ -152,6 +153,15 @@ pub struct MateName(pub usize);
 /// The attack helicopter, placed by [`heli`] while it is over the island.
 #[derive(Component)]
 pub struct HeliMark;
+/// An announced thing's mark, for slot `i` (`sim_core::beacon`): where its
+/// crate comes down, with what it is doing under it. Placed by [`beacons`].
+#[derive(Component)]
+pub struct BeaconMark(pub usize);
+#[derive(Component)]
+pub struct BeaconText(pub usize);
+/// And its plane, while that is in the air.
+#[derive(Component)]
+pub struct PlaneMark(pub usize);
 
 /// The line above the island: which square you are in, and which way you are
 /// facing. Its own component because [`track`] rewrites it every frame — see
@@ -162,6 +172,53 @@ pub struct Readout;
 /// The marks a player put on their map (`ui::map::Pins`), kept across opens.
 #[derive(Resource, Default)]
 pub struct MapPins(pub map::Pins);
+
+/// When the marks last went to the team (`ui::map::PinShare`, v157). One
+/// session's: a new one starts from a team that has none of yours.
+#[derive(Resource, Default)]
+pub struct MapShare(pub map::PinShare);
+
+/// Your marks to your team (v157, Rust's team markers): the whole set when
+/// it changes, at most every `PIN_SHARE_S`, and again when a mate comes on
+/// awake, though the shard sends a joiner your last set itself
+/// (`ui::map::PinShare` decides).
+/// Runs on every screen the world runs under, so a mate who joins while the
+/// map is shut still gets them. The island's marks are this island's: one
+/// from another seed never goes.
+pub fn share(
+    net: Option<NonSend<Net>>,
+    world: Option<Res<WorldId>>,
+    time: Res<Time<Real>>,
+    mut pins: ResMut<MapPins>,
+    mut share: ResMut<MapShare>,
+) {
+    let (Some(net), Some(world)) = (net, world) else {
+        return;
+    };
+    if pins.0.seed() != world.seed {
+        pins.0.for_seed(world.seed);
+    }
+    let core = &net.session.core;
+    let now = time.elapsed_secs_f64();
+    let own = pins.0.wire();
+    let Some(set) = share.0.due(&own, core.team(), core.player_id, now) else {
+        return;
+    };
+    let mut buf = [0u8; protocol::MAX_STREAM_MSG_BYTES];
+    let sent = protocol::encode_action_pins(&set, &mut buf)
+        .ok()
+        .is_some_and(|len| net.session.send_action(&buf[..len]).is_ok());
+    if sent {
+        share.0.sent(set, now);
+    } else {
+        share.0.refused(now);
+    }
+}
+
+/// A new session's team has none of your marks yet.
+pub fn share_forget(mut share: ResMut<MapShare>) {
+    share.0 = map::PinShare::default();
+}
 
 /// Where the map's crosshair sits: on SCREEN (UI px), where the mouse moves
 /// it while the map is held instead of turning the view, and the island
@@ -187,6 +244,9 @@ pub struct MapCursor {
     /// `Esc` to put back. While it is `Some` the map stays up with `G` let
     /// go and the keyboard is the label's (`label`).
     typing: Option<(usize, map::PinStyle)>,
+    /// `ClientCore::team_pins_gen` as last drawn: the team's marks move
+    /// while the map is up, and the layer redraws when they do.
+    team_gen: u32,
 }
 
 /// The help line under the island; [`aim`] rewrites it while a label is
@@ -534,11 +594,12 @@ pub fn setup(
         drag: None,
         dirty: true,
         typing: None,
+        team_gen: net.session.core.team_pins_gen,
     };
     let bearing = bearing_text(look.yaw);
 
-    // The markers: the authored destinations off the memoized `Haven`, the
-    // beds and hearths off the deploy mirror, the standing death bags.
+    // The markers: the authored destinations off the memoized `Haven`, your
+    // own hearth, beds and death bag, and the island's shops.
     // Resolved on OPEN, like the paint — the marked things move on the
     // timescale of raids, not frames, so a deploy placed while the screen is
     // open waits for the next M. The player marker is the one thing `track`
@@ -547,9 +608,7 @@ pub fn setup(
     // The arc's places: every work, named, and every inscribed stone, as
     // far as their rows have arrived.
     let mut arc = map::ArcMarks::default();
-    for (_, w) in core.arc.known() {
-        arc.add_work(w.def.spot, w.name());
-    }
+    arc.add_works(&core.arc);
     for (_, s) in core.lore.known_inscriptions() {
         arc.add_stone(s.spot);
     }
@@ -563,6 +622,8 @@ pub fn setup(
         core.bags.entries(),
         core.own_bag,
         core.own_bags(),
+        // Told only to its crew.
+        (core.stock_count > 0).then_some(core.stock_addr),
         &arc,
     );
 
@@ -747,6 +808,63 @@ pub fn setup(
                         mark.insert(BackgroundColor(HELI_INK));
                     }
                 }
+                // The announced things: each slot's crate and its plane,
+                // [`beacons`]' to place and show.
+                for i in 0..sim_core::limits::MAX_BEACONS {
+                    let (stem, [r, g, b]) = crate::ui::beacon::icon(i);
+                    let ink = Color::srgb(r, g, b);
+                    let mut mark = frame.spawn((
+                        BeaconMark(i),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            width: Val::Px(DROP_PX),
+                            height: Val::Px(DROP_PX),
+                            margin: UiRect::all(Val::Px(-DROP_PX * 0.5)),
+                            ..default()
+                        },
+                        Visibility::Hidden,
+                    ));
+                    if let Some(h) = icons.and_then(|i| i.glyph(stem)) {
+                        mark.insert(ImageNode::new(h).with_color(ink));
+                    } else {
+                        mark.insert(BackgroundColor(ink));
+                    }
+                    mark.with_children(|mark| {
+                        mark.spawn((
+                            BeaconText(i),
+                            TextLayout::new_with_no_wrap(),
+                            Node {
+                                position_type: PositionType::Absolute,
+                                // Over it: a landmark's own name is under it,
+                                // and the coffer stands on one.
+                                bottom: Val::Px(DROP_PX),
+                                left: Val::Px(-22.0),
+                                ..default()
+                            },
+                            Text::new(""),
+                            ui::font_bold(11.0),
+                            TextColor(HELI_INK),
+                            ui::TEXT_SHADOW,
+                        ));
+                    });
+                    let mut plane = frame.spawn((
+                        PlaneMark(i),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            width: Val::Px(DROP_PX),
+                            height: Val::Px(DROP_PX),
+                            margin: UiRect::all(Val::Px(-DROP_PX * 0.5)),
+                            ..default()
+                        },
+                        UiTransform::default(),
+                        Visibility::Hidden,
+                    ));
+                    if let Some(h) = icons.and_then(|i| i.glyph("map_plane")) {
+                        plane.insert(ImageNode::new(h).with_color(PLANE_INK));
+                    } else {
+                        plane.insert(BackgroundColor(PLANE_INK));
+                    }
+                }
                 let arrow = icons.and_then(|i| i.glyph("map_player"));
                 // With no icon baked, or before the asset server settles: the
                 // small square this screen shipped for a year, so the panel
@@ -839,7 +957,8 @@ pub fn setup(
                         row_gap: Val::Px(3.0),
                         ..default()
                     },
-                    BackgroundColor(super::panels::SCRIM),
+                    // Nearly opaque: the grid's last row runs under it.
+                    BackgroundColor(super::panels::SCRIM.with_alpha(0.95)),
                 ))
                 .with_children(|bar| {
                     bar.spawn((MapHelp, ui::label(help_text(false), 12.0, ui::DIM)));
@@ -855,14 +974,14 @@ pub fn setup(
                         ));
                     }
                     // The legend: the facts the picture cannot state.
-                    bar.spawn(ui::label(
-                        format!(
-                            "A1 is north-west    -    {} m a square    -    north is up    \
-                             -    let go of G to close",
-                            map::GRID_M as u32
-                        ),
-                        12.0,
-                        ui::FAINT,
+                    let legend = format!(
+                        "A1 is north-west    -    {} m a square    -    north is up    \
+                         -    let go of [G] to close",
+                        map::GRID_M as u32
+                    );
+                    bar.spawn((
+                        ui::label(legend.clone(), 12.0, ui::FAINT),
+                        super::binds::Keyed(legend),
                     ));
                 });
             });
@@ -1106,7 +1225,13 @@ pub fn spawn_mark_named(
                     ..default()
                 })
                 .with_children(|row| {
-                    row.spawn((ui::strong(name, SITE_LABEL_PX, fill), ui::TEXT_SHADOW));
+                    // On one line, however long: THE BROKEN CROWN broke in two
+                    // and stood off its mark.
+                    row.spawn((
+                        ui::strong(name, SITE_LABEL_PX, fill),
+                        TextLayout::new_with_no_wrap(),
+                        ui::TEXT_SHADOW,
+                    ));
                 });
         });
     }
@@ -1247,6 +1372,61 @@ pub fn heli(net: NonSend<Net>, mut marks: Query<(&mut Node, &mut Visibility), Wi
     }
 }
 
+/// An announced crate's mark and its plane's, pixels, and the plane's ink:
+/// the crate wears the heli's amber.
+const DROP_PX: f32 = 22.0;
+const PLANE_INK: Color = Color::srgb(0.88, 0.88, 0.86);
+
+/// The announced things on the map (`sim_core::beacon`): the crate's mark from
+/// the moment the plane is on its way, what it is doing under it, and the
+/// plane on its line.
+#[allow(clippy::type_complexity)]
+pub fn beacons(
+    net: NonSend<Net>,
+    mut marks: Query<(&BeaconMark, &mut Node, &mut Visibility), Without<PlaneMark>>,
+    mut texts: Query<(&BeaconText, &mut Text)>,
+    mut planes: Query<(&PlaneMark, &mut Node, &mut Visibility, &mut UiTransform)>,
+) {
+    let core = &net.session.core;
+    let tick = core.server_tick_est();
+    let show = |node: &mut Mut<Node>, vis: &mut Mut<Visibility>, at: Option<(f32, f32)>| {
+        let Some((x, z)) = at else {
+            vis.set_if_neq(Visibility::Hidden);
+            return;
+        };
+        let (px, py) = map::world_to_map(x, z, 1);
+        ui::place(node, Val::Percent(px * 100.0), Val::Percent(py * 100.0));
+        vis.set_if_neq(Visibility::Inherited);
+    };
+    for (m, mut node, mut vis) in &mut marks {
+        let b = core.beacons[m.0].as_ref();
+        let b = b.filter(|b| crate::ui::beacon::marked(m.0, b, tick));
+        let at = b.map(|b| {
+            let (x, _, z) = b.beacon().pos();
+            (x, z)
+        });
+        show(&mut node, &mut vis, at);
+    }
+    for (t, mut text) in &mut texts {
+        let want = core.beacons[t.0]
+            .as_ref()
+            .map_or(String::new(), |b| crate::ui::beacon::status(t.0, b, tick));
+        if text.0 != want {
+            text.0 = want;
+        }
+    }
+    for (p, mut node, mut vis, mut turn) in &mut planes {
+        let b = core.beacons[p.0].as_ref();
+        let at = b.and_then(|b| sim_core::beacon::plane_at(p.0, &b.beacon(), tick));
+        show(&mut node, &mut vis, at.map(|(x, _, z)| (x, z)));
+        if let (Some(b), Some(_)) = (b, at) {
+            let (dx, dz) = sim_core::yaw_dir((b.yaw as u16) << 8);
+            let want = UiTransform::from_rotation(Rot2::degrees(crate::look::bearing_of(dx, dz)));
+            turn.set_if_neq(want);
+        }
+    }
+}
+
 /// The line under the island: every gesture the held map answers, so none
 /// of them has to be learned from anywhere else. One function so `setup` and
 /// [`aim`] cannot write it two ways.
@@ -1288,9 +1468,15 @@ pub fn aim(
     mut pins: ResMut<MapPins>,
     icons: Option<Res<super::icons::Icons>>,
     sound: Option<ResMut<super::audio::Sound>>,
+    net: NonSend<Net>,
     mut help: Query<&mut Text, With<MapHelp>>,
     layer: Query<(Entity, Option<&Children>), With<PinLayer>>,
 ) {
+    let core = &net.session.core;
+    if cursor.team_gen != core.team_pins_gen {
+        cursor.team_gen = core.team_pins_gen;
+        cursor.dirty = true;
+    }
     let (w, h) = (cursor.w, cursor.h);
     let cam = &mut camera.0;
     let d = motion.delta;
@@ -1387,9 +1573,20 @@ pub fn aim(
         commands.entity(*k).despawn();
     }
     let icons = icons.as_deref();
+    // Your team's marks (v157) under your own, so a click always lands on
+    // one of yours: `drawn_pins` puts them in that order.
+    let team = map::TeamPins::gather(core.team_pins(), core.player_id);
     commands.entity(layer).with_children(|l| {
-        for (i, (&at, &style)) in pins.0.marks().iter().zip(pins.0.styles()).enumerate() {
-            spawn_pin(l, i + 1, at, style, icons, typing == Some(i));
+        for pin in map::drawn_pins(&pins.0, &team) {
+            match pin {
+                map::DrawnPin::Own { n, at, style } => {
+                    spawn_pin(l, n, at, style, icons, typing == Some(n - 1));
+                }
+                map::DrawnPin::Mate(m) => {
+                    let who = crate::ui::names::shown(core, m.owner);
+                    spawn_team_pin(l, map::mate_initial(&who), m.at, m.style);
+                }
+            }
         }
     });
 }
@@ -1470,22 +1667,66 @@ pub fn label(
 pub fn spawn_pin(
     layer: &mut ChildSpawnerCommands,
     n: usize,
-    (x, z): (f32, f32),
+    at: (f32, f32),
     style: map::PinStyle,
     icons: Option<&super::icons::Icons>,
     typing: bool,
 ) {
-    let (px, py) = map::world_to_map(x, z, 1);
     let [r, g, b] = style.rgb();
     let fill = Color::srgb_u8(r, g, b);
-    let picture = style
+    // A picture that has not loaded (or was never baked) falls back to the
+    // number rather than an empty badge — `render/icons.rs`'s rule.
+    let inner = match style
         .icon_stem()
-        .and_then(|k| icons.and_then(|i| i.glyph(k)));
+        .and_then(|k| icons.and_then(|i| i.glyph(k)))
+    {
+        Some(h) => PinInner::Picture(h),
+        None => PinInner::Text(format!("{n}")),
+    };
     let label = if typing {
         format!("{}_", style.label_raw())
     } else {
         style.label().to_string()
     };
+    let edge = if typing { Color::WHITE } else { PIN_EDGE };
+    spawn_diamond(layer, at, fill, edge, inner, label, fill);
+}
+
+/// A teammate's mark (v157): the team's green diamond with the mate's
+/// initial in it, and the label they gave it under it in the same green —
+/// the team's colour, as their dot on this map and their name over their
+/// head are, so a mark of theirs never reads as one of yours. `pub` for
+/// `tests/map_marks.rs`, as [`spawn_pin`] is.
+pub fn spawn_team_pin(
+    layer: &mut ChildSpawnerCommands,
+    initial: char,
+    at: (f32, f32),
+    style: map::PinStyle,
+) {
+    let ink = super::team::MATE_INK;
+    let inner = PinInner::Text(initial.to_string());
+    let label = style.label().to_string();
+    spawn_diamond(layer, at, ink, PIN_EDGE, inner, label, ink);
+}
+
+/// What a mark's diamond holds.
+enum PinInner {
+    Picture(Handle<Image>),
+    Text(String),
+}
+
+/// A mark's diamond at world `(x, z)` in `fill` edged in `edge`, holding
+/// `inner`, and `label` under it in `ink`.
+fn spawn_diamond(
+    layer: &mut ChildSpawnerCommands,
+    (x, z): (f32, f32),
+    fill: Color,
+    edge: Color,
+    inner: PinInner,
+    label: String,
+    ink: Color,
+) {
+    let (px, py) = map::world_to_map(x, z, 1);
     layer
         .spawn(Node {
             position_type: PositionType::Absolute,
@@ -1508,14 +1749,12 @@ pub fn spawn_pin(
                 },
                 UiTransform::from_rotation(Rot2::degrees(45.0)),
                 BackgroundColor(fill),
-                BorderColor::all(if typing { Color::WHITE } else { PIN_EDGE }),
+                BorderColor::all(edge),
             ));
-            // Turned back upright inside the diamond. A picture that has not
-            // loaded (or was never baked) falls back to the number rather
-            // than an empty badge — `render/icons.rs`'s rule.
+            // Turned back upright inside the diamond.
             let upright = UiTransform::from_rotation(Rot2::degrees(-45.0));
-            match picture {
-                Some(h) => {
+            match inner {
+                PinInner::Picture(h) => {
                     diamond.with_child((
                         ImageNode::new(h).with_color(PIN_TEXT),
                         Node {
@@ -1526,8 +1765,8 @@ pub fn spawn_pin(
                         upright,
                     ));
                 }
-                None => {
-                    diamond.with_child((ui::strong(format!("{n}"), 10.0, PIN_TEXT), upright));
+                PinInner::Text(t) => {
+                    diamond.with_child((ui::strong(t, 10.0, PIN_TEXT), upright));
                 }
             }
             // Just under the diamond's lower point (half a diagonal below
@@ -1543,7 +1782,7 @@ pub fn spawn_pin(
                     justify_content: JustifyContent::Center,
                     ..default()
                 })
-                .with_child((ui::strong(label, SITE_LABEL_PX, fill), ui::TEXT_SHADOW));
+                .with_child((ui::strong(label, SITE_LABEL_PX, ink), ui::TEXT_SHADOW));
             }
         });
 }

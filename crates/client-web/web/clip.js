@@ -52,7 +52,26 @@ async function load(gfx) {
   const res = fetch(m.wasm + v);
   const mod = await import(m.js + v);
   await mod.default({ module_or_path: res });
+  /* A trap or a JS exception out of the module, with no panic to say so
+     (`app.js`, `load` and `died`): without this the player waits for a clip
+     that never comes. */
+  window.addEventListener("error", (e) => {
+    const err = e.error;
+    if (!err || /closure invoked recursively|FnOnce called more than once/.test(String(err.message))) return;
+    if (err instanceof WebAssembly.RuntimeError
+      || /wasm:\/\/|wasm-function\[|\[wasm code\]/.test(String(err.stack || ""))) died(mod, err);
+  });
+  window.addEventListener("unhandledrejection", (e) => {
+    if (e.reason instanceof WebAssembly.RuntimeError) died(mod, e.reason);
+  });
   return mod;
+}
+
+function died(mod, err) {
+  if (failed) return;
+  const head = err instanceof WebAssembly.RuntimeError ? err.message : `${err.name || "Error"}: ${err.message}`;
+  try { if (mod.report_trap) mod.report_trap(`${head}\n${String(err.stack || "").slice(0, 1500)}`); } catch (x) { /* gone too far */ }
+  if (!finishing) fail("the game stopped");
 }
 
 /* ── what goes over the picture ─────────────────────────────────────────── */
@@ -325,8 +344,13 @@ window.addEventListener("message", async (ev) => {
     const mod = await load(q.get("gfx") || "webgl2");
     await fonts;
     const s = sink({ line: String(line || "").slice(0, 60), link: link || "elopros.com", tag: withTag !== false });
-    /* Does not return: Bevy's loop owns the page from here (`Gates.film`). */
-    mod.Gates.film(new Uint8Array(tape), style || "pov", "#film", s);
+    /* Bevy's loop owns the page from here (`Gates.film`). */
+    try {
+      mod.Gates.film(new Uint8Array(tape), style || "pov", "#film", s);
+    } catch (e) {
+      if (e instanceof WebAssembly.RuntimeError) died(mod, e);
+      throw e;
+    }
   } catch (e) {
     fail((e && e.message) || String(e));
   }

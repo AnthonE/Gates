@@ -119,3 +119,24 @@ fn a_screen_over_the_fading_loading_camera_shares_its_msaa() {
     assert!(msaa.len() >= 2);
     assert!(msaa.iter().all(|m| *m == msaa[0]), "{msaa:?}");
 }
+
+/// The first-hour guide's card: two of one component in its bundles would
+/// panic only here, and a part missing its marker would never be written.
+#[test]
+fn the_guides_card_spawns_hidden_with_every_part() {
+    use client::render::guide::{self, Fill, Guide, GuideCard, Row, Trough};
+    let mut app = app();
+    app.init_resource::<Guide>();
+    app.add_systems(Startup, guide::setup);
+    app.add_systems(Update, guide::draw);
+    app.update();
+    let world = app.world_mut();
+    let card = world
+        .query_filtered::<&Node, With<GuideCard>>()
+        .single(world)
+        .expect("one card");
+    assert_eq!(card.display, Display::None, "nothing to say yet");
+    assert_eq!(world.query::<&Row>().iter(world).count(), 3);
+    assert_eq!(world.query::<&Trough>().iter(world).count(), 1);
+    assert_eq!(world.query::<&Fill>().iter(world).count(), 1);
+}

@@ -43,11 +43,14 @@ Group=master
 WorkingDirectory=/home/master/gates-deploy
 ExecStart=/home/master/gates-deploy/shard /home/master/gates-deploy/shard-public.toml
 
-# `DESIGN.md` L7, the crash contract: a sim panic is a fast abort and the
-# supervisor brings it back, restart target under 10 s. RestartSec=2 plus a
-# ~1 s boot (worldgen off a seed, or a world file read) sits inside that.
+# `DESIGN.md` L7, the crash contract: a panic on the sim or store thread
+# aborts the process and the supervisor brings it back, target under 10 s.
+# RestartSec=2 plus a ~1 s boot (worldgen off a seed, or a world file read)
+# sits inside that.
 Restart=always
 RestartSec=2
+# The journal then names what called into the panic, not only where it was.
+Environment=RUST_BACKTRACE=1
 
 # **SIGTERM IS THE SAVE, and this is the block to not delete.**
 # `bin/shard.rs` catches SIGTERM and flushes the player store and the world

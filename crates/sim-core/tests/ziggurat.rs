@@ -138,6 +138,20 @@ fn the_stairs_climb_to_the_summit_and_the_ledges_reach_the_readers() {
             "seed {seed}: summit at {}",
             top - f0
         );
+        // The crown takes who stands on it, corner to corner and up on its
+        // broken blocks, and nobody on the stairs or the ledge below.
+        let on = |lx: f32, up: f32, lz: f32| {
+            let (x, wz) = kit::to_world(&z.placed(), lx, lz);
+            monument::on_crown(&z, x, f0 + up, wz)
+        };
+        assert!(on(0.0, top - f0, -6.0), "seed {seed}: up the stairs");
+        assert!(on(7.9, 25.0, -7.9) && on(-6.0, 28.0, 6.0) && on(0.0, 26.2, 0.0));
+        assert!(!on(0.0, 24.5, -8.6), "the last stair");
+        assert!(
+            !on(0.0, 20.0, -10.0) && !on(0.0, 20.0, 0.0),
+            "a terrace down"
+        );
+        assert!(!on(0.0, 0.0, 0.0), "the hall under it");
         // From the first landing round the east ledge to the blue reader,
         // stepping off the stairs before the next flight.
         let mut feet = walk(

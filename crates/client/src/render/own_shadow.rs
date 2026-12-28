@@ -99,6 +99,7 @@ pub fn stream(
         t.rotation = turn;
     }
     anim.airborne = !core.predict.body.grounded;
+    anim.climbing = anim.airborne && super::anim::at_ladder(core, feet);
     anim.crouched = core.crouched();
     anim.facing = look.yaw;
     anim.hold = hold;

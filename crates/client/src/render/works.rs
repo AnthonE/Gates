@@ -19,7 +19,7 @@
 use bevy::prelude::*;
 use client_core::arc::WorkView;
 use sim_core::landmark::LandmarkKind;
-use sim_core::spot::{Spot, SITE_LANDMARK0, SITE_TOWN};
+use sim_core::spot::{Spot, SITE_LANDMARK0, SITE_TOWN, SITE_ZIGGURAT};
 use sim_core::terrain::Haven;
 use sim_core::works::{WORK_COUNTDOWN, WORK_LIT, WORK_OPEN};
 
@@ -188,7 +188,9 @@ pub struct Look {
 /// Today's terminal, for a work at a site with no look of its own: the ring
 /// 1.3 m over the plinth's top (1.05 m) and behind the bowl, the fire just
 /// over the bowl's rim (1.48 m).
-pub static PLINTH: Look = Look {
+pub static PLINTH: Look = PLINTH_LOOK;
+
+const PLINTH_LOOK: Look = Look {
     glb: PLINTH_GLB,
     half: [0.8, 0.8],
     round: false,
@@ -360,21 +362,32 @@ const EXCHANGE: Look = Look {
     hover_r: 0.0,
 };
 
+/// THE BROKEN CROWN (`content/arc.toml`), alone in the middle of the
+/// ziggurat's summit: the plinth to feed it at, and nothing standing on it.
+/// Its rings, its light and all it does are the pad's (`render::crown`).
+const CROWN: Look = Look {
+    ring: None,
+    fire: None,
+    glow: [0.0, 1.8, -1.1],
+    ..PLINTH_LOOK
+};
+
 /// Each site's own look, by `sim_core::spot` site code (keyed on the site,
 /// not the row, so a reordered or renamed row keeps its ruin).
-pub static LOOKS: [(u8, Look); 5] = [
+pub static LOOKS: [(u8, Look); 6] = [
     (SITE_LANDMARK0 + LandmarkKind::Anvil as u8, CRUCIBLE),
     (SITE_LANDMARK0 + LandmarkKind::Ruin as u8, WELLS),
     (SITE_LANDMARK0 + LandmarkKind::Spires as u8, OBSERVATORY),
     (SITE_LANDMARK0 + LandmarkKind::Yard as u8, SPINE),
     (SITE_TOWN, EXCHANGE),
+    (SITE_ZIGGURAT, CROWN),
 ];
 
-/// The look work `def` wears: its site's. A work past act II at the town is
+/// The look work `def` wears: its site's. Act III's work at the town is
 /// THE SEVERED GATE, whose terminal stands under the town's own broken ring
 /// (`gate_fx.rs`), so it wears [`PLINTH`] rather than a second exchange.
 pub fn look(def: &sim_core::works::WorkDef) -> &'static Look {
-    if def.spot.site == SITE_TOWN && def.act > 2 {
+    if def.spot.site == SITE_TOWN && def.act == sim_core::works::ACT_GATE {
         return &PLINTH;
     }
     LOOKS
@@ -423,14 +436,19 @@ pub fn spawn(
         if have.iter().any(|m| m.0 as usize == k) {
             continue;
         }
-        let Some((x, _, z)) = sim_core::spot::world(&world.haven, &w.def.spot) else {
+        let Some((x, y, z)) = sim_core::spot::world(&world.haven, &w.def.spot) else {
             continue;
         };
         let look = look(&w.def);
         let turn = Quat::from_rotation_y(site_yaw(&world.haven, &w.def.spot) + look.turn);
         let ground = |at: Vec3| {
+            // The ziggurat's floors are its own, not the ground under it.
+            if w.def.spot.site == SITE_ZIGGURAT {
+                return y;
+            }
             let p = turn * at;
-            sim_core::terrain::ground(world.seed, &world.haven, x + p.x, z + p.z)
+            // The court, not the lab cut under it.
+            sim_core::terrain::ground_lid(world.seed, &world.haven, x + p.x, z + p.z)
         };
         let (mut lo, mut hi) = (f32::MAX, f32::MIN);
         for (sx, sz) in [
@@ -714,6 +732,7 @@ pub fn light(
         };
         let (color, lumens) = match w.state {
             WORK_OPEN | WORK_COUNTDOWN => (GLOW_OPEN, GLOW_LUMENS),
+            _ if w.def.is_finale() => (GLOW_OPEN, 0.0),
             WORK_LIT if w.fuel == 0 => (GLOW_EMBER, GLOW_LUMENS),
             _ => (GLOW_OPEN, 0.0),
         };

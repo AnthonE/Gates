@@ -220,6 +220,17 @@ pub fn world_matter(world: &WorldId, at: Vec3) -> Matter {
 /// wood too, because every piece enters the world as twig.
 pub fn built_matter(world: &WorldId, core: &ClientCore, at: Vec3, n: Vec3) -> Matter {
     let cols = core.pieces.cols();
+    // What lies on the floor answers before the floor: a bag, a rug, a
+    // switch, which none of the walks below can see. The mark sits up to a
+    // step above it (`ranged::ARROW_STEP_MM`).
+    if n.y > 0.5 {
+        let ys = (at.y, at.y - 0.17);
+        let low =
+            collide::low_deploy_stop(world.seed, &world.haven, cols, at.x, at.z, ys, PROBE_R_M);
+        if let Some(m) = low.and_then(|(hit, _)| deploy_matter(core, hit)) {
+            return m;
+        }
+    }
     // Across the surface along the normal, then against it (a normal that
     // points the wrong way still crosses the same edge), then the point.
     let probes = [

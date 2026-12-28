@@ -630,7 +630,10 @@ fn the_draw_path_picks_the_mesh_off_the_slot() {
     let mut seen_wolf = 0;
     let mut seen_pig = 0;
     for slot in 0..sim_core::limits::MAX_MOBS {
-        let want_wolf = sim_core::mob::kind_of(slot) == sim_core::mob::MOB_WOLF;
+        use sim_core::mob::{MOB_LURCHER, MOB_STRAY, MOB_WOLF};
+        // A stray and a lurcher are drawn from the wolf.
+        let kind = sim_core::mob::kind_of(slot);
+        let want_wolf = matches!(kind, MOB_WOLF | MOB_STRAY | MOB_LURCHER);
         let got = herd.of(slot).anchors;
         assert_eq!(
             got == WOLF_LEG_ANCHORS,
@@ -639,9 +642,9 @@ fn the_draw_path_picks_the_mesh_off_the_slot() {
              animal's legs",
             sim_core::mob::kind_of(slot)
         );
-        if want_wolf {
+        if kind == MOB_WOLF {
             seen_wolf += 1
-        } else {
+        } else if !want_wolf {
             seen_pig += 1
         }
     }
@@ -649,13 +652,16 @@ fn the_draw_path_picks_the_mesh_off_the_slot() {
     // uniform — the failure mode the assertion above is blind to.
     assert!(seen_wolf > 0 && seen_pig > 0, "the roster is one species");
     // Every fourth slot, less the stride slots the heli, THE GATE's
-    // sentries and the auto turrets ride in.
+    // sentries, the auto turrets, the strays (the labs' dwellers with them)
+    // and the carriers ride in.
     let reserved = (0..sim_core::limits::MAX_MOBS)
         .step_by(4)
         .filter(|&s| {
             s == sim_core::mob::HELI_SLOT
                 || sim_core::sentry::is_sentry_slot(s)
                 || sim_core::turret::is_turret_slot(s)
+                || sim_core::mob::is_stray_slot(s)
+                || sim_core::mob::is_carrier_slot(s)
         })
         .count();
     assert_eq!(seen_wolf, sim_core::limits::MAX_MOBS / 4 - reserved);

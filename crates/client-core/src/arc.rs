@@ -7,7 +7,7 @@
 
 use protocol::{UNLOCK_NAME_BYTES, WORK_NAME_BYTES};
 use sim_core::limits::{MAX_WORKS, MAX_WORK_INPUTS};
-use sim_core::works::{WorkDef, WORK_SEALED};
+use sim_core::works::WorkDef;
 
 /// One work: its row (once `known`), its names, and its state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -25,6 +25,8 @@ pub struct WorkView {
     /// `protocol::NO_BOOST` for none, and to what per cent.
     pub boost_knob: u8,
     pub boost_pct: u16,
+    /// Ticks between the convoys that feed it, 0 for none.
+    pub convoy_every: u32,
     /// `sim_core::works::WORK_*`.
     pub state: u8,
     /// While `state` is `WORK_COUNTDOWN`, the server tick it lights.
@@ -98,15 +100,15 @@ impl ArcView {
             .filter(|(_, w)| w.known)
     }
 
-    /// The act the shard is in: the highest act of any work no longer
-    /// sealed, and act I before one is (`sim_core::works::Works::act`).
+    /// The act the shard is in, by the sim's own rule
+    /// (`sim_core::works::act_of`).
     pub fn act(&self) -> u8 {
-        self.known()
-            .filter(|(_, w)| w.state != WORK_SEALED)
-            .map(|(_, w)| w.def.act)
-            .max()
-            .unwrap_or(1)
-            .max(1)
+        sim_core::works::act_of(self.acts())
+    }
+
+    /// Every known work's `(act, state)`, what the sim's `_of` rules read.
+    fn acts(&self) -> impl Iterator<Item = (u8, u8)> + '_ {
+        self.known().map(|(_, w)| (w.def.act, w.state))
     }
 
     /// Every row named has arrived and had its first state: what the arc
@@ -126,13 +128,13 @@ impl ArcView {
     /// The island's fel tier from the rows (`sim_core::works::fel_tier_of`):
     /// what hardens the animals and surges the blight.
     pub fn fel_tier(&self) -> u8 {
-        sim_core::works::fel_tier_of(self.known().map(|(_, w)| (w.def.act, w.state)))
+        sim_core::works::fel_tier_of(self.acts())
     }
 
     /// Whether THE SEVERED GATE is open (`sim_core::works::gate_open_of`):
     /// what a sealed vault waits on, by the rule the sim refuses it by.
     pub fn gate_open(&self) -> bool {
-        sim_core::works::gate_open_of(self.known().map(|(_, w)| (w.def.act, w.state)))
+        sim_core::works::gate_open_of(self.acts())
     }
 
     /// Whether unlock code `u` is held (`sim_core::works::holds`).

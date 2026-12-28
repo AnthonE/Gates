@@ -121,7 +121,8 @@ pub const COLUMNS: &[(&str, &str, usize)] = &[
 ];
 
 /// `tr_species`: 0 is an empty row.
-pub const SPECIES: [&str; 4] = ["none", "player", "pig", "wolf"];
+/// "pig" is all prey, "beast" what bites and is no wolf.
+pub const SPECIES: [&str; 6] = ["none", "player", "pig", "wolf", "beast", "carrier"];
 /// `tr_flags`, by bit.
 pub const TRACK_FLAGS: [&str; 8] = [
     "visible",
@@ -523,8 +524,10 @@ fn near_of(t: &Track, me: [f32; 3], my_yaw: u16, teammate: bool) -> Near {
     Near {
         species: match t.species {
             Species::Player => 1,
-            Species::Pig => 2,
-            Species::Wolf => 3,
+            Species::WOLF => 3,
+            Species::CARRIER => 5,
+            s if s.prey() => 2,
+            Species::Beast(_) => 4,
         },
         flags,
         bearing: bearing(dx, dz, my_yaw),

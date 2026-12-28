@@ -223,6 +223,42 @@ fn noon_and_midnight_reach_the_entities() {
     }
 }
 
+/// **There is no noon down a lab.** An eye in its rooms gets no sun, no sky
+/// and no weather whatever the hour, a floor of ambient, the day's fixed
+/// exposure, and the night's gain on what burns; up on the court over them
+/// the same noon is the noon it was.
+#[test]
+fn down_a_lab_every_hour_is_dark_and_a_lamp_lights_it() {
+    use client::render::rig::{FlameGain, BELOW_AMBIENT_LUX, FLAME_NIGHT_GAIN};
+    use client::render::weather::WeatherNow;
+    let read = |hour: f32, below: f32| {
+        let mut app = app();
+        let mut w = WeatherNow::default();
+        (w.below, w.fog) = (below, 0.5);
+        app.insert_resource(w);
+        set_tick(&mut app, tick_at(hour));
+        let world = app.world_mut();
+        let sun = world
+            .query_filtered::<&DirectionalLight, With<Sun>>()
+            .single(world)
+            .unwrap()
+            .illuminance;
+        let (amb, env) = world
+            .query_filtered::<(&AmbientLight, &EnvironmentMapLight), With<EyeCam>>()
+            .single(world)
+            .unwrap();
+        let light = (sun, amb.brightness, env.intensity);
+        (light, world.resource::<FlameGain>().0)
+    };
+    let dark = ((0.0, BELOW_AMBIENT_LUX, 0.0), FLAME_NIGHT_GAIN);
+    let noon = DAY_PORTION * 0.5;
+    for hour in [noon, DAY_PORTION * 0.98, DAY_PORTION + 0.05] {
+        assert_eq!(read(hour, 1.0), dark, "hour {hour}");
+    }
+    let ((sun, _, sky), gain) = read(noon, 0.0);
+    assert!(sun > 10_000.0 && sky > 0.0 && gain < 10.0);
+}
+
 #[test]
 fn the_deck_is_drawn_unrotated_at_its_own_brightness() {
     // The wiring gate for the Skybox branch (`rig.rs`, `day_night`'s camera

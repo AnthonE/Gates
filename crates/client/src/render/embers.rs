@@ -95,10 +95,10 @@ pub fn drive(
         return;
     };
     // The travel moves only while there are embers to show it.
-    if params_for(&weather, &travel).box_.w > 0.0 {
+    if params_for(&weather.underground(), &travel).box_.w > 0.0 {
         travel.advance_in(BOX_HALF, rise(&weather), Vec3::ZERO, time.delta_secs());
     }
-    let want = params_for(&weather, &travel);
+    let want = params_for(&weather.underground(), &travel);
     let stale = materials.get(&handle.0).is_some_and(|m| m.params != want);
     if stale {
         if let Some(m) = materials.get_mut(&handle.0) {

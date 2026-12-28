@@ -315,6 +315,17 @@ impl Reaches {
         }
     }
 
+    /// The reach to the built thing `struck`: [`Self::structure`], or for a
+    /// bag or a board of spikes on the floor at least [`Self::node`], as
+    /// [`Self::to_body`] has it for a sleeper.
+    fn to_built(self, struck: &Struck) -> f32 {
+        if struck.low && self.structure > 0.0 {
+            self.structure.max(self.node)
+        } else {
+            self.structure
+        }
+    }
+
     /// How long the ray has to be to find everything any kind can reach.
     pub fn longest(&self) -> f32 {
         self.node
@@ -1008,13 +1019,15 @@ pub fn nearest(entered: &Entered, ray: &Ray, reaches: &Reaches) -> Reached {
         Reached::Carcass(c) if !within(c.t, reaches.carcass) => Reached::Nothing,
         // A wall the hand cannot damage is still a wall the swing stopped
         // on: it is marked and not charged.
-        Reached::World { t, surf, built } if built.is_some() && !within(t, reaches.structure) => {
-            Reached::World {
-                t,
-                surf,
-                built: None,
-            }
-        }
+        Reached::World {
+            t,
+            surf,
+            built: Some(struck),
+        } if !within(t, reaches.to_built(&struck)) => Reached::World {
+            t,
+            surf,
+            built: None,
+        },
         other => other,
     }
 }

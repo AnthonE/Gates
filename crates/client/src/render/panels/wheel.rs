@@ -40,8 +40,8 @@ use super::{font, font_bold, ring, Panel, Ui, BADGE, TEXT_DIM, TEXT_SHORT};
 use crate::render::icons::Icons;
 use crate::ui::arc::thousands;
 use crate::ui::build::{
-    costs, material_label, row_for, segment_angle, shape_blurb, shape_icon, shape_label, Cost,
-    Rings, PLACE_MATERIAL, SHAPES,
+    affordable, costs, material_label, row_for, segment_angle, shape_blurb, shape_icon,
+    shape_label, Cost, Rings, PLACE_MATERIAL, SHAPES,
 };
 use crate::ui::craft::item_label;
 use crate::ui::hammer;
@@ -62,7 +62,7 @@ const READOUT_ICON: f32 = 72.0;
 /// wheel latches nothing: its verbs fire on release (`panels::keys` reads
 /// the hover this system last wrote), and a latched "demolish" would be an
 /// armed verb living in a field nothing shows.
-pub fn track(mut ui: ResMut<Ui>, window: Query<&Window, With<PrimaryWindow>>) {
+pub fn track(mut ui: ResMut<Ui>, window: Query<&Window, With<PrimaryWindow>>, scale: Res<UiScale>) {
     if ui.panel != Panel::Wheel && ui.panel != Panel::Hammer {
         if ui.hover.is_some() {
             ui.hover = None;
@@ -70,11 +70,11 @@ pub fn track(mut ui: ResMut<Ui>, window: Query<&Window, With<PrimaryWindow>>) {
         return;
     }
     let Ok(window) = window.single() else { return };
-    let Some(p) = window.cursor_position() else {
+    let Some(p) = crate::render::ui::cursor(window, &scale) else {
         return;
     };
-    let cx = window.width() * 0.5;
-    let cy = window.height() * 0.5;
+    let cx = window.width() / scale.0 * 0.5;
+    let cy = window.height() / scale.0 * 0.5;
     // Bevy's UI y grows downward; `pick` is written in the orientation the
     // trigonometry is readable in, so the flip happens here, once.
     let (dx, dy) = (p.x - cx, -(p.y - cy));
@@ -221,8 +221,10 @@ pub fn build_screen(commands: &mut Commands, ui: &Ui, core: &ClientCore, icons: 
                         "the ring picks the shape   -   let go to keep it   \
                          -   left click places it",
                     ),
-                    font(12.0),
-                    TextColor(TEXT_DIM),
+                    // Over the bare world, where the pages have a scrim.
+                    font_bold(12.0),
+                    TextColor(super::TEXT),
+                    crate::render::ui::TEXT_SHADOW,
                 ));
             });
         });
@@ -230,7 +232,7 @@ pub fn build_screen(commands: &mut Commands, ui: &Ui, core: &ClientCore, icons: 
 
 /// Draw the hammer's wheel — the second radial (`NOW.md` §0p2 item 1).
 ///
-/// The same annulus as the shape wheel, five wedges (`ui::hammer::VERBS`),
+/// The same annulus as the shape wheel, a wedge a verb (`ui::hammer::VERBS`),
 /// and one deliberate difference the drawing makes visible: **the highlight
 /// is only up while a segment is hovered**, because the highlight is the
 /// answer to "what will the release do" and this wheel fires on release
@@ -248,6 +250,10 @@ pub fn build_hammer_screen(
     icons: &Icons,
 ) {
     let rings = Rings::default();
+    // The row the aimed piece becomes in `material`.
+    let row_to = |material| {
+        near.and_then(|t| hammer::upgrade_row(t, &core.piece_defs, core.piece_defs_have, material))
+    };
 
     commands
         .spawn((
@@ -313,7 +319,7 @@ pub fn build_hammer_screen(
                         .map(|i| hammer::VERBS[i.min(hammer::VERBS.len() - 1)]);
                     let action =
                         verb.map(|v| hammer::act(v, near, &core.piece_defs, core.piece_defs_have));
-                    // The grade the Upgrade wedge climbs to, and the look
+                    // The grade the wedge upgrades to, and the look
                     // `Q` and `E` have picked for it (`hammer::GradeSkin`).
                     let grade = match action {
                         Some(hammer::Act::Upgrade { material, .. }) => Some((
@@ -443,20 +449,9 @@ pub fn build_hammer_screen(
                             Pickable::IGNORE,
                         ));
                     }
-                    if matches!(action, Some(hammer::Act::Upgrade { .. })) {
-                        if let Some(row) = near.and_then(|t| {
-                            hammer::upgrade_row(t, &core.piece_defs, core.piece_defs_have)
-                        }) {
-                            let (lines, n) = costs(&core.piece_defs, row, &core.inv);
-                            cost_lines(c, core, &lines[..n]);
-                        } else {
-                            c.spawn((
-                                Text::new("Waiting for upgrade details"),
-                                font(11.0),
-                                TextColor(TEXT_DIM),
-                                Pickable::IGNORE,
-                            ));
-                        }
+                    if let Some(row) = grade.and_then(|(m, _)| row_to(m)) {
+                        let (lines, n) = costs(&core.piece_defs, row, &core.inv);
+                        cost_lines(c, core, &lines[..n]);
                     }
                     if let Some((lines, n)) = repair {
                         cost_lines(c, core, &lines[..n]);
@@ -473,10 +468,14 @@ pub fn build_hammer_screen(
                         icons.verb(hammer::verb_icon(*v)),
                         hammer::label(*v),
                         ui.hover == Some(i),
-                        !matches!(
-                            hammer::act(*v, near, &core.piece_defs, core.piece_defs_have),
-                            hammer::Act::Say(_)
-                        ),
+                        // A grade you cannot pay for is dim too, and still
+                        // fires: the refusal says what is short.
+                        match hammer::act(*v, near, &core.piece_defs, core.piece_defs_have) {
+                            hammer::Act::Say(_) => false,
+                            hammer::Act::Upgrade { material, .. } => row_to(material)
+                                .is_some_and(|row| affordable(&core.piece_defs, row, &core.inv)),
+                            _ => true,
+                        },
                     );
                 }
             });
@@ -499,8 +498,10 @@ pub fn build_hammer_screen(
                          -   Q / E pick the upgrade's skin   \
                          -   let go over the centre to cancel",
                     ),
-                    font(12.0),
-                    TextColor(TEXT_DIM),
+                    // Over the bare world, where the pages have a scrim.
+                    font_bold(12.0),
+                    TextColor(super::TEXT),
+                    crate::render::ui::TEXT_SHADOW,
                 ));
             });
         });
@@ -784,9 +785,9 @@ mod tests {
                 words.iter().any(|s| s == "Wood Wall"),
                 "{verb:?}: {words:?}"
             );
-            if verb == hammer::Verb::Upgrade {
-                // The wedge names the grade it climbs to, between its `Q`
-                // and `E` chips, and the price.
+            if verb == hammer::Verb::Grade(MAT_STONE) {
+                // The wedge names its grade, between the `Q` and `E` chips,
+                // and the price.
                 assert!(words.iter().any(|s| s == "Upgrade to Stone"), "{words:?}");
                 assert!(words.iter().any(|s| s.ends_with(" Q")), "{words:?}");
                 assert!(
@@ -818,7 +819,7 @@ mod tests {
         }
     }
 
-    /// A look picked with `Q`/`E` titles the Upgrade wedge, and the wheel
+    /// A look picked with `Q`/`E` titles its grade's wedge, and the wheel
     /// says it is a preview while pieces cannot carry one.
     #[test]
     fn a_picked_building_skin_titles_the_upgrade_and_says_it_is_a_preview() {
@@ -827,7 +828,7 @@ mod tests {
             panel: Panel::Hammer,
             hover: hammer::VERBS
                 .iter()
-                .position(|v| *v == hammer::Verb::Upgrade),
+                .position(|v| *v == hammer::Verb::Grade(MAT_STONE)),
             ..Ui::default()
         };
         ui.grade_skin[MAT_STONE as usize] = 2;

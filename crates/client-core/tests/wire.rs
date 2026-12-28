@@ -775,24 +775,25 @@ fn a_forged_refusal_reason_is_counted_and_dropped_at_the_pump() {
     );
     assert_eq!(c.bags.entries().len(), 1, "and the bag must survive it");
 
-    // The consume refusal: reason 9 (0b1001) — inside the 4-bit width,
-    // outside `REFUSE_C_MAX` — against a control at reason 3, the highest
-    // live code.
+    // The consume refusal: one past the highest live code, inside the 4-bit
+    // width, against a control at that code.
+    const TOP: u8 = sim_core::survival::REFUSE_C_MAX as u8;
+    const { assert!(TOP + 1 < 16, "a forged reason must still fit the field") };
     let len = protocol::encode_event_consume_refused(2, &mut buf).unwrap();
     let mut control = buf[..len].to_vec();
-    control[1] = (control[1] & !0b0111_1000) | (3 << 3);
+    control[1] = (control[1] & !0b0111_1000) | (TOP << 3);
     assert!(
         c.on_stream(&control).is_ok(),
         "the control must decode, or the forge below proves nothing"
     );
-    assert_eq!(c.pop_consume_refusal(), Some(3), "and reach the ring");
+    assert_eq!(c.pop_consume_refusal(), Some(TOP), "and reach the ring");
 
     let errors_before = c.event_errors;
     let mut forged = buf[..len].to_vec();
-    forged[1] = (forged[1] & !0b0111_1000) | (9 << 3);
+    forged[1] = (forged[1] & !0b0111_1000) | ((TOP + 1) << 3);
     assert!(
         c.on_stream(&forged).is_err(),
-        "reason 9 names no REFUSE_C_* and must be refused, not toasted"
+        "a reason that names no REFUSE_C_* must be refused, not toasted"
     );
     assert_eq!(
         c.event_errors,

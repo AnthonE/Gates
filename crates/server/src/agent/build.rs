@@ -15,8 +15,8 @@
 //! the stone core; the storey above; the wood grades. The job pauses when
 //! a milestone is done or the pack runs short, and the mind sends it off
 //! for what the next one needs ([`Survey::needs`]). Once the starter
-//! stands come its stations: a workbench on a foundation behind the core,
-//! where `E` takes it, and a furnace on one behind the stair cell, both in
+//! stands come its stations: a furnace on a foundation behind the stair cell,
+//! and a workbench on one behind the core, where `E` takes it, both in
 //! reach of the stand spot, where a station's recipes are crafted. Then code locks on both doors and
 //! the cupboard, armed with its own code ([`LockCode`]), and metal doors in
 //! place of the wooden ones when the fragments are spare.
@@ -33,32 +33,37 @@
 //! own doors is [`Passage`], a fixed walk through the airlock that opens
 //! each door on the way and shuts it behind.
 
+use crate::agent::crown;
 use crate::agent::hands::Hands;
-use crate::agent::home::{Home, HOLD_TICKS};
-use crate::agent::intent::{yaw_toward, Intent, Look};
+use crate::agent::home::{self, Home, HOLD_TICKS};
+use crate::agent::intent::{pitch_toward, yaw_toward, Intent, Look};
+use crate::agent::ladder::{self, Hand, Lift};
 use crate::agent::lock::LockCode;
 use crate::agent::oven::Keep;
 use crate::agent::route::{Route, Step};
 use crate::agent::site::{self, Seen};
+use crate::agent::society;
 use crate::agent::stash::Ledger;
 use crate::mind::{Why, BAG_ITEM};
 use client_core::core::ClientCore;
 use protocol::EntityState;
 use sim_core::bots::STARTER_STAND_M;
 use sim_core::bots::{op_addr, part_shape, BaseOp, BasePlan, Kit, OpAddr, Part, STARTER};
+use sim_core::boulder;
 use sim_core::build::{
     anchor, column_floor_y, level_y, row_of, BUILD_CELL_M, BUILD_REACH_M, LOC_DIAG_A, LOC_DIAG_B,
-    LOC_EDGE_XLO, LOC_EDGE_ZLO, LOC_PLANE, LOC_RISER_ZLO, MAT_STONE, MAT_TWIG, REFUSE_B_CLAIM,
-    REFUSE_B_COST, REFUSE_B_REACH, REFUSE_B_SPOT, REFUSE_B_SUPPORT, REFUSE_B_TERRAIN,
-    REFUSE_B_TIER,
+    LOC_EDGE_XLO, LOC_EDGE_ZLO, LOC_PLANE, LOC_RISER_ZLO, MAT_METAL, MAT_STONE, MAT_TWIG,
+    REFUSE_B_CLAIM, REFUSE_B_COST, REFUSE_B_REACH, REFUSE_B_SPOT, REFUSE_B_SUPPORT,
+    REFUSE_B_TERRAIN, REFUSE_B_TIER,
 };
 use sim_core::craft::{
     STATION_FURNACE, STATION_NONE, STATION_RADIUS_M, STATION_WORKBENCH1, STATION_WORKBENCH2,
 };
 use sim_core::deploy::{
-    arch_is_door, bench_tier, lockable, ACCESS_OP_ENTER, ACCESS_OP_SET_CODE, REFUSE_D_AUTH_FULL,
-    REFUSE_D_CLAIM, REFUSE_D_COST, REFUSE_D_HAS_LOCK, REFUSE_D_LOCKOUT, REFUSE_D_OVERLAP,
-    REFUSE_D_OWNER, REFUSE_D_REACH, REFUSE_D_SPOT, REFUSE_D_SUPPORT, REFUSE_D_TERRAIN,
+    arch_is_door, bench_tier, lockable, ACCESS_OP_ENTER, ACCESS_OP_SET_CODE, ARCH_BOX, ARCH_HEARTH,
+    REFUSE_D_AUTH_FULL, REFUSE_D_CLAIM, REFUSE_D_COST, REFUSE_D_HAS_LOCK, REFUSE_D_LOCKOUT,
+    REFUSE_D_OVERLAP, REFUSE_D_OWNER, REFUSE_D_REACH, REFUSE_D_SPOT, REFUSE_D_SUPPORT,
+    REFUSE_D_TERRAIN,
 };
 use sim_core::limits::{
     CRAFT_COUNT_MAX, CRAFT_QUEUE, HOTBAR_SLOTS, INV_SLOTS, MAX_ITEM_DEFS, TICK_HZ,
@@ -75,19 +80,19 @@ pub enum Milestone {
     /// Wooden doors on both doorways, a key lock on each when it lives
     /// alone, a sleeping bag and a box inside.
     Doors,
-    /// The stairs, the floor over the cupboard, its walls and the roof, in
-    /// twig: a roof before the long stone grind, as a player puts one on.
+    /// The floor over the cupboard, its walls and the roof, in twig: a roof
+    /// before the long stone grind, as a player puts one on.
     Upstairs,
     /// The ground floor graded to stone.
     Stone,
     /// Whatever stone missed, graded to wood; the upper storey graded.
     Wood,
-    /// A workbench behind the core, on a stone foundation of its own: its
-    /// 100 fragments are bought at THE GATE with the first loot runs' junk.
-    Bench,
-    /// A furnace behind the stair cell, on a stone foundation of its own,
-    /// crafted at the bench; ore smelts there.
+    /// A furnace behind the stair cell, on a stone foundation of its own.
+    /// It takes no bench, and the bench's fragments are ore smelted in it:
+    /// bench first, a founder looked three hours for the junk that buys them.
     Furnace,
+    /// A workbench behind the core, on a stone foundation of its own.
+    Bench,
     /// Code locks on both doors and the cupboard, armed with its code; a
     /// metal front door, and the inner one in metal whenever the fragments
     /// are spare.
@@ -103,34 +108,57 @@ pub enum Milestone {
     Medkits,
     /// The second bench rung, in the first one's place.
     Bench2,
+    /// The yard walled in and covered, in stone: the furnace and the
+    /// benches in a room of their own.
+    Yard,
+    /// A second storey over the yard.
+    Loft,
     /// Gunpowder, from charcoal and sulfur smelted at the furnace.
     Gunpowder,
     /// The revolver and its rounds (blueprints, at the second rung).
     Revolver,
     /// A roadsign vest (a blueprint), worn.
     Roadsign,
+    /// From here on, the rest of the week's work, turn about with the works,
+    /// the shop and the crown. A third storey over the whole of it, in stone.
+    Third,
+    /// The first two storeys' walls in metal.
+    Metal,
+    /// A fourth storey, the last.
+    Fourth,
+    /// The walls of the upper two in metal.
+    Crest,
+    /// A keg of powder put by, for the last day's work.
+    Keg,
     /// Everything this body builds and makes for itself.
     Done,
 }
 
 impl Milestone {
-    pub const ALL: [Milestone; 17] = [
+    pub const ALL: [Milestone; 24] = [
         Milestone::Shell,
         Milestone::Doors,
         Milestone::Upstairs,
         Milestone::Stone,
         Milestone::Wood,
-        Milestone::Bench,
         Milestone::Furnace,
+        Milestone::Bench,
         Milestone::Locks,
         Milestone::MetalTools,
         Milestone::Crossbow,
         Milestone::Burlap,
         Milestone::Medkits,
         Milestone::Bench2,
+        Milestone::Yard,
+        Milestone::Loft,
         Milestone::Gunpowder,
         Milestone::Revolver,
         Milestone::Roadsign,
+        Milestone::Third,
+        Milestone::Metal,
+        Milestone::Fourth,
+        Milestone::Crest,
+        Milestone::Keg,
         Milestone::Done,
     ];
 
@@ -140,8 +168,8 @@ impl Milestone {
             Milestone::Doors => "doors_bag_and_box",
             Milestone::Stone => "stone_core",
             Milestone::Upstairs => "upstairs",
-            Milestone::Bench => "workbench",
             Milestone::Furnace => "furnace",
+            Milestone::Bench => "workbench",
             Milestone::Wood => "wood_grades",
             Milestone::Locks => "code_locks",
             Milestone::MetalTools => "metal_tools",
@@ -149,16 +177,31 @@ impl Milestone {
             Milestone::Burlap => "burlap_armor",
             Milestone::Medkits => "medkits",
             Milestone::Bench2 => "workbench_2",
+            Milestone::Yard => "yard_room",
+            Milestone::Loft => "second_storey",
             Milestone::Gunpowder => "gunpowder",
             Milestone::Revolver => "revolver",
             Milestone::Roadsign => "roadsign_armor",
+            Milestone::Third => "third_storey",
+            Milestone::Metal => "metal_walls",
+            Milestone::Fourth => "fourth_storey",
+            Milestone::Crest => "metal_tower",
+            Milestone::Keg => "powder_keg",
             Milestone::Done => "done",
         }
     }
 
     /// A milestone past the base: gear made at its benches.
     pub fn gear(self) -> bool {
-        self >= Milestone::MetalTools && self != Milestone::Done
+        self >= Milestone::MetalTools
+            && !self.settled()
+            && !matches!(self, Milestone::Yard | Milestone::Loft)
+    }
+
+    /// The base and the gear stand: what is left is what the base grows by,
+    /// and the crew is free for the rest of the island.
+    pub fn settled(self) -> bool {
+        self >= Milestone::Third
     }
 }
 
@@ -175,6 +218,18 @@ pub const LOCK_ITEM: &str = "Code Lock";
 /// opened only by its placer and the base's hearth crew.
 pub const KEY_LOCK_ITEM: &str = "Key Lock";
 pub const METAL_DOOR_ITEM: &str = "Metal Door";
+/// Boxes a base has.
+pub const BOXES: usize = 2;
+/// Powder put by for the last day, units: a base's sulfur otherwise lies in
+/// its box all week.
+const KEG: u32 = 500;
+/// Where the second one stands ([`Op::Shelf`]): along the stair cell's back
+/// wall, the first in front of it.
+const SHELF_POSE: sim_core::footprint::Pose = sim_core::footprint::Pose {
+    ox: 20,
+    oz: -86,
+    yaw: 0,
+};
 /// What a player holds to place a piece, and to grade one.
 pub const PLAN_ITEM: &str = "Building Plan";
 pub const HAMMER_ITEM: &str = "Hammer";
@@ -220,9 +275,12 @@ pub const YARD: (i8, i8) = (0, -1);
 pub const ANNEX: (i8, i8) = (1, -1);
 /// The cell whose low-z edge is the airlock's south wall.
 const AIRLOCK_SOUTH: (i8, i8) = (1, 2);
+/// The cell whose low-x edge is the yard row's east wall.
+const YARD_EAST: (i8, i8) = (2, -1);
 /// The plot's cells: the core's three by two, the yard and annex cells
 /// behind it (not the rest of that row, which may be a neighbour's), and
-/// the cell the airlock's south wall is filed under.
+/// the cells the airlock's south wall and the yard's east one are filed
+/// under.
 fn on_plot(plan: &BasePlan, cx: u16, cz: u16) -> bool {
     let at = |(dx, dz): (i8, i8)| {
         (
@@ -234,24 +292,29 @@ fn on_plot(plan: &BasePlan, cx: u16, cz: u16) -> bool {
         || (cx, cz) == at(YARD)
         || (cx, cz) == at(ANNEX)
         || (cx, cz) == at(AIRLOCK_SOUTH)
+        || (cx, cz) == at(YARD_EAST)
 }
 
 /// What it does after the starter and its stations, in order, as `(op, dx,
-/// dz, level, loc, milestone, optional)`: the first bench on its stone
-/// foundation behind the core (`YARD`), then the furnace on its own behind
-/// the stair cell (`ANNEX`: every plane inside is taken, the floor over the
-/// cupboard is out of a hand's sight from it, and the stair cell's box
-/// leaves no flight to climb there by); the cupboard's lock and code
+/// dz, level, loc, milestone, optional)`: the furnace on its stone foundation
+/// behind the stair cell (`ANNEX`: every plane inside is taken, the floor
+/// over the cupboard is out of a hand's sight from it, and the stair cell's
+/// box leaves no flight to climb there by), then the first bench on its own
+/// behind the core (`YARD`); the cupboard's lock and code
 /// (the doors' are the blueprint's own), the inner door swapped for metal
 /// like the front one, the second bench rung in the first one's place (its
-/// recipes are the first's and more); then the gear,
+/// recipes are the first's and more); the yard they stand in walled,
+/// covered, and a storey put over it; then the gear,
 /// each blueprint learned before it is made, a parent before its child
 /// (pistol rounds before the revolver: the tree's own edge). First of all,
 /// a key lock on each door with the doors, when it lives alone (`keyed`):
 /// the blueprint's code locks wait for fragments, and a door anybody can
 /// open is no door. An optional op holds no milestone back: it is done when
-/// the pack pays for it on top of what the milestone in hand costs.
-const LATER: [(Op, i8, i8, u8, u8, Milestone, bool); 30] = [
+/// the pack pays for it on top of what the milestone in hand costs. Last,
+/// two storeys more, the walls in metal, and a keg of powder. Sixty pieces at
+/// the most, so eleven crews come to 660 of the island's 32,768 (`limits.rs`).
+const LATER: [(Op, i8, i8, u8, u8, Milestone, bool); 107] = [
+    (Op::Shelf, 1, 0, 0, LOC_PLANE, Milestone::Doors, false),
     (
         Op::Lock(KEY_LOCK_ITEM),
         FRONT.0,
@@ -268,33 +331,6 @@ const LATER: [(Op, i8, i8, u8, u8, Milestone, bool); 30] = [
         INNER.2,
         INNER.3,
         Milestone::Doors,
-        false,
-    ),
-    (
-        Op::Piece(Part::Foundation),
-        YARD.0,
-        YARD.1,
-        0,
-        LOC_PLANE,
-        Milestone::Bench,
-        false,
-    ),
-    (
-        Op::Grade(MAT_STONE),
-        YARD.0,
-        YARD.1,
-        0,
-        LOC_PLANE,
-        Milestone::Bench,
-        false,
-    ),
-    (
-        Op::Kit(BENCH_ITEM),
-        YARD.0,
-        YARD.1,
-        0,
-        LOC_PLANE,
-        Milestone::Bench,
         false,
     ),
     (
@@ -322,6 +358,33 @@ const LATER: [(Op, i8, i8, u8, u8, Milestone, bool); 30] = [
         0,
         LOC_PLANE,
         Milestone::Furnace,
+        false,
+    ),
+    (
+        Op::Piece(Part::Foundation),
+        YARD.0,
+        YARD.1,
+        0,
+        LOC_PLANE,
+        Milestone::Bench,
+        false,
+    ),
+    (
+        Op::Grade(MAT_STONE),
+        YARD.0,
+        YARD.1,
+        0,
+        LOC_PLANE,
+        Milestone::Bench,
+        false,
+    ),
+    (
+        Op::Kit(BENCH_ITEM),
+        YARD.0,
+        YARD.1,
+        0,
+        LOC_PLANE,
+        Milestone::Bench,
         false,
     ),
     (
@@ -436,6 +499,114 @@ const LATER: [(Op, i8, i8, u8, u8, Milestone, bool); 30] = [
         false,
     ),
     (
+        Op::Raise(Part::Wall, MAT_STONE),
+        0,
+        -1,
+        0,
+        LOC_EDGE_XLO,
+        Milestone::Yard,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        0,
+        -1,
+        0,
+        LOC_EDGE_ZLO,
+        Milestone::Yard,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        1,
+        -1,
+        0,
+        LOC_EDGE_ZLO,
+        Milestone::Yard,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        2,
+        -1,
+        0,
+        LOC_EDGE_XLO,
+        Milestone::Yard,
+        false,
+    ),
+    (
+        Op::Raise(Part::Floor, MAT_STONE),
+        YARD.0,
+        YARD.1,
+        1,
+        LOC_PLANE,
+        Milestone::Yard,
+        false,
+    ),
+    (
+        Op::Raise(Part::Floor, MAT_STONE),
+        ANNEX.0,
+        ANNEX.1,
+        1,
+        LOC_PLANE,
+        Milestone::Yard,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        0,
+        -1,
+        1,
+        LOC_EDGE_XLO,
+        Milestone::Loft,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        0,
+        -1,
+        1,
+        LOC_EDGE_ZLO,
+        Milestone::Loft,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        1,
+        -1,
+        1,
+        LOC_EDGE_ZLO,
+        Milestone::Loft,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        2,
+        -1,
+        1,
+        LOC_EDGE_XLO,
+        Milestone::Loft,
+        false,
+    ),
+    (
+        Op::Raise(Part::Roof, MAT_STONE),
+        YARD.0,
+        YARD.1,
+        2,
+        LOC_PLANE,
+        Milestone::Loft,
+        false,
+    ),
+    (
+        Op::Raise(Part::Roof, MAT_STONE),
+        ANNEX.0,
+        ANNEX.1,
+        2,
+        LOC_PLANE,
+        Milestone::Loft,
+        false,
+    ),
+    (
         Op::Make("Gunpowder", 30),
         0,
         0,
@@ -498,18 +669,596 @@ const LATER: [(Op, i8, i8, u8, u8, Milestone, bool); 30] = [
         Milestone::Roadsign,
         false,
     ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        0,
+        0,
+        2,
+        LOC_EDGE_XLO,
+        Milestone::Third,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        0,
+        -1,
+        2,
+        LOC_EDGE_XLO,
+        Milestone::Third,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        2,
+        0,
+        2,
+        LOC_EDGE_XLO,
+        Milestone::Third,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        2,
+        -1,
+        2,
+        LOC_EDGE_XLO,
+        Milestone::Third,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        0,
+        1,
+        2,
+        LOC_EDGE_ZLO,
+        Milestone::Third,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        1,
+        1,
+        2,
+        LOC_EDGE_ZLO,
+        Milestone::Third,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        0,
+        -1,
+        2,
+        LOC_EDGE_ZLO,
+        Milestone::Third,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        1,
+        -1,
+        2,
+        LOC_EDGE_ZLO,
+        Milestone::Third,
+        false,
+    ),
+    (
+        Op::Raise(Part::Roof, MAT_STONE),
+        0,
+        0,
+        3,
+        LOC_PLANE,
+        Milestone::Third,
+        false,
+    ),
+    (
+        Op::Raise(Part::Roof, MAT_STONE),
+        1,
+        0,
+        3,
+        LOC_PLANE,
+        Milestone::Third,
+        false,
+    ),
+    (
+        Op::Raise(Part::Roof, MAT_STONE),
+        0,
+        -1,
+        3,
+        LOC_PLANE,
+        Milestone::Third,
+        false,
+    ),
+    (
+        Op::Raise(Part::Roof, MAT_STONE),
+        1,
+        -1,
+        3,
+        LOC_PLANE,
+        Milestone::Third,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        1,
+        1,
+        0,
+        LOC_EDGE_XLO,
+        Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        1,
+        1,
+        0,
+        LOC_EDGE_ZLO,
+        Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        0,
+        0,
+        LOC_EDGE_XLO,
+        Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        0,
+        0,
+        LOC_EDGE_ZLO,
+        Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        1,
+        0,
+        LOC_EDGE_ZLO,
+        Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        1,
+        0,
+        0,
+        LOC_EDGE_ZLO,
+        Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        2,
+        0,
+        0,
+        LOC_EDGE_XLO,
+        Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        2,
+        1,
+        0,
+        LOC_EDGE_XLO,
+        Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        1,
+        2,
+        0,
+        LOC_EDGE_ZLO,
+        Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        -1,
+        0,
+        LOC_EDGE_XLO,
+        Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        -1,
+        0,
+        LOC_EDGE_ZLO,
+        Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        1,
+        -1,
+        0,
+        LOC_EDGE_ZLO,
+        Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        2,
+        -1,
+        0,
+        LOC_EDGE_XLO,
+        Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        0,
+        1,
+        LOC_EDGE_XLO,
+        Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        0,
+        1,
+        LOC_EDGE_ZLO,
+        Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        1,
+        1,
+        LOC_EDGE_ZLO,
+        Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        1,
+        0,
+        1,
+        LOC_EDGE_ZLO,
+        Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        2,
+        0,
+        1,
+        LOC_EDGE_XLO,
+        Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        1,
+        1,
+        1,
+        LOC_EDGE_ZLO,
+        Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        -1,
+        1,
+        LOC_EDGE_XLO,
+        Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        -1,
+        1,
+        LOC_EDGE_ZLO,
+        Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        1,
+        -1,
+        1,
+        LOC_EDGE_ZLO,
+        Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        2,
+        -1,
+        1,
+        LOC_EDGE_XLO,
+        Milestone::Metal,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        0,
+        0,
+        3,
+        LOC_EDGE_XLO,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        0,
+        -1,
+        3,
+        LOC_EDGE_XLO,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        2,
+        0,
+        3,
+        LOC_EDGE_XLO,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        2,
+        -1,
+        3,
+        LOC_EDGE_XLO,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        0,
+        1,
+        3,
+        LOC_EDGE_ZLO,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        1,
+        1,
+        3,
+        LOC_EDGE_ZLO,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        0,
+        -1,
+        3,
+        LOC_EDGE_ZLO,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Raise(Part::Wall, MAT_STONE),
+        1,
+        -1,
+        3,
+        LOC_EDGE_ZLO,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Raise(Part::Roof, MAT_STONE),
+        0,
+        0,
+        4,
+        LOC_PLANE,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Raise(Part::Roof, MAT_STONE),
+        1,
+        0,
+        4,
+        LOC_PLANE,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Raise(Part::Roof, MAT_STONE),
+        0,
+        -1,
+        4,
+        LOC_PLANE,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Raise(Part::Roof, MAT_STONE),
+        1,
+        -1,
+        4,
+        LOC_PLANE,
+        Milestone::Fourth,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        0,
+        2,
+        LOC_EDGE_XLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        -1,
+        2,
+        LOC_EDGE_XLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        2,
+        0,
+        2,
+        LOC_EDGE_XLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        2,
+        -1,
+        2,
+        LOC_EDGE_XLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        1,
+        2,
+        LOC_EDGE_ZLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        1,
+        1,
+        2,
+        LOC_EDGE_ZLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        -1,
+        2,
+        LOC_EDGE_ZLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        1,
+        -1,
+        2,
+        LOC_EDGE_ZLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        0,
+        3,
+        LOC_EDGE_XLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        -1,
+        3,
+        LOC_EDGE_XLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        2,
+        0,
+        3,
+        LOC_EDGE_XLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        2,
+        -1,
+        3,
+        LOC_EDGE_XLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        1,
+        3,
+        LOC_EDGE_ZLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        1,
+        1,
+        3,
+        LOC_EDGE_ZLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        0,
+        -1,
+        3,
+        LOC_EDGE_ZLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Grade(MAT_METAL),
+        1,
+        -1,
+        3,
+        LOC_EDGE_ZLO,
+        Milestone::Crest,
+        false,
+    ),
+    (
+        Op::Make(crown::POWDER, KEG),
+        0,
+        0,
+        0,
+        0,
+        Milestone::Keg,
+        false,
+    ),
 ];
 
 /// Every op the builder knows: the blueprint's, then its own, then what
 /// comes after.
 pub const OPS: usize = STARTER.len() + EXTRAS.len() + LATER.len();
-const _: () = assert!(OPS <= 128, "op sets are u128 masks");
+const _: () = assert!(OPS <= 256, "op sets are two u128 masks");
 
 /// An op's answer comes within this long (`explorer::VERDICT_SECS`).
 const VERDICT_TICKS: u32 = 3 * TICK_HZ;
 /// Tries at one op (no answer, or a refusal that may pass later) before it
 /// is given up.
 pub const MAX_FAILS: u8 = 3;
+/// Surveys (one a second) an op given up on is let be.
+pub const GIVE_UP_SURVEYS: u32 = 2 * 60 * 60;
 /// The builder stands this close to its spot in the core.
 pub const STAND_M: f32 = 0.25;
 /// A route to the stand spot ends this close (`Route::to`'s least); the
@@ -542,8 +1291,14 @@ pub const NEED_ROWS: usize = 3;
 enum Op {
     /// Lay a twig piece: the plan in hand.
     Piece(Part),
+    /// Lay a piece and grade it to a material: the plan in hand, then the
+    /// hammer.
+    Raise(Part, u8),
     /// Put a deployable down: the item itself in hand, named.
     Kit(&'static str),
+    /// The second small box, in the first one's cell ([`SHELF_POSE`]): put
+    /// down with it, before the crew's beds are on that floor.
+    Shelf,
     /// Grade the piece at the address to a material: the hammer in hand.
     Grade(u8),
     /// Bolt the named lock onto what stands at the address: the lock in
@@ -570,8 +1325,8 @@ struct Spec {
     dz: i8,
     level: u8,
     loc: u8,
-    /// `None`: not this body's to build (the feed, the blueprint's upstairs
-    /// box, which the box inside replaces).
+    /// `None`: not this body's to build (the feed, the flight and the box
+    /// upstairs, which the box inside replaces).
     stage: Option<Milestone>,
     /// Done when the pack has the spare for it; holds no milestone back.
     optional: bool,
@@ -670,13 +1425,18 @@ fn spec(i: usize) -> Spec {
         optional: false,
     };
     match STARTER[i] {
+        // The box stands where the flight would, and the shard lays no
+        // flight through a box: three tries every two hours for ever, and
+        // all the work after it waiting. Upstairs is a roof here.
+        BaseOp::Place(Part::Stairs, dx, dz, level, loc)
+        | BaseOp::Upgrade(dx, dz, level, loc @ LOC_RISER_ZLO, _) => none(dx, dz, level, loc),
         BaseOp::Place(part, dx, dz, level, loc) => Spec {
             op: Op::Piece(part),
             dx,
             dz,
             level,
             loc,
-            stage: Some(if level == 0 && part != Part::Stairs {
+            stage: Some(if level == 0 {
                 Milestone::Shell
             } else {
                 Milestone::Upstairs
@@ -713,13 +1473,11 @@ fn spec(i: usize) -> Spec {
             dz,
             level,
             loc,
-            stage: Some(
-                if material == MAT_STONE && level == 0 && loc != LOC_RISER_ZLO {
-                    Milestone::Stone
-                } else {
-                    Milestone::Wood
-                },
-            ),
+            stage: Some(if material == MAT_STONE && level == 0 {
+                Milestone::Stone
+            } else {
+                Milestone::Wood
+            }),
             optional: false,
         },
         BaseOp::Code(dx, dz, level, loc) => Spec {
@@ -750,9 +1508,45 @@ fn addr(plan: &BasePlan, s: &Spec) -> OpAddr {
     }
 }
 
+/// On the last day, what the boxes hold of what the crown still takes comes
+/// out of them, to go up.
+fn for_crown(core: &ClientCore, stored: &Ledger, bill: &mut Bill) {
+    let Some((_, w, _)) = crown::awake(core) else {
+        return;
+    };
+    let mut asked = [(0u16, 0u32); sim_core::limits::MAX_WORK_INPUTS];
+    let n = crate::agent::gate::work_needs(w, &mut asked);
+    for &(item, left) in &asked[..n] {
+        // What is out of them already stays out, or the next visit puts it
+        // back and the one after takes it.
+        bill.add(
+            item,
+            left.min(stored.units(item).saturating_add(count(core, item))),
+        );
+    }
+}
+
+/// Where a kit stands, or will: at its address, but for the second box, which
+/// shares the first one's cell and takes whatever slot of it is free
+/// (`home::body_loc`), a crewmate's bed there or not.
+fn kit_addr(core: &ClientCore, plan: &BasePlan, s: &Spec) -> OpAddr {
+    let at = addr(plan, s);
+    if s.op != Op::Shelf {
+        return at;
+    }
+    let stands = core.deploys.entries().iter().find(|d| {
+        (d.cx, d.cz, d.level) == (at.cx, at.cz, at.level)
+            && d.pose == SHELF_POSE
+            && deploy_def(core, d.row).is_some_and(|def| def.arch == ARCH_BOX)
+    });
+    let loc = stands.map_or_else(|| home::body_loc(core, at.cx, at.cz), |d| d.loc);
+    OpAddr { loc, ..at }
+}
+
 /// The piece shape laid at a grade's address.
 fn shape_at(s: &Spec) -> Option<u8> {
     place_of(s).and_then(|i| match spec(i).op {
+        Op::Raise(part, _) => Some(part_shape(part)),
         Op::Piece(part) => Some(part_shape(part)),
         _ => None,
     })
@@ -762,12 +1556,41 @@ fn shape_at(s: &Spec) -> Option<u8> {
 fn place_of(s: &Spec) -> Option<usize> {
     (0..OPS).find(|&i| {
         let o = spec(i);
-        matches!(o.op, Op::Piece(_)) && (o.dx, o.dz, o.level, o.loc) == (s.dx, s.dz, s.level, s.loc)
+        matches!(o.op, Op::Piece(_) | Op::Raise(..))
+            && (o.dx, o.dz, o.level, o.loc) == (s.dx, s.dz, s.level, s.loc)
     })
 }
 
-const fn bit(i: usize) -> u128 {
-    1 << i
+/// A set of ops, by their numbers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Set([u128; 2]);
+
+impl Set {
+    const NONE: Self = Self([0; 2]);
+
+    fn any(self) -> bool {
+        self != Self::NONE
+    }
+
+    fn has(self, i: usize) -> bool {
+        self.0[i / 128] & (1 << (i % 128)) != 0
+    }
+
+    fn add(&mut self, i: usize) {
+        self.0[i / 128] |= 1 << (i % 128);
+    }
+
+    fn remove(&mut self, i: usize) {
+        self.0[i / 128] &= !(1 << (i % 128));
+    }
+
+    fn or(self, o: Self) -> Self {
+        Self([self.0[0] | o.0[0], self.0[1] | o.0[1]])
+    }
+
+    fn count(self) -> u32 {
+        self.0[0].count_ones() + self.0[1].count_ones()
+    }
 }
 
 /// Up to [`BILL_ROWS`] items and the units of each.
@@ -779,6 +1602,9 @@ struct Bill {
 
 impl Bill {
     fn add(&mut self, item: u16, units: u32) {
+        if units == 0 {
+            return;
+        }
         if let Some(r) = self.rows[..self.n].iter_mut().find(|r| r.0 == item) {
             r.1 = r.1.saturating_add(units);
         } else if self.n < BILL_ROWS {
@@ -1357,7 +2183,7 @@ impl Passage {
             let intent = look_at(seed, haven, core, door);
             let held = *self.held.get_or_insert(tick);
             if tick.wrapping_sub(held) >= HOLD_TICKS
-                && hands.settled()
+                && hands.settled_on_point()
                 && e_picks(core, x, z, hands.view().0, door)
             {
                 self.held = None;
@@ -1412,7 +2238,7 @@ impl Passage {
                 Step::Wait => return Pass::Go(Intent::walk(yaw_toward(p0[0] - x, p0[1] - z))),
                 Step::Blocked => {
                     self.way = None;
-                    return Pass::Fail(Why::Stuck);
+                    return Pass::Fail(route.blocked_why());
                 }
                 Step::Arrived => {
                     self.at = CHAIN.len() - 1;
@@ -1471,6 +2297,9 @@ impl Passage {
             return Pass::Go(Intent::IDLE);
         }
         let yaw = yaw_toward(target[0] - x, target[1] - z);
+        let up = way == Way::In
+            && self.at == FRONT_LEG
+            && crate::agent::doors::sill_over(core, seed, haven, body, door_addr(plan, FRONT));
         if let Some((until, side)) = self.dodge {
             if tick.wrapping_sub(until) > u32::MAX / 2 {
                 return Pass::Go(Intent::walk(side));
@@ -1501,7 +2330,7 @@ impl Passage {
             }
             _ => self.best = Some((left, tick)),
         }
-        Pass::Go(Intent::walk(yaw))
+        Pass::Go(crate::agent::doors::up_sill(Intent::walk(yaw), up))
     }
 
     /// Eyes on the door, then the press once they have settled on it and
@@ -1520,7 +2349,7 @@ impl Passage {
     ) -> Pass {
         let intent = look_at(seed, haven, core, door);
         let held = *self.held.get_or_insert(tick);
-        if tick.wrapping_sub(held) >= HOLD_TICKS && hands.settled() {
+        if tick.wrapping_sub(held) >= HOLD_TICKS && hands.settled_on_point() {
             let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
             if e_picks(core, x, z, hands.view().0, door) {
                 self.held = None;
@@ -1607,18 +2436,21 @@ pub(crate) fn e_picks_by(
 
 /// The look a press of `E` is made along, for [`e_picks_along`]: the eye,
 /// the view's pitch (its yaw is the press's own), and the point the press
-/// means, at the middle of a thing [`LOOKED_SPAN_M`] tall.
+/// means, on a thing [`LOOKED_TALL_M`] tall.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Looked {
     pub eye: [f32; 3],
     pub pitch: u8,
     pub at: [f32; 3],
+    /// What the thing stands on.
+    pub floor: f32,
 }
 
 /// [`e_picks_by`], with the eye's ray: the human client's pick when it has
 /// an eye (`client::ui::interact::resolve`). The ray must meet the thing,
-/// and a bag is a rival only where the ray meets it no later than it meets
-/// the thing (the ray's first hit): a body lying in front of a box is under
+/// and a bag, or a thing that stands on the same floor, is a rival only
+/// where the ray meets it no later than it meets the thing (the ray's first
+/// hit): the second box is taken over the first, and a body lying in front of a box is under
 /// that look, not on it (#533, #540), and a box walked up to with the eyes
 /// still level is not looked at.
 pub(crate) fn e_picks_along(
@@ -1649,9 +2481,8 @@ pub(crate) fn e_picks_along(
             let rect = deploy_rec(core, door).and_then(|d| d.rect(deploy_def(core, d.row)?.arch));
             match rect {
                 Some(rect) => {
-                    let (lo, hi) = LOOKED_SPAN_M;
                     let Some(t) =
-                        client::ui::interact::sight_hit(s, &rect, l.at[1] - lo, l.at[1] + hi)
+                        client::ui::interact::sight_hit(s, &rect, l.floor, l.floor + LOOKED_TALL_M)
                     else {
                         return false;
                     };
@@ -1679,6 +2510,24 @@ pub(crate) fn e_picks_along(
         );
         let rect = sim_core::footprint::Rect::new(bx, bz, r, r, 0);
         client::ui::interact::sight_hit(sight, &rect, by, by + h).is_some_and(|t| t <= target_t)
+    };
+    // Something placed freely that the look clears: a box in front of a box.
+    let cleared = |d: &sim_core::deploy::DeployRec| -> bool {
+        let (Some(sight), Some(target_t), Some(l)) = (sight.as_ref(), target_t, looked) else {
+            return false;
+        };
+        let Some(arch) = deploy_def(core, d.row).map(|def| def.arch) else {
+            return false;
+        };
+        let Some(rect) = d.rect(arch).filter(|_| d.level == door.level) else {
+            return false;
+        };
+        let floor = l.floor;
+        let tall = sim_core::deploy::solid_vol(arch)
+            .map(|v| v.1)
+            .or(sim_core::deploy::low_h(arch));
+        client::ui::interact::sight_hit(sight, &rect, floor, floor + tall.unwrap_or(0.0))
+            .is_none_or(|t| t > target_t)
     };
     let (fx, fz) = sim_core::yaw_dir(yaw);
     // The client's `E` reach (`interact::REACH_M`): a station's, and a
@@ -1715,6 +2564,7 @@ pub(crate) fn e_picks_along(
     let deploys = core.deploys.entries().iter().filter(|d| {
         (d.cx, d.cz, d.level, d.loc) != (door.cx, door.cz, door.level, door.loc)
             && in_reach(d.cx, d.cz, d.level, d.loc)
+            && !cleared(d)
     });
     let rivals = deploys
         .map(|d| {
@@ -1748,10 +2598,8 @@ pub(crate) fn e_picks_along(
     true
 }
 
-/// What [`e_picks_along`] takes a looked-at thing to span about its look
-/// point, `(below, above)` metres: a box 0.65 m tall looked at from
-/// `supply`'s lift, a little over a third of the way up.
-pub(crate) const LOOKED_SPAN_M: (f32, f32) = (0.35, 0.3);
+/// How tall [`e_picks_along`] takes a looked-at thing to be, metres: a box.
+const LOOKED_TALL_M: f32 = 0.65;
 
 /// A bag's place in `E`'s tiebreak.
 const E_RANK_BAG: u8 = 2;
@@ -1762,12 +2610,13 @@ const E_RANK_BAG: u8 = 2;
 /// bench. `u8::MAX` for what `E` does not take at all.
 fn e_rank(arch: u8) -> u8 {
     use sim_core::deploy::{
-        ARCH_BOX, ARCH_DOOR, ARCH_FIRE, ARCH_FURNACE, ARCH_GARAGE_DOOR, ARCH_HEARTH, ARCH_RECYCLER,
-        ARCH_RESEARCH, ARCH_WINDOW_SHUTTER, ARCH_WORKBENCH, ARCH_WORKBENCH2, ARCH_WORKBENCH3,
+        ARCH_BOX, ARCH_BOX_LARGE, ARCH_DOOR, ARCH_DOUBLE_DOOR, ARCH_FIRE, ARCH_FURNACE,
+        ARCH_GARAGE_DOOR, ARCH_HEARTH, ARCH_RECYCLER, ARCH_RESEARCH, ARCH_WINDOW_SHUTTER,
+        ARCH_WORKBENCH, ARCH_WORKBENCH2, ARCH_WORKBENCH3,
     };
     match arch {
-        ARCH_DOOR | ARCH_GARAGE_DOOR | ARCH_WINDOW_SHUTTER => 1,
-        ARCH_BOX => 3,
+        ARCH_DOOR | ARCH_DOUBLE_DOOR | ARCH_GARAGE_DOOR | ARCH_WINDOW_SHUTTER => 1,
+        ARCH_BOX | ARCH_BOX_LARGE => 3,
         ARCH_HEARTH => 4,
         ARCH_FIRE | ARCH_FURNACE => 5,
         ARCH_RECYCLER => 6,
@@ -1814,35 +2663,56 @@ pub(crate) fn aim_point(
         .unwrap_or([px, py, pz])
 }
 
-/// Where a box is looked at from (`x`, `z`) to press `E` on it, and the
-/// eye that looks: [`aim_point`], lifted on the ground floor from a hand
-/// over the floor to about the box's middle. Looked at along the floor, the
-/// ray ran through a body lying in front of the box, which `E` then took
-/// (#533, #540). Pass the pair to [`e_picks_along`].
+/// The look at a box from (`x`, `z`) to press `E` on it: [`aim_point`],
+/// lifted on the ground floor from a hand over the floor to about the box's
+/// middle, or as much higher as clears a box in front of it. Looked at along
+/// the floor, the ray ran through a body lying in front of the box, which `E`
+/// then took (#533, #540). For [`e_picks_along`], with the pitch the hands
+/// have got to.
 pub(crate) fn box_look(
     core: &ClientCore,
     seed: u64,
     haven: &Haven,
     at: OpAddr,
     body: &protocol::EntityState,
-) -> ([f32; 3], [f32; 3]) {
+) -> Looked {
     let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
-    let mut look = aim_point(core, seed, haven, at, x, z);
-    if at.level == 0 {
-        look[1] += BOX_LOOK_LIFT_M;
-    }
+    let low = aim_point(core, seed, haven, at, x, z);
     let eye = [
         x,
         body.qy as f32 * sim_core::movement::POS_Y_Q + crate::agent::tracks::eye_m(false),
         z,
     ];
-    (eye, look)
+    let looked = |lift: f32| {
+        let look = [low[0], low[1] + lift, low[2]];
+        let run = (look[0] - x).hypot(look[2] - z);
+        Looked {
+            eye,
+            pitch: pitch_toward(look[1] - eye[1], run),
+            at: look,
+            floor: low[1] - BOX_HAND_M,
+        }
+    };
+    if at.level != 0 {
+        return Looked {
+            floor: low[1] - 0.35,
+            ..looked(0.0)
+        };
+    }
+    let yaw = yaw_toward(low[0] - x, low[2] - z);
+    BOX_LOOK_LIFTS_M
+        .into_iter()
+        .map(looked)
+        .find(|&l| e_picks_along(core, x, z, yaw, at, 0.0, Some(l)))
+        .unwrap_or(looked(BOX_LOOK_LIFTS_M[0]))
 }
 
-/// How far above where a ground-floor box is looked at (`look_point`, a
-/// hand above its floor) [`box_look`] looks: to about the middle of a box
-/// 0.65 m tall, where the eye's ray clears what lies in front of it.
-const BOX_LOOK_LIFT_M: f32 = 0.25;
+/// How far over its floor `look_point` has a thing on the ground floor.
+const BOX_HAND_M: f32 = 0.1;
+/// How far above that [`box_look`] looks: to about the middle of a box
+/// 0.65 m tall, where the eye's ray clears what lies in front of it, then
+/// nearer its lid.
+const BOX_LOOK_LIFTS_M: [f32; 3] = [0.25, 0.4, 0.5];
 
 /// The plot cell's far corner, where the core, the stair cell and the
 /// airlock meet.
@@ -1893,13 +2763,22 @@ pub(crate) fn door_open(core: &ClientCore, at: OpAddr) -> Option<bool> {
 /// Where `E` measures a deployable at this address from — (its reach, its
 /// aim): a door in a doorway the grid cannot name at that doorway's middle,
 /// both (its address spells the doorway's id, freeform W4); anything else
-/// at its cell's middle and `anchor`, as the human client's pick has it.
+/// at its cell's middle and `anchor`, as the human client's pick has it;
+/// anything placed freely where it stands (`DeployRec::xz`).
 fn e_points(core: &ClientCore, cx: u16, cz: u16, level: u8, loc: u8) -> ((f32, f32), (f32, f32)) {
+    if let Some(d) = body_rec(core, OpAddr { cx, cz, level, loc }) {
+        return (d.xz(), d.xz());
+    }
     if loc == sim_core::build::LOC_NONE {
         let m = sim_core::deploy::edge_mid(core.pieces.cols(), cx, cz, level, loc);
         return (m, m);
     }
     (sim_core::deploy::cell_center(cx, cz), anchor(cx, cz, loc))
+}
+
+/// What stands placed freely at this address: a box, not a door.
+fn body_rec(core: &ClientCore, at: OpAddr) -> Option<&sim_core::deploy::DeployRec> {
+    deploy_rec(core, at).filter(|d| !sim_core::deploy::is_edge_loc(d.loc))
 }
 
 pub(crate) fn look_point(seed: u64, haven: &Haven, core: &ClientCore, at: OpAddr) -> [f32; 3] {
@@ -1910,14 +2789,15 @@ pub(crate) fn look_point(seed: u64, haven: &Haven, core: &ClientCore, at: OpAddr
     {
         return [p.x, p.floor_y + 1.1, p.z];
     }
-    let (x, z) = anchor(at.cx, at.cz, at.loc);
+    let stands = body_rec(core, at);
+    let (x, z) = stands.map_or_else(|| anchor(at.cx, at.cz, at.loc), |d| d.xz());
     let floor = match core.pieces.cols().plate(at.cx, at.cz) {
         Some(plate) => column_floor_y(seed, haven, at.cx, at.cz, plate),
         None => terrain::ground(seed, haven, x, z),
     };
     let up = match at.loc {
         LOC_EDGE_XLO | LOC_EDGE_ZLO | LOC_DIAG_A | LOC_DIAG_B => 1.1,
-        LOC_PLANE if at.level == 0 => 0.1,
+        _ if at.level == 0 && (at.loc == LOC_PLANE || stands.is_some()) => 0.1,
         _ => 0.6,
     };
     [x, floor + level_y(at.level) + up, z]
@@ -1980,6 +2860,12 @@ pub enum Act {
         at: OpAddr,
         op: u8,
         code: LockCode,
+        intent: Intent,
+    },
+    /// Take this piece of its own back down inside its window, for a full
+    /// refund (`encode_action_demolish`): only to break out ([`Breach`]).
+    Raze {
+        at: OpAddr,
         intent: Intent,
     },
     /// Take the deployable at this address back up (`encode_action_demolish`).
@@ -2073,6 +2959,11 @@ pub struct Survey {
     /// Items short for the rest of the milestone, and how many.
     pub needs: [(u16, u32); NEED_ROWS],
     pub needs_len: u8,
+    /// What each of `needs` comes to, from the same count: what the rest of
+    /// the milestone costs of it, what the pack carries and what the box
+    /// holds. The shortfall is the first less the other two, so a mind can
+    /// check the subtraction.
+    pub need_parts: [(u32, u32, u32); NEED_ROWS],
     /// Some op of the milestone can go now.
     pub ready: bool,
     /// Its own cupboard stands on the plot.
@@ -2124,25 +3015,65 @@ pub struct BuildStats {
     pub adopted: u64,
 }
 
+impl BuildStats {
+    /// Things done towards the base: put up, bettered, bolted on, learned
+    /// or made.
+    pub fn work(&self) -> u64 {
+        self.placed
+            + self.deployed
+            + self.graded
+            + self.locks
+            + self.codes
+            + self.learned
+            + self.crafted
+    }
+}
+
+/// The airlock's two outer walls, each with the spot inside it a body breaks
+/// it from and the way out through it, from the airlock's corner.
+type Outer = ((i8, i8, u8, u8), [f32; 2], [f32; 2]);
+const OUTER: [Outer; 2] = [
+    ((2, 1, 0, LOC_EDGE_XLO), [2.4, 1.5], [1.0, 0.0]),
+    ((1, 2, 0, LOC_EDGE_ZLO), [1.5, 2.4], [0.0, 1.0]),
+];
+/// Out through the gap is this far past the wall's inner spot, metres; and
+/// how long one break-out is given.
+const BREACH_OUT_M: f32 = 2.4;
+const BREACH_TICKS: u32 = 40 * TICK_HZ;
+
+/// Breaking out of its own base, its front door blocked for good: which of
+/// [`OUTER`] comes down, since when, and the last ask.
+#[derive(Clone, Copy, Debug)]
+struct Breach {
+    wall: usize,
+    since: u32,
+    aimed: Option<u32>,
+    sent: Option<u32>,
+}
+
 /// The base this body is building, and the op it is on. Outlives goals:
 /// the plot and what stands on it carry over from one build goal to the
 /// next, the op in hand does not.
 #[derive(Clone, Copy, Debug)]
 pub struct Builder {
     plan: Option<BasePlan>,
-    done: u128,
+    done: Set,
     /// Deployables the server said it put down for this body: the mirror
     /// shows where every deployable stands, not whose it is.
-    mine: u128,
+    mine: Set,
     /// Refused for want of support: tried again once something else stands.
-    deferred: u128,
+    deferred: Set,
     /// Tried `MAX_FAILS` times, or out of reach of what this body can do.
-    given_up: u128,
+    /// Taken up again after [`GIVE_UP_SURVEYS`]: a week is a long time to do
+    /// without a lock the server once did not answer for.
+    given_up: Set,
+    /// Surveys since the first of them.
+    given_for: u32,
     /// Gear nobody on the island can make until a work lights (gunpowder
     /// before THE CRUCIBLE burns, `content/arc.toml`): passed over rather
     /// than waited at, so the gear after it comes on, and taken up again
     /// the survey after the work lights. Worked out afresh each survey.
-    held_back: u128,
+    held_back: Set,
     fails: [u8; OPS],
     bad: [Option<(u16, u16)>; BAD_PLOTS],
     waiting: Option<Await>,
@@ -2183,6 +3114,12 @@ pub struct Builder {
     /// Its doors take key locks: it lives alone, not in a guild whose
     /// crew comes in by the code.
     keyed: bool,
+    breach: Option<Breach>,
+    /// The ladder it is taking down, and the ops passed over for one it
+    /// could not, since when.
+    lift: Lift,
+    laddered: Set,
+    ladder_let_be: u32,
     pub stats: BuildStats,
 }
 
@@ -2196,11 +3133,12 @@ impl Builder {
     pub const fn new() -> Self {
         Self {
             plan: None,
-            done: 0,
-            mine: 0,
-            deferred: 0,
-            given_up: 0,
-            held_back: 0,
+            done: Set::NONE,
+            mine: Set::NONE,
+            deferred: Set::NONE,
+            given_up: Set::NONE,
+            given_for: 0,
+            held_back: Set::NONE,
             fails: [0; OPS],
             bad: [None; BAD_PLOTS],
             waiting: None,
@@ -2223,6 +3161,7 @@ impl Builder {
                 milestone: Milestone::Shell,
                 needs: [(0, 0); NEED_ROWS],
                 needs_len: 0,
+                need_parts: [(0, 0, 0); NEED_ROWS],
                 ready: false,
                 hearth: false,
                 bill: [(0, 0); BILL_ROWS],
@@ -2230,6 +3169,10 @@ impl Builder {
                 take_out: false,
                 held_by: sim_core::works::NO_UNLOCK,
             },
+            breach: None,
+            lift: Lift::IDLE,
+            laddered: Set::NONE,
+            ladder_let_be: 0,
             stats: BuildStats {
                 sites: 0,
                 abandoned: 0,
@@ -2255,9 +3198,10 @@ impl Builder {
     /// A new session: no plot until [`Self::find_home`] finds the one from
     /// before (or the body has none, and chooses one).
     pub fn reset(&mut self) {
-        let (stats, code, keyed) = (self.stats, self.code, self.keyed);
+        let (stats, code, keyed, bad) = (self.stats, self.code, self.keyed, self.bad);
         *self = Self::new();
         self.stats = stats;
+        self.bad = bad;
         self.code = code;
         self.keyed = keyed;
     }
@@ -2267,8 +3211,10 @@ impl Builder {
     /// cupboard's spot. Its bags are the one thing the island tells a body
     /// it owns. Without this a new session (every shift, every restart)
     /// walked away from its base, which it took for somebody else's, and
-    /// founded another that never got its roof.
+    /// founded another that never got its roof. Not a plot it gave up: its
+    /// bag still lies in a base it broke out of.
     pub fn find_home(
+        &self,
         core: &ClientCore,
         mut bags: impl Iterator<Item = (u16, u16, u8)>,
     ) -> Option<BasePlan> {
@@ -2280,7 +3226,9 @@ impl Builder {
             let cx = bx.checked_sub(u16::try_from(bag.1).ok()?)?;
             let cz = bz.checked_sub(u16::try_from(bag.2).ok()?)?;
             let plan = BasePlan::new(0, cx, cz);
-            (level == bag.3 && deploy_at(core, addr(&plan, &hearth)).is_some()).then_some(plan)
+            let given_up = self.bad.contains(&Some((cx, cz)));
+            (level == bag.3 && !given_up && deploy_at(core, addr(&plan, &hearth)).is_some())
+                .then_some(plan)
         })
     }
 
@@ -2304,9 +3252,12 @@ impl Builder {
         [cx, cx - 1.0].into_iter().find_map(|px| {
             let plan = BasePlan::new(0, px as u16, cz as u16);
             let c = corner(&plan);
-            (region_at([x - c[0], z - c[1]]) == Region::Room
-                && deploy_at(core, addr(&plan, &hearth)).is_some())
-            .then_some(plan)
+            // A cupboard, not whatever stands there: from the stair cell the
+            // box is where the plot one east would have its own.
+            let cupboard = deploy_rec(core, addr(&plan, &hearth))
+                .and_then(|r| deploy_def(core, r.row))
+                .is_some_and(|d| d.arch == ARCH_HEARTH);
+            (cupboard && region_at([x - c[0], z - c[1]]) == Region::Room).then_some(plan)
         })
     }
 
@@ -2317,10 +3268,10 @@ impl Builder {
         for i in 0..OPS {
             let s = spec(i);
             if s.stage.is_some()
-                && matches!(s.op, Op::Kit(_))
-                && deploy_at(core, addr(&plan, &s)).is_some()
+                && matches!(s.op, Op::Kit(_) | Op::Shelf)
+                && deploy_at(core, kit_addr(core, &plan, &s)).is_some()
             {
-                self.mine |= bit(i);
+                self.mine.add(i);
             }
         }
         self.reconcile(core, &plan);
@@ -2343,6 +3294,7 @@ impl Builder {
         self.began = None;
         self.passage = Passage::IDLE;
         self.use_out = false;
+        self.breach = None;
     }
 
     /// The plot, once chosen.
@@ -2362,7 +3314,7 @@ impl Builder {
 
     /// Ops the server has seen stand (or that stood already).
     pub fn done_ops(&self) -> u32 {
-        self.done.count_ones()
+        self.done.count()
     }
 
     /// Nothing would be lost by switching now: no op waiting on its answer,
@@ -2453,6 +3405,11 @@ impl Builder {
     /// A walk through the doors is under way.
     pub fn passing(&self) -> bool {
         self.passage.busy()
+    }
+
+    /// ...and it is at them, not on the way there from outside.
+    pub fn at_its_doors(&self) -> bool {
+        self.passage.busy() && self.passage.at < CHAIN.len()
     }
 
     /// A walk out through the doors is under way.
@@ -2596,7 +3553,7 @@ impl Builder {
             if (at.cx, at.cz, at.level, at.loc) == (cx, cz, level, loc) && r == ring {
                 self.late = None;
                 if deploy {
-                    self.mine |= bit(op);
+                    self.mine.add(op);
                 }
             }
         }
@@ -2658,6 +3615,14 @@ impl Builder {
     /// second.
     pub fn survey_now(&mut self, core: &ClientCore, stored: &Ledger) {
         self.stored = *stored;
+        if self.given_up.any() {
+            self.given_for += 1;
+            if self.given_for >= GIVE_UP_SURVEYS {
+                (self.given_up, self.given_for) = (Set::NONE, 0);
+                self.fails = [0; OPS];
+            }
+        }
+        self.look_again(core.clock.server_est as u32);
         // Before a plot is chosen the work is the whole blueprint, and its
         // price does not depend on where.
         let plan = self.plan.unwrap_or(BasePlan::new(0, 0, 0));
@@ -2668,16 +3633,19 @@ impl Builder {
         let milestone = self.milestone();
         // Said only once gear has been passed over for it: a body still on
         // its walls is not waiting on anybody's work.
-        let passed = (0..OPS)
-            .any(|i| self.held_back & bit(i) != 0 && spec(i).stage.is_some_and(|m| m < milestone));
+        let passed =
+            (0..OPS).any(|i| self.held_back.has(i) && spec(i).stage.is_some_and(|m| m < milestone));
         let held_by = if passed {
             held_by
         } else {
             sim_core::works::NO_UNLOCK
         };
         let mut needs = [(0u16, 0u32); NEED_ROWS];
+        let mut need_parts = [(0u32, 0u32, 0u32); NEED_ROWS];
         let mut n = 0;
-        let bill = self.with_spare(core, &plan, milestone, self.bill(core, milestone, stored));
+        let mut bill = self.with_spare(core, &plan, milestone, self.bill(core, milestone, stored));
+        self.rearm(core, stored, &mut bill);
+        for_crown(core, stored, &mut bill);
         let mut take_out = false;
         for &(item, units) in &bill.rows[..bill.n] {
             let carried = count(core, item);
@@ -2686,19 +3654,29 @@ impl Builder {
             let short = units.saturating_sub(carried.saturating_add(boxed));
             if short > 0 && n < NEED_ROWS {
                 needs[n] = (item, short);
+                need_parts[n] = (units, carried, boxed);
                 n += 1;
             }
+        }
+        // Junk in the box for what a stall sells of that.
+        if let Some((junk, price)) = crate::agent::gate::junk_for(core, &needs[..n]) {
+            // The junk it carries is spoken for as much as the box's: put
+            // away, it was taken out again a second later.
+            let (carried, boxed) = (count(core, junk), stored.units(junk));
+            bill.add(junk, price.min(carried.saturating_add(boxed)));
+            take_out |= carried < price && boxed > 0;
         }
         let hearth = self.plan.is_some() && self.hearth_stands(core, &plan);
         self.survey = Survey {
             milestone,
             needs,
             needs_len: n as u8,
+            need_parts,
             // An op refused for want of support counts: only a build goal
             // tries it again, once something else stands. Past the last
             // milestone, an optional op the pack has the spare for.
             ready: self
-                .pick_among(core, &plan, milestone, 0)
+                .pick_among(core, &plan, milestone, self.laddered)
                 .is_some_and(|i| self.tool_fits(core, &spec(i))),
             hearth,
             bill: bill.rows,
@@ -2708,13 +3686,45 @@ impl Builder {
         };
     }
 
+    /// Gear it has made and left at home, the pack without it: a death's
+    /// second set comes out of the box, not off the bench.
+    fn rearm(&self, core: &ClientCore, stored: &Ledger, bill: &mut Bill) {
+        for i in 0..OPS {
+            let Op::Make(name, want) = spec(i).op else {
+                continue;
+            };
+            if name == crown::POWDER {
+                continue;
+            }
+            let Some(item) = item_named(core, name).filter(|_| self.done.has(i)) else {
+                continue;
+            };
+            let boxed = stored.units(item);
+            let on_it = self.held(core, item).saturating_sub(boxed);
+            // A thing that stacks (arrows, rounds) goes back in the box the
+            // moment nothing asks for it.
+            let loose = core.catalog.row(usize::from(item)).stack_max > 1;
+            if (on_it < want && boxed > 0) || (loose && on_it > 0) {
+                bill.add(item, want.min(on_it + boxed));
+            }
+        }
+    }
+
     /// Mark the gear still to come that waits on a work's lighting
     /// ([`world_lock`]): what [`Self::held_back`] says. The unlock the first
     /// of it waits on, `NO_UNLOCK` when none does.
     fn hold_back(&mut self, core: &ClientCore) -> u8 {
-        self.held_back = 0;
+        self.held_back = Set::NONE;
         let mut first = sim_core::works::NO_UNLOCK;
-        for i in (0..OPS).filter(|&i| (self.done | self.given_up) & bit(i) == 0) {
+        // A bench goes down in the yard from behind it, over the slab: walls
+        // round it before the second one stands would shut the first one in.
+        let standing = |i: &usize| matches!(spec(*i).op, Op::Swap(BENCH_ITEM, _));
+        if (0..OPS).find(standing).is_some_and(|i| !self.done.has(i)) {
+            (0..OPS)
+                .filter(|&i| matches!(spec(i).stage, Some(Milestone::Yard | Milestone::Loft)))
+                .for_each(|i| self.held_back.add(i));
+        }
+        for i in (0..OPS).filter(|&i| !self.done.or(self.given_up).has(i)) {
             let s = spec(i);
             if s.stage.is_none() {
                 continue;
@@ -2723,7 +3733,7 @@ impl Builder {
                 continue;
             };
             if let Some(u) = item_named(core, name).and_then(|item| world_lock(core, item)) {
-                self.held_back |= bit(i);
+                self.held_back.add(i);
                 if first == sim_core::works::NO_UNLOCK {
                     first = u;
                 }
@@ -2734,8 +3744,8 @@ impl Builder {
 
     /// Done, given up, or waiting on a work: none of these is the work in
     /// hand.
-    fn closed(&self) -> u128 {
-        self.done | self.given_up | self.held_back
+    fn closed(&self) -> Set {
+        self.done.or(self.given_up).or(self.held_back)
     }
 
     /// Its own cupboard, standing on the plot.
@@ -2756,6 +3766,14 @@ impl Builder {
     /// Its own box, standing in the base.
     pub fn box_addr(&self, core: &ClientCore) -> Option<OpAddr> {
         self.own_kit(core, BOX_ITEM)
+    }
+
+    /// Its boxes: the first, and the one behind it.
+    pub fn boxes(&self, core: &ClientCore) -> [Option<OpAddr>; BOXES] {
+        [
+            self.box_addr(core),
+            self.own(core, |op| matches!(op, Op::Shelf)),
+        ]
     }
 
     /// Its workbench and furnace, standing in the base.
@@ -2785,15 +3803,16 @@ impl Builder {
     /// The deployable this body put down for the op that places `name`,
     /// where the mirror still shows one.
     fn own_kit(&self, core: &ClientCore, name: &'static str) -> Option<OpAddr> {
+        self.own(core, |op| puts_down(op, name))
+    }
+
+    fn own(&self, core: &ClientCore, is: impl Fn(Op) -> bool) -> Option<OpAddr> {
         let plan = self.plan?;
         (0..OPS).find_map(|i| {
             let s = spec(i);
-            let at = addr(&plan, &s);
-            (s.stage.is_some()
-                && puts_down(s.op, name)
-                && self.mine & bit(i) != 0
-                && deploy_at(core, at).is_some())
-            .then_some(at)
+            let at = kit_addr(core, &plan, &s);
+            (s.stage.is_some() && is(s.op) && self.mine.has(i) && deploy_at(core, at).is_some())
+                .then_some(at)
         })
     }
 
@@ -2811,7 +3830,7 @@ impl Builder {
     /// Grades that stand: what upkeep is charged on (twig never is).
     pub fn graded(&self) -> u32 {
         (0..OPS)
-            .filter(|&i| self.done & bit(i) != 0 && matches!(spec(i).op, Op::Grade(_)))
+            .filter(|&i| self.done.has(i) && matches!(spec(i).op, Op::Grade(_) | Op::Raise(..)))
             .count() as u32
     }
 
@@ -2819,7 +3838,7 @@ impl Builder {
         (0..STARTER.len()).any(|i| {
             let s = spec(i);
             s.op == Op::Kit(HEARTH_ITEM)
-                && self.mine & bit(i) != 0
+                && self.mine.has(i)
                 && deploy_at(core, addr(plan, &s)).is_some()
         })
     }
@@ -2827,12 +3846,22 @@ impl Builder {
     /// The lowest milestone with work left. An optional op holds none back.
     fn milestone(&self) -> Milestone {
         (0..OPS)
-            .filter(|&i| self.closed() & bit(i) == 0)
+            .filter(|&i| !self.closed().has(i))
             .map(spec)
             .filter(|s| !s.optional)
             .filter_map(|s| s.stage)
             .min()
             .unwrap_or(Milestone::Done)
+    }
+
+    /// The first op the milestone in hand still wants, for a report.
+    pub fn in_hand(&self) -> Option<impl std::fmt::Debug> {
+        let m = self.survey.milestone;
+        (0..OPS)
+            .filter(|&i| !self.closed().has(i))
+            .map(spec)
+            .find(|s| s.stage == Some(m) && !s.optional)
+            .map(|s| (s.op, s.dx, s.dz, s.level, s.loc))
     }
 
     /// What stands on the plot is what is done: a piece at its address,
@@ -2847,7 +3876,7 @@ impl Builder {
         // One pass over each mirror, keeping what stands on the plot: the
         // mirror is the island's, the plot a few cells of it.
         let on_plot = |cx: u16, cz: u16| on_plot(plan, cx, cz);
-        let mut stands = 0u128;
+        let mut stands = Set::NONE;
         for p in core.pieces.entries().iter().filter(|p| on_plot(p.cx, p.cz)) {
             let material = (u16::from(p.row) < core.piece_defs_have)
                 .then(|| core.piece_defs.pieces[usize::from(p.row)].material);
@@ -2864,11 +3893,11 @@ impl Builder {
                 }
                 let done = match s.op {
                     Op::Piece(_) => true,
-                    Op::Grade(m) => material.is_some_and(|have| have >= m),
+                    Op::Grade(m) | Op::Raise(_, m) => material.is_some_and(|have| have >= m),
                     _ => false,
                 };
                 if done {
-                    stands |= bit(i);
+                    stands.add(i);
                 }
             }
         }
@@ -2889,11 +3918,11 @@ impl Builder {
             for i in 0..OPS {
                 let s = spec(i);
                 if s.stage.is_some()
-                    && matches!(s.op, Op::Kit(_))
-                    && self.mine & bit(i) != 0
-                    && addr(plan, &s) == here
+                    && matches!(s.op, Op::Kit(_) | Op::Shelf)
+                    && self.mine.has(i)
+                    && kit_addr(core, plan, &s) == here
                 {
-                    stands |= bit(i);
+                    stands.add(i);
                 }
             }
         }
@@ -2924,7 +3953,7 @@ impl Builder {
                 _ => continue,
             };
             if done {
-                stands |= bit(i);
+                stands.add(i);
             }
         }
         // A swap half done: what it took down still counts as standing, so
@@ -2935,39 +3964,43 @@ impl Builder {
                 for i in 0..OPS {
                     let s = spec(i);
                     if s.op == Op::Kit(from) && addr(plan, &s) == at {
-                        stands |= bit(i);
+                        stands.add(i);
                     }
                 }
             }
         }
         self.done = stands;
         // A grade whose piece was given up never comes.
-        let open = !(stands | self.given_up);
+        let shut = stands.or(self.given_up);
         let tables = core.recipes_have >= core.recipes.recipe_count && catalog_complete(core);
-        for i in (0..OPS).filter(|&i| open & bit(i) != 0) {
+        let benchless = (0..OPS).any(|j| puts_down(spec(j).op, BENCH_ITEM) && self.given_up.has(j))
+            && self.stations(core).tier == 0;
+        for i in (0..OPS).filter(|&i| !shut.has(i)) {
             let s = spec(i);
-            if matches!(s.op, Op::Grade(_))
-                && place_of(&s).is_some_and(|p| self.given_up & bit(p) != 0)
-            {
-                self.given_up |= bit(i);
+            if matches!(s.op, Op::Grade(_)) && place_of(&s).is_some_and(|p| self.given_up.has(p)) {
+                self.given_up.add(i);
             }
             // Nor a station or a piece of gear made only at one whose own
             // op was given up (the furnace, at a bench that never stood).
             if let Some(item) = self.made_item(core, &s) {
                 if count(core, item) == 0 && self.unmakeable(core, item) {
-                    self.given_up |= bit(i);
+                    self.given_up.add(i);
                 }
             }
             // Gear this server has no recipe for never comes; nor what is
             // made from a blueprint whose learning was given up.
+            // Nor a blueprint, its bench given up.
+            if benchless && matches!(s.op, Op::Learn(_)) {
+                self.given_up.add(i);
+            }
             if let Op::Learn(name) | Op::Make(name, _) = s.op {
                 let none = item_named(core, name)
                     .and_then(|item| recipe_any(core, item))
                     .is_none();
                 let unlearned =
-                    (0..OPS).any(|j| spec(j).op == Op::Learn(name) && self.given_up & bit(j) != 0);
+                    (0..OPS).any(|j| spec(j).op == Op::Learn(name) && self.given_up.has(j));
                 if (tables && none) || unlearned {
-                    self.given_up |= bit(i);
+                    self.given_up.add(i);
                 }
             }
         }
@@ -2995,7 +4028,7 @@ impl Builder {
             let Op::Make(name, want) = spec(i).op else {
                 continue;
             };
-            if (self.done | self.given_up) & bit(i) != 0 {
+            if self.done.or(self.given_up).has(i) {
                 continue;
             }
             let Some(item) = item_named(core, name) else {
@@ -3017,6 +4050,7 @@ impl Builder {
     fn made_item(&self, core: &ClientCore, s: &Spec) -> Option<u16> {
         match s.op {
             Op::Kit(name) | Op::Swap(_, name) | Op::Make(name, _) => item_named(core, name),
+            Op::Shelf => item_named(core, BOX_ITEM),
             Op::Lock(name) => item_named(core, name),
             _ => None,
         }
@@ -3028,8 +4062,7 @@ impl Builder {
         if core.recipes_have < core.recipes.recipe_count {
             return false;
         }
-        let lost =
-            |name| (0..OPS).any(|j| puts_down(spec(j).op, name) && self.given_up & bit(j) != 0);
+        let lost = |name| (0..OPS).any(|j| puts_down(spec(j).op, name) && self.given_up.has(j));
         let station_lost = |station: u8| match station {
             STATION_WORKBENCH1 => lost(BENCH_ITEM),
             STATION_WORKBENCH2 => lost(BENCH2_ITEM),
@@ -3063,7 +4096,7 @@ impl Builder {
         };
         for i in 0..OPS {
             let s = spec(i);
-            if s.stage != Some(milestone) || s.optional || self.closed() & bit(i) != 0 {
+            if s.stage != Some(milestone) || s.optional || self.closed().has(i) {
                 continue;
             }
             match s.op {
@@ -3071,6 +4104,18 @@ impl Builder {
                     plan_needed = true;
                     if let Some(row) = piece_row(core, part_shape(part), MAT_TWIG) {
                         bill.add_bill(&piece_bill(core, row));
+                    }
+                }
+                Op::Raise(part, material) => {
+                    let shape = part_shape(part);
+                    let laid = self.laid(core, &s);
+                    plan_needed |= !laid;
+                    hammer_needed = true;
+                    let steps = [(!laid).then_some(MAT_TWIG), Some(material)];
+                    for m in steps.into_iter().flatten() {
+                        if let Some(row) = piece_row(core, shape, m) {
+                            bill.add_bill(&piece_bill(core, row));
+                        }
                     }
                 }
                 Op::Grade(material) => {
@@ -3083,6 +4128,7 @@ impl Builder {
                     }
                 }
                 Op::Kit(name) | Op::Swap(_, name) => kit(name),
+                Op::Shelf => kit(BOX_ITEM),
                 Op::Lock(name) => kit(name),
                 Op::Code => {}
                 Op::Learn(name) => {
@@ -3148,23 +4194,29 @@ impl Builder {
             let s = spec(i);
             if !s.optional
                 || s.stage.is_none_or(|m| m > milestone)
-                || self.closed() & bit(i) != 0
+                || self.closed().has(i)
                 || !self.can_do(core, plan, &s, i)
             {
                 continue;
             }
-            let Some(item) = self.made_item(core, &s) else {
-                continue;
-            };
-            let cost = if self.held(core, item) > 0 {
-                let mut one = Bill::default();
-                one.add(item, 1);
-                one
-            } else {
-                match price(core, item) {
+            let made = self.made_item(core, &s);
+            let cost = match (s.op, made) {
+                (Op::Grade(material), _) => {
+                    match shape_at(&s).and_then(|sh| piece_row(core, sh, material)) {
+                        Some(row) => piece_bill(core, row),
+                        None => continue,
+                    }
+                }
+                (_, Some(item)) if self.held(core, item) > 0 => {
+                    let mut one = Bill::default();
+                    one.add(item, 1);
+                    one
+                }
+                (_, Some(item)) => match price(core, item) {
                     Some((r, _)) => r,
                     None => continue,
-                }
+                },
+                _ => continue,
             };
             let mut total = bill;
             total.add_bill(&cost);
@@ -3188,7 +4240,7 @@ impl Builder {
             let o = spec(j);
             matches!(o.op, Op::Grade(m) if m > material)
                 && (o.dx, o.dz, o.level, o.loc) == (s.dx, s.dz, s.level, s.loc)
-                && (self.done | self.given_up) & bit(j) == 0
+                && !self.done.or(self.given_up).has(j)
         })
     }
 
@@ -3197,11 +4249,19 @@ impl Builder {
     fn tool(&self, core: &ClientCore, s: &Spec) -> Option<u16> {
         match s.op {
             Op::Piece(_) => item_named(core, PLAN_ITEM),
-            Op::Grade(_) => item_named(core, HAMMER_ITEM),
+            Op::Raise(..) if !self.laid(core, s) => item_named(core, PLAN_ITEM),
+            Op::Grade(_) | Op::Raise(..) => item_named(core, HAMMER_ITEM),
             Op::Kit(name) | Op::Swap(_, name) => item_named(core, name),
+            Op::Shelf => item_named(core, BOX_ITEM),
             Op::Lock(name) => item_named(core, name),
             Op::Code | Op::Learn(_) | Op::Make(..) => None,
         }
+    }
+
+    /// The piece an op is about stands, in whatever material.
+    fn laid(&self, core: &ClientCore, s: &Spec) -> bool {
+        self.plan
+            .is_some_and(|p| piece_at(core, addr(&p, s)).is_some())
     }
 
     /// An op that is done with something in hand.
@@ -3236,8 +4296,16 @@ impl Builder {
     fn op_bill(&self, core: &ClientCore, s: &Spec, has: &Stations) -> Option<Bill> {
         let mut bill = match s.op {
             Op::Piece(part) => piece_bill(core, piece_row(core, part_shape(part), MAT_TWIG)?),
+            Op::Raise(part, material) => {
+                let next = if self.laid(core, s) {
+                    material
+                } else {
+                    MAT_TWIG
+                };
+                piece_bill(core, piece_row(core, part_shape(part), next)?)
+            }
             Op::Grade(material) => piece_bill(core, piece_row(core, shape_at(s)?, material)?),
-            Op::Kit(_) | Op::Lock(_) | Op::Swap(..) => Bill::default(),
+            Op::Kit(_) | Op::Shelf | Op::Lock(_) | Op::Swap(..) => Bill::default(),
             Op::Code => return Some(Bill::default()),
             Op::Learn(name) => {
                 let item = item_named(core, name)?;
@@ -3306,7 +4374,7 @@ impl Builder {
     fn ours_at(&self, plan: &BasePlan, at: OpAddr) -> bool {
         (0..OPS).any(|j| {
             let o = spec(j);
-            matches!(o.op, Op::Kit(_)) && self.done & bit(j) != 0 && addr(plan, &o) == at
+            matches!(o.op, Op::Kit(_)) && self.done.has(j) && addr(plan, &o) == at
         })
     }
 
@@ -3315,7 +4383,7 @@ impl Builder {
     /// before it that the pack has the spare for, past what the milestone
     /// still costs.
     fn pick(&self, core: &ClientCore, plan: &BasePlan, milestone: Milestone) -> Option<usize> {
-        self.pick_among(core, plan, milestone, self.deferred)
+        self.pick_among(core, plan, milestone, self.deferred.or(self.laddered))
     }
 
     /// [`Self::pick`], passing over the ops in `skip` as well as those done
@@ -3325,10 +4393,10 @@ impl Builder {
         core: &ClientCore,
         plan: &BasePlan,
         milestone: Milestone,
-        skip: u128,
+        skip: Set,
     ) -> Option<usize> {
         let has = self.stations(core);
-        let open = |i: usize| (self.closed() | skip) & bit(i) == 0;
+        let open = |i: usize| !self.closed().or(skip).has(i);
         let own = (0..OPS).find(|&i| {
             let s = spec(i);
             s.stage == Some(milestone)
@@ -3388,8 +4456,8 @@ impl Builder {
     fn fail(&mut self, i: usize) {
         self.fails[i] = self.fails[i].saturating_add(1);
         if self.fails[i] >= MAX_FAILS {
-            self.given_up |= bit(i);
-            self.deferred &= !bit(i);
+            self.given_up.add(i);
+            self.deferred.remove(i);
             self.stats.given_up += 1;
             if self.swapping == Some(i) {
                 self.swapping = None;
@@ -3398,12 +4466,12 @@ impl Builder {
     }
 
     fn succeed(&mut self, i: usize, deploy: bool, grade: bool) {
-        self.done |= bit(i);
+        self.done.add(i);
         if deploy {
-            self.mine |= bit(i);
+            self.mine.add(i);
         }
         // Something new stands: what lacked support may have it now.
-        self.deferred = 0;
+        self.deferred = Set::NONE;
         if grade {
             self.stats.graded += 1;
         } else if deploy {
@@ -3427,18 +4495,18 @@ impl Builder {
                 }
             }
             Sent::Lock => {
-                self.done |= bit(i);
+                self.done.add(i);
                 self.stats.locks += 1;
             }
             Sent::Code => {
-                self.done |= bit(i);
+                self.done.add(i);
                 self.stats.codes += 1;
             }
             // The first half of a swap: the second goes up before anything
             // else is done.
             Sent::Demolish => self.swapping = Some(i),
             Sent::Unlock | Sent::Read => {
-                self.done |= bit(i);
+                self.done.add(i);
                 self.stats.learned += 1;
             }
         }
@@ -3454,13 +4522,141 @@ impl Builder {
                 self.bad[BAD_PLOTS - 1] = Some((p.cx, p.cz));
             }
         }
-        self.done = 0;
-        self.mine = 0;
-        self.deferred = 0;
-        self.given_up = 0;
+        self.done = Set::NONE;
+        self.mine = Set::NONE;
+        self.deferred = Set::NONE;
+        self.given_up = Set::NONE;
+        self.laddered = Set::NONE;
         self.fails = [0; OPS];
         self.swapping = None;
         self.stats.abandoned += 1;
+    }
+
+    /// A wall of its own is coming down to let it out.
+    pub fn breaking_out(&self) -> bool {
+        self.breach.is_some()
+    }
+
+    /// Stands in its own front doorway: outside by the floor plan, and going
+    /// nowhere when something stands across it.
+    pub fn in_doorway(&self, body: &EntityState) -> bool {
+        self.plan.is_some_and(|plan| {
+            let c = corner(&plan);
+            let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
+            (-1.0..=0.0).contains(&(x - c[0])) && (0.0..=BUILD_CELL_M).contains(&(z - c[1]))
+        })
+    }
+
+    /// Break out of a base whose front door will not let it out (a rock
+    /// across it, say): to the airlock, one of its outer walls with open
+    /// ground behind taken back down, out through the gap, and the plot given
+    /// up. The inner door stays shut behind it. `Done` once outside.
+    #[allow(clippy::too_many_arguments)]
+    pub fn break_out(
+        &mut self,
+        core: &mut ClientCore,
+        seed: u64,
+        haven: &Haven,
+        body: &EntityState,
+        hands: &Hands,
+        route: &mut Route,
+        tick: u32,
+    ) -> Act {
+        let Some(plan) = self.plan else {
+            return Act::Fail(Why::NotFound);
+        };
+        let c = corner(&plan);
+        let (x, z) = (body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q);
+        let mut b = match self.breach {
+            Some(b) => b,
+            None => {
+                let clear = |&(_, at, out): &Outer| {
+                    [1.5, BREACH_OUT_M, 4.0].iter().all(|m| {
+                        let [px, pz] = at_corner(c, [at[0] + out[0] * m, at[1] + out[1] * m]);
+                        !boulder::covers(seed, haven, px, pz, 0.5)
+                    })
+                };
+                let Some(wall) = OUTER.iter().position(clear) else {
+                    return Act::Fail(Why::Stuck);
+                };
+                Breach {
+                    wall,
+                    since: tick,
+                    aimed: None,
+                    sent: None,
+                }
+            }
+        };
+        self.breach = Some(b);
+        if tick.wrapping_sub(b.since) >= BREACH_TICKS {
+            self.breach = None;
+            return Act::Fail(Why::Stuck);
+        }
+        let (part, stand, out) = OUTER[b.wall];
+        let wall = op_addr(
+            &plan,
+            BaseOp::Place(Part::Wall, part.0, part.1, part.2, part.3),
+        );
+        let go = |to: [f32; 2]| Intent::walk(yaw_toward(to[0] - x, to[1] - z));
+        if piece_at(core, wall).is_none() {
+            let gap = [
+                stand[0] + out[0] * BREACH_OUT_M,
+                stand[1] + out[1] * BREACH_OUT_M,
+            ];
+            let to = at_corner(c, gap);
+            if (to[0] - x).hypot(to[1] - z) > 0.5 {
+                return Act::Go(go(to));
+            }
+            self.breach = None;
+            self.abandon();
+            return Act::Done;
+        }
+        let spot = at_corner(c, stand);
+        let left = (spot[0] - x).hypot(spot[1] - z);
+        match self.region(body) {
+            Region::Room => {
+                let act = self.pass_to(core, seed, haven, body, hands, route, AIRLOCK_JOIN, tick);
+                if matches!(act, Act::Fail(_)) {
+                    self.breach = None;
+                }
+                return if act == Act::Done {
+                    Act::Go(Intent::IDLE)
+                } else {
+                    act
+                };
+            }
+            // Through the inner door first, and that shut behind.
+            Region::Airlock if self.passing() => {
+                let act = self.pass_to(core, seed, haven, body, hands, route, AIRLOCK_JOIN, tick);
+                if !matches!(act, Act::Fail(_) | Act::Done) {
+                    return act;
+                }
+            }
+            _ => {}
+        }
+        if left > 0.2 {
+            return Act::Go(go(spot));
+        }
+        // Eyes on the wall, then the ask a player's hammer makes.
+        let intent = Intent {
+            look: Look::Point([
+                spot[0] + out[0],
+                body.qy as f32 * sim_core::movement::POS_Y_Q + 1.2,
+                spot[1] + out[1],
+            ]),
+            ..Intent::IDLE
+        };
+        let aimed = *b.aimed.get_or_insert(tick);
+        let due = b
+            .sent
+            .is_none_or(|at| tick.wrapping_sub(at) >= VERDICT_TICKS);
+        if due && tick.wrapping_sub(aimed) >= HOLD_TICKS && hands.settled_on_point() {
+            b.sent = Some(tick);
+            self.breach = Some(b);
+            return Act::Raze { at: wall, intent };
+        }
+        self.breach = Some(b);
+        Act::Go(intent)
     }
 
     /// Where its guild builds, if it belongs to one (`agent::society`).
@@ -3490,11 +4686,17 @@ impl Builder {
         wood: Option<[f32; 2]>,
         stone: Option<[f32; 2]>,
     ) -> Option<BasePlan> {
-        if let Some(plan) = Self::find_home(core, home.own_bags()) {
+        if let Some(plan) = self.find_home(core, home.own_bags()) {
             self.adopt(core, plan);
             return Some(plan);
         }
         let from = [body.qx as f32 * POS_XZ_Q, body.qz as f32 * POS_XZ_Q];
+        // A crew lives off THE GATE's stalls: its first base goes up within a
+        // short walk of them, on the side its founder comes from. One that
+        // built where it happened to stand spent its days on the road there.
+        let town = crate::agent::gate::gate(core).filter(|g| {
+            !self.keyed && (g[0] - from[0]).hypot(g[1] - from[1]) > society::TOWN_SEAT_MAX_M
+        });
         let bad = self.bad;
         let (_, island) = core.island();
         let table = island.table;
@@ -3503,10 +4705,17 @@ impl Builder {
                 || (0..=2).any(|dx| (0..=1).any(|dz| home.owns(cx + dx, cz + dz, 0, LOC_PLANE)))
                 || scatter_in(seed, table, haven, cx, cz)
                 || !yard_goes(seed, haven, cx, cz)
+                || rocks_in(seed, haven, cx, cz)
+        };
+        let by_town = |gate: [f32; 2]| {
+            society::town_seats(gate, from)
+                .into_iter()
+                .find_map(|at| site::pick_plot(seed, haven, seen, at, None, None, avoid))
         };
         let (cx, cz) = self
             .seat
             .and_then(|seat| site::pick_plot(seed, haven, seen, seat, wood, stone, avoid))
+            .or_else(|| town.and_then(by_town))
             .or_else(|| site::pick_plot(seed, haven, seen, from, wood, stone, avoid))?;
         self.stats.sites += 1;
         Some(BasePlan::new(0, cx, cz))
@@ -3650,6 +4859,7 @@ impl Builder {
             },
         };
         self.reconcile(core, &plan);
+        self.look_again(tick);
         let milestone = self.milestone();
         let began = *self.began.get_or_insert(milestone);
         if milestone > began {
@@ -3678,14 +4888,15 @@ impl Builder {
                 // Everything left was refused for support: once more each, now
                 // that more stands.
                 let deferred = self.deferred;
-                (deferred != 0)
+                deferred
+                    .any()
                     .then(|| {
                         for i in 0..OPS {
-                            if deferred & bit(i) != 0 {
+                            if deferred.has(i) {
                                 self.fail(i);
                             }
                         }
-                        self.deferred = 0;
+                        self.deferred = Set::NONE;
                         self.pick(core, &plan, milestone)
                     })
                     .flatten()
@@ -3695,11 +4906,18 @@ impl Builder {
                 self.survey.ready = false;
                 return Act::Done;
             }
+            // Nothing but what a ladder stands in, and it will not come away.
+            if self.laddered.any() {
+                return Act::Fail(Why::Stuck);
+            }
             // The pack is short: the mind sends it for materials.
             return Act::Fail(Why::MissingInputs);
         };
+        if let Some(at) = self.ladder_over(core, &plan, i) {
+            return self.take_down(core, seed, haven, &plan, body, hands, route, i, at, tick);
+        }
         let s = spec(i);
-        let at = addr(&plan, &s);
+        let at = kit_addr(core, &plan, &s);
         let tool = self.tool(core, &s);
         if Self::handed(&s) && tool.is_none() {
             self.fail(i);
@@ -3788,14 +5006,18 @@ impl Builder {
                 tick
             }
         };
-        if tick.wrapping_sub(held) < HOLD_TICKS || !hands.settled() {
+        if tick.wrapping_sub(held) < HOLD_TICKS || !hands.settled_on_point() {
             return Act::Go(intent);
         }
         self.held = None;
         let act = match s.op {
             Op::Piece(part) => piece_row(core, part_shape(part), MAT_TWIG)
                 .map(|row| (Act::Place { row, at, intent }, Sent::Place)),
-            Op::Grade(material) => Some((
+            Op::Raise(part, _) if !self.laid(core, &s) => {
+                piece_row(core, part_shape(part), MAT_TWIG)
+                    .map(|row| (Act::Place { row, at, intent }, Sent::Place))
+            }
+            Op::Grade(material) | Op::Raise(_, material) => Some((
                 Act::Upgrade {
                     at,
                     material,
@@ -3803,13 +5025,21 @@ impl Builder {
                 },
                 Sent::Grade,
             )),
-            Op::Kit(name) | Op::Swap(_, name) => kit_row(core, tool).map(|row| {
+            Op::Kit(_) | Op::Shelf | Op::Swap(..) => kit_row(core, tool).map(|row| {
                 (
                     Act::Deploy {
                         row,
-                        at,
-                        pose: kit_pose(name),
-                        bag: name == BAG_ITEM,
+                        // The shard files it under a slot of its own: which,
+                        // is what the answer is known by.
+                        at: match s.op {
+                            Op::Shelf => addr(&plan, &s),
+                            _ => at,
+                        },
+                        pose: match s.op {
+                            Op::Kit(name) | Op::Swap(_, name) => kit_pose(name),
+                            _ => SHELF_POSE,
+                        },
+                        bag: s.op == Op::Kit(BAG_ITEM),
                         intent,
                     },
                     Sent::Deploy,
@@ -3930,7 +5160,7 @@ impl Builder {
                     self.approach = None;
                     return Some(Act::Go(step.walk().unwrap_or(Intent::IDLE)));
                 }
-                Step::Blocked => return Some(Act::Fail(Why::Stuck)),
+                Step::Blocked => return Some(Act::Fail(route.blocked_why())),
                 Step::Wait => return Some(Act::Go(Intent::IDLE)),
                 Step::Arrived => {}
             }
@@ -3987,7 +5217,7 @@ impl Builder {
         };
         let waited = tick.wrapping_sub(held);
         if waited >= HOLD_TICKS
-            && hands.settled()
+            && hands.settled_on_point()
             && e_picks_by(core, x, z, hands.view().0, at, PRESS_SLACK_M)
         {
             let act = match (sent, self.code) {
@@ -4082,7 +5312,7 @@ impl Builder {
         };
         let waited = tick.wrapping_sub(held);
         if waited < HOLD_TICKS
-            || !hands.settled()
+            || !hands.settled_on_point()
             || !e_picks_by(core, x, z, hands.view().0, bench, PRESS_SLACK_M)
         {
             if waited >= VERDICT_TICKS {
@@ -4155,6 +5385,77 @@ impl Builder {
         }
     }
 
+    /// The ladder standing where op `i` goes ([`ladder`]).
+    fn ladder_over(&self, core: &ClientCore, plan: &BasePlan, i: usize) -> Option<OpAddr> {
+        let s = spec(i);
+        let at = addr(plan, &s);
+        match s.op {
+            Op::Piece(part) => ladder::under_piece(core, part_shape(part), at),
+            Op::Kit(name) | Op::Swap(_, name) => {
+                let row = kit_row(core, item_named(core, name)?)?;
+                let arch = core.deploy_defs.defs[usize::from(row)].arch;
+                ladder::under_kit(core, arch, at, kit_pose(name))
+            }
+            _ => None,
+        }
+    }
+
+    /// Take down the ladder at `at` that op `i` cannot go in through, from
+    /// wherever a hand has it on the way to where a kit in that cell is
+    /// worked from. One it cannot get to is let be a while with the op, and
+    /// never counts towards giving the op up.
+    #[allow(clippy::too_many_arguments)]
+    fn take_down(
+        &mut self,
+        core: &mut ClientCore,
+        seed: u64,
+        haven: &Haven,
+        plan: &BasePlan,
+        body: &EntityState,
+        hands: &Hands,
+        route: &mut Route,
+        i: usize,
+        at: OpAddr,
+        tick: u32,
+    ) -> Act {
+        let why = if !self.passage.busy() && ladder::in_hand(core, body, at) {
+            self.approach = None;
+            match self.lift.step(core, body, hands, at, tick) {
+                Hand::Go(intent) => return Act::Go(intent),
+                Hand::Take(intent) => return Act::Demolish { at, intent },
+                Hand::LetBe => Why::Refused,
+            }
+        } else {
+            let s = spec(i);
+            let s = match s.op {
+                // A foundation is laid from inside, over a wall that hides
+                // what stands on its ground.
+                Op::Piece(_) if s.loc == LOC_PLANE => Spec {
+                    op: Op::Kit(""),
+                    ..s
+                },
+                _ => s,
+            };
+            match self.walk_to(core, seed, haven, plan, body, hands, route, &s, tick) {
+                Some(Act::Fail(why)) => why,
+                Some(act) => return act,
+                None if ladder::in_hand(core, body, at) => return Act::Go(Intent::IDLE),
+                None => Why::Stuck,
+            }
+        };
+        self.laddered.add(i);
+        self.ladder_let_be = tick;
+        Act::Fail(why)
+    }
+
+    /// Ops passed over for a ladder are tried again once it has been let be
+    /// long enough.
+    fn look_again(&mut self, tick: u32) {
+        if tick.wrapping_sub(self.ladder_let_be) >= ladder::LET_BE_TICKS {
+            self.laddered = Set::NONE;
+        }
+    }
+
     /// What a refusal of op `i` means for the job; `Some` ends the goal.
     fn refused(&mut self, core: &ClientCore, i: usize, ring: Ring, reason: u32) -> Option<Act> {
         use sim_core::research::{REFUSE_R_BENCH, REFUSE_R_COST, REFUSE_R_KNOWN};
@@ -4201,22 +5502,26 @@ impl Builder {
             if let Some(plan) = self.plan {
                 self.reconcile(core, &plan);
             }
-            if self.done & bit(i) == 0 {
+            // A ladder is neither: it comes down, and the op goes again.
+            let laddered = self
+                .plan
+                .is_some_and(|plan| self.ladder_over(core, &plan, i).is_some());
+            if !self.done.has(i) && !laddered {
                 self.fail(i);
             }
         } else if reach {
             self.restand = true;
             self.fail(i);
         } else if support {
-            self.deferred |= bit(i);
+            self.deferred.add(i);
         } else if cost {
             return Some(Act::Fail(Why::MissingInputs));
         } else if claim || terrain {
             // Before its cupboard stands the plot is not yet this body's: the
             // ground or somebody's claim says to build elsewhere. After, it
             // is one op's trouble.
-            let claimed = (0..STARTER.len())
-                .any(|j| spec(j).op == Op::Kit(HEARTH_ITEM) && self.done & bit(j) != 0);
+            let claimed =
+                (0..STARTER.len()).any(|j| spec(j).op == Op::Kit(HEARTH_ITEM) && self.done.has(j));
             if !claimed {
                 self.abandon();
                 return Some(Act::Fail(Why::NoSpot));
@@ -4279,17 +5584,27 @@ fn belt_move(core: &ClientCore, item: u16) -> Option<(u8, u8, u16)> {
     Some((from as u8, to as u8, core.inv[from].count))
 }
 
+/// The most the ground behind the yard may lie under its floor or over it,
+/// metres: the stations go down from there, over the slab's edge.
+const BACK_DROP_M: f32 = 0.9;
+
 /// The ground behind the core takes the benches' foundations: the
-/// foundation's terrain rule on both cells, clear of the edge.
+/// foundation's terrain rule on both cells, clear of the edge; and from
+/// behind them a hand sees onto them. Two metres below the slab, a founder
+/// was refused its furnace and its bench, and never learned a thing.
 fn yard_goes(seed: u64, haven: &Haven, cx: u16, cz: u16) -> bool {
+    let floor = column_floor_y(seed, haven, cx, cz, 0);
+    let c = corner(&BasePlan::new(0, cx, cz));
     [YARD, ANNEX].iter().all(|&(dx, dz)| {
-        match (
-            cx.checked_add_signed(i16::from(dx)),
-            cz.checked_add_signed(i16::from(dz)),
-        ) {
-            (Some(x), Some(z)) => site::foundation_goes(seed, haven, x, z),
-            _ => false,
-        }
+        let [x, z] = at_corner(c, behind((dx, dz)));
+        (terrain::ground(seed, haven, x, z) - floor).abs() <= BACK_DROP_M
+            && match (
+                cx.checked_add_signed(i16::from(dx)),
+                cz.checked_add_signed(i16::from(dz)),
+            ) {
+                (Some(x), Some(z)) => site::foundation_goes(seed, haven, x, z),
+                _ => false,
+            }
     })
 }
 
@@ -4324,9 +5639,72 @@ fn scatter_in(
     false
 }
 
+/// Does a rock formation (`sim_core::boulder`, which the scatter knows
+/// nothing of) stand on the base, its yard, or the cell of ground out of its
+/// front door? One across the doorway walls its founder in.
+fn rocks_in(seed: u64, haven: &Haven, cx: u16, cz: u16) -> bool {
+    let half = 2.0 * BUILD_CELL_M;
+    let (mx, mz) = (
+        (f32::from(cx) + 1.0) * BUILD_CELL_M,
+        (f32::from(cz) + 1.0) * BUILD_CELL_M,
+    );
+    let mut hit = false;
+    boulder::cells_near(mx, mz, half * std::f32::consts::SQRT_2, |bx, bz| {
+        hit = hit
+            || boulder::formation(seed, haven, bx, bz).iter().any(|b| {
+                let (dx, dz) = (
+                    ((b.x - mx).abs() - half).max(0.0),
+                    ((b.z - mz).abs() - half).max(0.0),
+                );
+                dx * dx + dz * dz < b.radius() * b.radius()
+            });
+    });
+    hit
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The boulders are their own field, which the scatter's rule never
+    /// reads: a founder built plot (904, 738) with one across its own front
+    /// door and could not get out. No plot it picks has a rock in the way
+    /// of its door, or a sill it cannot step back up to.
+    #[test]
+    fn a_plot_keeps_clear_of_boulders_and_high_sills() {
+        const SEED: u64 = 20260731;
+        let haven = terrain::haven(SEED);
+        let seen = Seen::new();
+        let pick = |x: f32, z: f32| {
+            site::pick_plot(SEED, &haven, &seen, [x, z], None, None, |cx, cz| {
+                rocks_in(SEED, &haven, cx, cz)
+            })
+        };
+        assert!(!yard_goes(SEED, &haven, 509, 720), "two metres down");
+        assert!(yard_goes(SEED, &haven, 696, 684));
+        assert!(rocks_in(SEED, &haven, 904, 738));
+        assert_ne!(pick(2712.0, 2215.0), Some((904, 738)));
+        let mut found = 0;
+        for i in 0..20 {
+            for j in 0..20 {
+                let (x, z) = (640.0 + i as f32 * 146.0, 640.0 + j as f32 * 146.0);
+                let Some((cx, cz)) = pick(x, z) else {
+                    continue;
+                };
+                found += 1;
+                let (dx, dz) = (
+                    (f32::from(cx) + 1.0) * BUILD_CELL_M + site::DOOR_OUT_M[0],
+                    (f32::from(cz) + 1.0) * BUILD_CELL_M + site::DOOR_OUT_M[1],
+                );
+                assert!(
+                    !boulder::covers(SEED, &haven, dx, dz, 0.6),
+                    "a rock at the door of ({cx}, {cz})"
+                );
+                assert!(site::front_sill(SEED, &haven, cx, cz) <= site::SILL_MAX_M);
+            }
+        }
+        assert!(found > 200, "{found} plots found over the island");
+    }
 
     #[test]
     #[allow(clippy::needless_range_loop)]
@@ -4336,12 +5714,17 @@ mod tests {
         for i in 0..OPS {
             let s = spec(i);
             let Some(m) = s.stage else {
-                // Only the rent and the box the one inside replaces are
-                // passed over.
+                // Only the rent, and the box and the flight the box inside
+                // replaces, are passed over.
                 assert!(
                     matches!(
                         STARTER.get(i),
-                        Some(BaseOp::Feed(..) | BaseOp::Deploy(Kit::Box, ..))
+                        Some(
+                            BaseOp::Feed(..)
+                                | BaseOp::Deploy(Kit::Box, ..)
+                                | BaseOp::Place(Part::Stairs, ..)
+                                | BaseOp::Upgrade(_, _, _, LOC_RISER_ZLO, _)
+                        )
                     ),
                     "op {i} {:?} is never built",
                     STARTER.get(i)
@@ -4375,9 +5758,9 @@ mod tests {
             last = last.max(m);
         }
         // The shell: three foundations, seven walls, two doorways and the
-        // cupboard. Two doors and a key lock on each, the box and the bag.
+        // cupboard. Two doors and a key lock on each, two boxes and the bag.
         assert_eq!(seen[Milestone::Shell as usize], 13);
-        assert_eq!(seen[Milestone::Doors as usize], 6);
+        assert_eq!(seen[Milestone::Doors as usize], 7);
         assert_eq!(seen[Milestone::Stone as usize], 12);
         assert!(seen[Milestone::Upstairs as usize] >= 10);
         // Its stations in reach of the stand spot, the bench on a stone
@@ -4388,18 +5771,29 @@ mod tests {
         // A lock and its code on both doors and the cupboard, the front
         // door in metal, and the inner one when the fragments are spare.
         assert_eq!(seen[Milestone::Locks as usize], 8);
-        let optional: Vec<(Op, i8, i8, u8, u8)> = (0..OPS)
-            .map(spec)
-            .filter(|s| s.optional)
-            .map(|s| (s.op, s.dx, s.dz, s.level, s.loc))
-            .collect();
+        // The yard's walls and its cover, and the storey over it.
+        assert_eq!(seen[Milestone::Yard as usize], 6);
+        assert_eq!(seen[Milestone::Loft as usize], 6);
         let (dx, dz, level, loc) = INNER;
-        assert_eq!(
-            optional,
-            [(Op::Swap(DOOR_ITEM, METAL_DOOR_ITEM), dx, dz, level, loc)]
-        );
+        for s in (0..OPS).map(spec).filter(|s| s.optional) {
+            assert_eq!(s.op, Op::Swap(DOOR_ITEM, METAL_DOOR_ITEM));
+            assert_eq!((s.dx, s.dz, s.level, s.loc), (dx, dz, level, loc));
+        }
         // The second bench, in the first one's place.
         assert_eq!(seen[Milestone::Bench2 as usize], 1);
+        // Two storeys more, every wall and doorway in metal, a keg of
+        // powder, and nothing after that.
+        assert_eq!(seen[Milestone::Third as usize], 12);
+        assert_eq!(seen[Milestone::Metal as usize], 23);
+        assert_eq!(seen[Milestone::Fourth as usize], 12);
+        assert_eq!(seen[Milestone::Crest as usize], 16);
+        assert_eq!(seen[Milestone::Keg as usize], 1);
+        let laid = |i: &usize| matches!(spec(*i).op, Op::Piece(_) | Op::Raise(..));
+        let pieces = (0..OPS)
+            .filter(|i| spec(*i).stage.is_some())
+            .filter(laid)
+            .count();
+        assert_eq!(pieces, 60, "what a crew's base comes to");
         assert_eq!(seen[Milestone::Done as usize], 0);
         // Every gear milestone has work, and a blueprint is learned before
         // what it teaches is made.
@@ -4508,11 +5902,11 @@ mod tests {
             }
         }
         let out_in_the_open = (140, 140, 0);
-        assert!(Builder::find_home(&core, [out_in_the_open].into_iter()).is_none());
-        let in_the_airlock = (101, 101, 0);
-        let found = Builder::find_home(&core, [out_in_the_open, in_the_airlock].into_iter());
-        assert_eq!(found.map(|p| (p.cx, p.cz)), Some((100, 100)));
         let mut b = Builder::new();
+        assert!(b.find_home(&core, [out_in_the_open].into_iter()).is_none());
+        let in_the_airlock = (101, 101, 0);
+        let found = b.find_home(&core, [out_in_the_open, in_the_airlock].into_iter());
+        assert_eq!(found.map(|p| (p.cx, p.cz)), Some((100, 100)));
         b.adopt(&core, found.unwrap());
         b.survey_now(&core, &Ledger::EMPTY);
         assert!(b.survey().hearth, "its cupboard, its own again");
@@ -4521,6 +5915,262 @@ mod tests {
         // the roof.
         assert_eq!(b.survey().milestone, Milestone::Doors);
         assert_eq!(b.stats.adopted, 1);
+        // Given up, it is not its home again, in this session or the next.
+        b.abandon();
+        assert!(b.find_home(&core, [in_the_airlock].into_iter()).is_none());
+        b.reset();
+        assert!(b.find_home(&core, [in_the_airlock].into_iter()).is_none());
+    }
+
+    /// A walled base on real ground, its yard still bare, in the mirror of a
+    /// client on the shipped tables.
+    fn walled_base() -> (Box<ClientCore>, BasePlan) {
+        use crate::agent::wiki::SOURCES;
+        const SEED: u64 = 20260731;
+        let content = content::Content::from_sources(&SOURCES).unwrap();
+        let tables = crate::net::bake_all(&content).unwrap();
+        let mut core = Box::new(ClientCore::new(SEED, 1, 0));
+        core.catalog = tables.catalog;
+        core.piece_defs = tables.build;
+        core.piece_defs_have = core.piece_defs.piece_count;
+        core.deploy_defs = tables.deploy;
+        core.deploy_defs_have = core.deploy_defs.def_count;
+        let haven = terrain::haven(SEED);
+        let (cx, cz) = site::pick_plot(
+            SEED,
+            &haven,
+            &Seen::new(),
+            [2712.0, 2215.0],
+            None,
+            None,
+            |cx, cz| rocks_in(SEED, &haven, cx, cz) || !yard_goes(SEED, &haven, cx, cz),
+        )
+        .unwrap();
+        let plan = BasePlan::new(0, cx, cz);
+        for i in 0..OPS {
+            let s = spec(i);
+            let at = addr(&plan, &s);
+            if !matches!(s.stage, Some(Milestone::Shell | Milestone::Doors)) {
+                continue;
+            }
+            if let Op::Piece(part) = s.op {
+                let rec = sim_core::build::PieceRec {
+                    cx: at.cx,
+                    cz: at.cz,
+                    level: at.level,
+                    loc: at.loc,
+                    row: piece_row(&core, part_shape(part), MAT_TWIG).unwrap() as u8,
+                    id: 1 + i as u32,
+                    bld: 1,
+                    sock: sim_core::sock::from_grid(cx, cz, at.cx, at.cz, at.loc).unwrap(),
+                    ..Default::default()
+                };
+                let frame = sim_core::build::grid_frame(SEED, &haven, cx, cz);
+                stream(&mut core, |buf| {
+                    protocol::event::encode_event_piece_placed(&rec, &frame, buf)
+                });
+            }
+        }
+        (core, plan)
+    }
+
+    /// Lean a ladder with its middle at (`x`, `z`), as the server lets
+    /// anybody.
+    fn lean(core: &mut ClientCore, x: f32, z: f32) -> OpAddr {
+        use sim_core::deploy::{body_site, DeployRec, ARCH_LADDER};
+        let defs = &core.deploy_defs;
+        let row = (0..usize::from(defs.def_count))
+            .find(|&r| defs.defs[r].arch == ARCH_LADDER)
+            .unwrap();
+        let (cx, cz, ox, oz) = sim_core::footprint::quantize(x, z).unwrap();
+        let pose = sim_core::footprint::Pose { ox, oz, yaw: 0 };
+        let recs = core.deploys.entries();
+        let (seed, haven, cols) = (core.predict.seed(), core.haven(), core.pieces.cols());
+        let placement = defs.defs[row].placement;
+        let site = body_site(
+            seed,
+            haven,
+            cols,
+            recs,
+            defs,
+            placement,
+            ARCH_LADDER,
+            cx,
+            cz,
+            0,
+            pose,
+        );
+        assert!(site.is_ok(), "refused {:?}", site.err());
+        let rec = DeployRec {
+            cx,
+            cz,
+            row: row as u8,
+            loc: LOC_PLANE,
+            pose,
+            ..Default::default()
+        };
+        stream(core, |buf| {
+            protocol::event::encode_event_deploy_placed(&rec, buf)
+        });
+        OpAddr {
+            cx,
+            cz,
+            level: 0,
+            loc: LOC_PLANE,
+        }
+    }
+
+    fn yard_op() -> usize {
+        (0..OPS)
+            .find(|&i| {
+                let s = spec(i);
+                matches!(s.op, Op::Piece(_)) && (s.dx, s.dz) == YARD
+            })
+            .unwrap()
+    }
+
+    /// A ladder against the back wall refuses the yard's foundation however
+    /// often it is asked for: that is not the foundation's fault, and the
+    /// bench is not given up over it. One leaned beside the front door is in
+    /// nobody's way.
+    #[test]
+    fn a_ladder_on_the_yard_never_gives_the_bench_up() {
+        let (mut core, plan) = walled_base();
+        let c = corner(&plan);
+        let mut b = Builder::new();
+        b.plan = Some(plan);
+        let bench = (0..OPS)
+            .find(|&i| spec(i).op == Op::Kit(BENCH_ITEM))
+            .unwrap();
+        let yard = yard_op();
+        lean(&mut core, c[0] - 0.6, c[1] + 0.6);
+        assert!((0..OPS).all(|i| b.ladder_over(&core, &plan, i).is_none()));
+        let back = c[1] - BUILD_CELL_M - 0.3;
+        let ladder = lean(&mut core, c[0] - 1.4, back);
+        assert_eq!(b.ladder_over(&core, &plan, yard), Some(ladder));
+        for _ in 0..=MAX_FAILS {
+            let end = b.refused(&core, yard, Ring::Build, REFUSE_B_SPOT);
+            assert_eq!(end, None);
+        }
+        assert!(!b.given_up.has(yard) && !b.given_up.has(bench));
+        // Anything else that stands there still is.
+        let (core, plan) = walled_base();
+        b.plan = Some(plan);
+        for _ in 0..MAX_FAILS {
+            b.refused(&core, yard, Ring::Build, REFUSE_B_SPOT);
+        }
+        assert!(b.given_up.has(yard));
+    }
+
+    /// It is taken down from where a hand has it: not through the wall from
+    /// inside, but out behind the yard. One that will not come away is let
+    /// be a while, with what waits on it, and then tried again.
+    #[test]
+    fn a_ladder_in_the_way_of_the_yard_is_taken_down() {
+        let (mut core, plan) = walled_base();
+        let c = corner(&plan);
+        let (seed, haven) = (core.predict.seed(), *core.haven());
+        let ladder = lean(&mut core, c[0] - 1.4, c[1] - BUILD_CELL_M - 0.3);
+        let stand = |rel: [f32; 2]| {
+            let [x, z] = at_corner(c, rel);
+            let ground = terrain::ground(seed, &haven, x, z);
+            let cols = core.pieces.cols();
+            let y = sim_core::collide::body_ground(seed, &haven, cols, x, z, ground + 0.5);
+            let y = y.max(ground);
+            EntityState {
+                qx: (x / POS_XZ_Q) as i32,
+                qy: (y / sim_core::movement::POS_Y_Q) as i32,
+                qz: (z / POS_XZ_Q) as i32,
+                grounded: true,
+                ..EntityState::default()
+            }
+        };
+        let (inside, out) = (stand(CHAIN[0]), stand(behind(YARD)));
+        assert!(!ladder::in_hand(&core, &inside, ladder), "through a wall");
+        assert!(ladder::in_hand(&core, &out, ladder));
+
+        let mut b = Builder::new();
+        b.plan = Some(plan);
+        let yard = yard_op();
+        let mut hands = Hands::new(crate::agent::hands::Skill::NOVICE);
+        let tracks = crate::agent::tracks::Tracks::new();
+        let mut route = Route::new();
+        let mut step = |b: &mut Builder, core: &mut ClientCore, body: &EntityState, tick: u32| {
+            let act = b.take_down(
+                core, seed, &haven, &plan, body, &hands, &mut route, yard, ladder, tick,
+            );
+            if let Act::Go(intent) | Act::Demolish { intent, .. } = act {
+                let eye = [
+                    body.qx as f32 * POS_XZ_Q,
+                    body.qy as f32 * sim_core::movement::POS_Y_Q + 1.6,
+                    body.qz as f32 * POS_XZ_Q,
+                ];
+                let base = sim_core::input::InputFrame {
+                    seq: tick as u16,
+                    ..Default::default()
+                };
+                hands.drive(&intent, &tracks, eye, base);
+            }
+            act
+        };
+        assert!(matches!(step(&mut b, &mut core, &inside, 1), Act::Go(_)));
+        let mut asked = 0;
+        let mut tick = 10;
+        let end = loop {
+            match step(&mut b, &mut core, &out, tick) {
+                Act::Demolish { at, .. } => {
+                    assert_eq!(at, ladder);
+                    asked += 1;
+                }
+                Act::Go(_) => {}
+                end => break end,
+            }
+            tick += 1;
+            assert!(tick < 60 * TICK_HZ);
+        };
+        assert_eq!((end, asked), (Act::Fail(Why::Refused), 3));
+        assert!(b.laddered.has(yard) && !b.given_up.any());
+        b.look_again(tick + ladder::LET_BE_TICKS - 1);
+        assert!(b.laddered.has(yard));
+        b.look_again(tick + ladder::LET_BE_TICKS);
+        assert!(!b.laddered.any());
+    }
+
+    /// Each need carries the parts of its own count, taken in the same
+    /// pass: what the milestone costs of it, less the pack, less the box.
+    /// A mind shown only the difference could not check it (#569, #572).
+    #[test]
+    fn a_need_is_its_cost_less_the_pack_and_the_box() {
+        use sim_core::gather::ItemStack;
+        let mut core = Box::new(ClientCore::new(1, 1, 0));
+        core.piece_defs = sim_core::build::BuildContent::probe_fixture();
+        core.piece_defs_have = core.piece_defs.piece_count;
+        // The fixture's twig is paid in item 0.
+        let wood = 0;
+        core.inv[0] = ItemStack {
+            item: wood,
+            count: 30,
+            ..ItemStack::EMPTY
+        };
+        core.cont_kind = sim_core::inventory::CONT_BOX;
+        core.cont_handle = 7;
+        core.cont[0] = ItemStack {
+            item: wood,
+            count: 5,
+            ..ItemStack::EMPTY
+        };
+        let mut boxed = Ledger::EMPTY;
+        assert!(boxed.on_cont(&core, 7));
+        let mut b = Builder::new();
+        b.survey_now(&core, &boxed);
+        let s = b.survey();
+        assert_eq!(s.milestone, Milestone::Shell);
+        // Three foundations at 5, seven walls and two doorways at 3.
+        assert_eq!(s.needs(), &[(wood, 7)]);
+        assert_eq!(s.need_parts[0], (42, 30, 5));
+        for (&(_, short), &(costs, carried, boxed)) in s.needs().iter().zip(&s.need_parts) {
+            assert_eq!(short, costs - carried - boxed);
+        }
     }
 
     /// Twig rots within the upkeep hour it went down in, and a raid breaks
@@ -4576,7 +6226,7 @@ mod tests {
         });
         b.survey_now(&core, &Ledger::EMPTY);
         assert_eq!(b.survey().milestone, Milestone::Shell);
-        assert_eq!(b.done & bit(wall), 0, "the wall is built again");
+        assert!(!b.done.has(wall), "the wall is built again");
 
         // A deployable at the bag's address that this body did not put
         // down is not its bag.
@@ -4594,7 +6244,7 @@ mod tests {
             protocol::event::encode_event_deploy_placed(&rec, buf)
         });
         b.survey_now(&core, &Ledger::EMPTY);
-        assert_eq!(b.done & bit(bag), 0);
+        assert!(!b.done.has(bag));
     }
 
     /// A craft into a full pack spills what it makes and spends the inputs:
@@ -4640,7 +6290,7 @@ mod tests {
                 Act::Fail(Why::PackFull)
             ));
         }
-        assert_eq!((b.fails[0], b.given_up), (0, 0));
+        assert_eq!((b.fails[0], b.given_up), (0, Set::NONE));
         assert!(b.want.is_none(), "nothing sent, nothing awaited");
         // A full pack whose inputs empty a slot when the queue takes them
         // has the room after all; one whose inputs leave every slot full,
@@ -4713,14 +6363,14 @@ mod tests {
         // Everything before the gunpowder stands.
         let mut b = Builder::new();
         for i in (0..OPS).filter(|&i| spec(i).stage.is_some_and(|m| m < Milestone::Gunpowder)) {
-            b.done |= bit(i);
+            b.done.add(i);
         }
         assert_eq!(b.hold_back(&core), 1);
         assert!(b.milestone() > Milestone::Gunpowder, "{:?}", b.milestone());
         let rounds = (0..OPS)
             .find(|&i| matches!(spec(i).op, Op::Make("Pistol Round", _)))
             .unwrap();
-        assert_ne!(b.held_back & bit(rounds), 0);
+        assert!(b.held_back.has(rounds));
         // THE CRUCIBLE lights.
         core.arc.unlocks = 1;
         assert_eq!(b.hold_back(&core), sim_core::works::NO_UNLOCK);
@@ -4761,10 +6411,13 @@ mod tests {
         let op = |name| (0..OPS).find(|&i| spec(i).op == Op::Kit(name)).unwrap();
         let (bench, furnace) = (op(BENCH_ITEM), op(FURNACE_ITEM));
         b.reconcile(&core, &plan);
-        assert_eq!(b.given_up & bit(furnace), 0, "the bench may still come");
-        b.given_up |= bit(bench);
+        assert!(!b.given_up.has(furnace), "the bench may still come");
+        b.given_up.add(bench);
         b.reconcile(&core, &plan);
-        assert_ne!(b.given_up & bit(furnace), 0);
+        assert!(b.given_up.has(furnace));
+        assert!((0..OPS)
+            .filter(|&i| matches!(spec(i).op, Op::Learn(_)))
+            .all(|i| b.given_up.has(i)));
         assert_ne!(b.milestone(), Milestone::Furnace);
     }
 
@@ -4877,6 +6530,144 @@ mod tests {
         let yaw = yaw_toward(x - px, z - pz);
         assert!(e_picks(&core, px, pz, yaw, at(0)), "the cupboard");
         assert!(!e_picks(&core, px, pz, yaw, at(1)), "never the bench");
+    }
+
+    /// Two boxes in one cell are two boxes: each found at its own address
+    /// whatever slot of the cell it got, and each one `E` takes from the
+    /// stand spot.
+    #[test]
+    fn the_box_behind_the_first_is_picked_and_found() {
+        let mut core = Box::new(ClientCore::new(1, 1, 0));
+        core.deploy_defs.defs[0].arch = ARCH_BOX;
+        core.deploy_defs.defs[0].hp = 100;
+        (core.deploy_defs.def_count, core.deploy_defs_have) = (1, 1);
+        let plan = BasePlan::new(0, 100, 100);
+        let mut b = Builder::new();
+        b.plan = Some(plan);
+        // A crewmate's bed took the slot after the first box's.
+        let kits = [
+            (Op::Kit(BOX_ITEM), LOC_PLANE, kit_pose(BOX_ITEM)),
+            (Op::Shelf, 4, SHELF_POSE),
+        ];
+        for (op, loc, pose) in kits {
+            b.mine.add(
+                (0..OPS)
+                    .find(|&i| spec(i).op == op && spec(i).stage.is_some())
+                    .unwrap(),
+            );
+            let rec = sim_core::deploy::DeployRec {
+                cx: 101,
+                cz: 100,
+                loc,
+                pose,
+                ..Default::default()
+            };
+            stream(&mut core, |buf| {
+                protocol::event::encode_event_deploy_placed(&rec, buf)
+            });
+        }
+        let boxes = b.boxes(&core).map(|b| b.expect("it stands"));
+        assert_eq!(boxes.map(|b| b.loc), [LOC_PLANE, 4]);
+        let [x, z] = at_corner(corner(&plan), CHAIN[0]);
+        let haven = terrain::haven(1);
+        for at in boxes {
+            let p = aim_point(&core, 1, &haven, at, x, z);
+            let yaw = yaw_toward(p[0] - x, p[2] - z);
+            assert!(e_picks_by(&core, x, z, yaw, at, PRESS_SLACK_M), "{at:?}");
+        }
+        // And from the door's side, one behind the other, by looking at it:
+        // a crew left its loads at the first box and turned back from the
+        // second five hundred times in two days.
+        let c = corner(&plan);
+        let (x, z) = (c[0] + 1.5, c[1] - 0.5);
+        let floor = terrain::ground(1, &haven, x, z);
+        let body = protocol::EntityState {
+            qx: sim_core::movement::quant_xz(x),
+            qy: sim_core::movement::quant_y(floor),
+            qz: sim_core::movement::quant_xz(z),
+            ..Default::default()
+        };
+        for at in boxes {
+            let looked = box_look(&core, 1, &haven, at, &body);
+            let yaw = yaw_toward(looked.at[0] - x, looked.at[2] - z);
+            assert!(
+                e_picks_along(&core, x, z, yaw, at, 0.0, Some(looked)),
+                "{at:?}"
+            );
+        }
+    }
+
+    /// Gear left in the box is taken out of it by a body that has none on
+    /// it, and let lie by one that has.
+    #[test]
+    fn a_body_with_empty_hands_rearms_from_its_box() {
+        let mut core = Box::new(ClientCore::new(1, 1, 0));
+        let bow = 3;
+        let row = protocol::ItemRow {
+            stack_max: 1,
+            ..protocol::ItemRow::EMPTY
+        };
+        core.catalog
+            .set(usize::from(bow), b"Crossbow", row)
+            .unwrap();
+        core.catalog.count = 4;
+        let one = sim_core::gather::ItemStack {
+            item: bow,
+            count: 1,
+            ..sim_core::gather::ItemStack::EMPTY
+        };
+        let mut boxed = Ledger::EMPTY;
+        boxed.told(&[one]);
+        let mut b = Builder::new();
+        b.plan = Some(BasePlan::new(0, 100, 100));
+        b.survey_now(&core, &boxed);
+        assert!(b.survey().take_out);
+        assert!(b.survey().bill().contains(&(bow, 1)));
+        core.inv[0] = one;
+        b.survey_now(&core, &boxed);
+        assert!(!b.survey().bill().contains(&(bow, 1)));
+    }
+
+    /// A wall raised in stone is laid, then graded, and is done only then.
+    #[test]
+    fn a_raised_wall_is_done_once_it_is_stone() {
+        let mut core = Box::new(ClientCore::new(1, 1, 0));
+        for (row, m) in [MAT_TWIG, MAT_STONE].into_iter().enumerate() {
+            core.piece_defs.pieces[row].shape = part_shape(Part::Wall);
+            core.piece_defs.pieces[row].material = m;
+            core.piece_defs.pieces[row].hp = 100;
+        }
+        (core.piece_defs.piece_count, core.piece_defs_have) = (2, 2);
+        let plan = BasePlan::new(0, 100, 100);
+        let mut b = Builder::new();
+        b.plan = Some(plan);
+        let i = (0..OPS)
+            .find(|&i| spec(i).op == Op::Raise(Part::Wall, MAT_STONE))
+            .unwrap();
+        let at = addr(&plan, &spec(i));
+        for row in [0u8, 1] {
+            assert_eq!(b.laid(&core, &spec(i)), row > 0);
+            let rec = sim_core::build::PieceRec {
+                cx: at.cx,
+                cz: at.cz,
+                level: at.level,
+                loc: at.loc,
+                id: 1,
+                row,
+                ..Default::default()
+            };
+            stream(&mut core, |buf| {
+                protocol::event::encode_event_removed(true, at.cx, at.cz, at.level, at.loc, buf)
+            });
+            stream(&mut core, |buf| {
+                protocol::event::encode_event_piece_placed(&rec, &sim_core::frame::Frame::ZERO, buf)
+            });
+            b.reconcile(&core, &plan);
+            assert_eq!(b.done.has(i), row == 1);
+        }
+        // No walls round a yard whose second bench is not in it yet.
+        b.hold_back(&core);
+        assert!(b.held_back.has(i));
     }
 
     #[test]

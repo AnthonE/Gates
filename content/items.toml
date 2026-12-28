@@ -219,9 +219,8 @@ cond_carries = "target"
 # 100 pts, torch 50, stone tools 100, metal tools 400 — per item, never one
 # constant (the 4x stone->metal step IS the tool ladder). Absent means 0
 # means never wears and can never be repaired; a nonzero value requires
-# stack = 1 (validate V7). The bat DOES wear and is unrepairable: worn out,
-# it is re-crafted for 10 wood, which is the reference's own bootstrap
-# shape. No repair verb exists in v0 -- re-craft is the repair (Q3).
+# stack = 1 (validate V7). A workbench mends whatever has a recipe for a
+# share of it (`craft::repair_cost`), the bat's 10 wood included.
 #
 # The bat is the old rock re-skinned (operator, 2026-10-06: Triple T's bat,
 # "keep the rock stats"): every number the rock had, a wooden bat in hand.
@@ -355,7 +354,7 @@ tier = 0
 rarity = "common"
 slot = "hand"
 class = "items"
-description = "A small wooden chest for your things."
+description = "A small wooden chest. Holds 18 stacks."
 
 # Rust's key lock: wood, no bench, the prim base's first security.
 [[item]]
@@ -366,7 +365,7 @@ tier = 0
 rarity = "common"
 slot = "hand"
 class = "construction"
-description = "Fits a door or box. Whoever holds the key gets in."
+description = "Fits a door or box. Only you and your hearth's crew get in."
 
 # Rust's wooden barricade: a log wall that stands anywhere and stops a body.
 [[item]]
@@ -378,6 +377,17 @@ rarity = "common"
 slot = "hand"
 class = "construction"
 description = "A free-standing wooden barrier to fight behind."
+
+# Rust's wooden ladder: stood against a wall, anybody's, and climbed.
+[[item]]
+id = "item.ladder_wood"
+name = "Wooden Ladder"
+stack = 5
+tier = 0
+rarity = "common"
+slot = "hand"
+class = "construction"
+description = "Five metres tall. Stand it against any wall and walk into it to climb. Anyone can take one away."
 
 # The water vessels: each holds its water in its own data, up to its
 # `[[survival.vessels]]` ml (balance.toml) — H at water fills it, fresh at a
@@ -501,7 +511,7 @@ tier = 1
 rarity = "uncommon"
 slot = "hand"
 class = "items"
-description = "A large wooden chest with room for a base's stock."
+description = "A large wooden chest for a base's stock. Holds 30 stacks."
 
 [[item]]
 id = "item.lock_code"
@@ -1246,6 +1256,26 @@ class = "construction"
 description = "Metal bars for a window frame."
 
 [[item]]
+id = "item.double_door_wood"
+name = "Wooden Double Door"
+stack = 1
+tier = 1
+rarity = "uncommon"
+slot = "hand"
+class = "construction"
+description = "Two wooden doors that fill a wall frame. Put a lock on them."
+
+[[item]]
+id = "item.double_door_metal"
+name = "Sheet Metal Double Door"
+stack = 1
+tier = 2
+rarity = "rare"
+slot = "hand"
+class = "construction"
+description = "Two metal doors that fill a wall frame. Harder to break than wood."
+
+[[item]]
 id = "item.garage_door"
 name = "Garage Door"
 stack = 1
@@ -1654,7 +1684,17 @@ tier = 1
 rarity = "uncommon"
 slot = "hand"
 class = "weapons"
-description = "Gunpowder in a can. Plant it on a wall or door; it often fizzles."
+description = "Hold left click to throw it, or plant it on a wall. Four-second fuse, and it often fizzles."
+
+[[item]]
+id = "item.grenade_f1"
+name = "F1 Grenade"
+stack = 5
+tier = 2
+rarity = "rare"
+slot = "hand"
+class = "weapons"
+description = "Hold left click to throw it. Blows in three seconds. Walls stop the blast and barely mark."
 
 # Rust's barbed wooden barricade and wooden floor spikes (their pages,
 # 2026-10-18): both learned, both cut a body that touches them.
@@ -2034,3 +2074,74 @@ rarity = "uncommon"
 slot = "none"
 class = "weapons"
 description = "A quarter more rounds in the magazine."
+
+# --- Strange gear (`ARC.md` §1.4 "powers are loot", §2 act III "strange
+# gear starts dropping"). It comes only out of the sealed vaults
+# (`loot.toml` `loot.vault`), which stay shut until THE SEVERED GATE opens,
+# so none exists before the Gate does. Each piece tops its band on the
+# craftable ladder and pays for it in wear: no recipe makes one, so no bench
+# mends one (`craft::repair_item` prices a repair off the recipe). Its
+# condition is its charge, and only a Warm Cell puts any back (`charged_by`),
+# which only what lives in the labs carries (`mobs.toml`).
+
+[[item]]
+id = "item.strange_blade"
+name = "Humming Blade"
+stack = 1
+tier = 2
+rarity = "very_rare"
+slot = "hand"
+class = "weapons"
+description = "From a sealed door. Keener and longer than any blade made here. Dulls fast. No bench mends it."
+# 200 points at weapons.toml's 4 a blow: fifty landed hits, a fight or two.
+condition_max = 20000
+charged_by = "item.strange_cell"
+charge_pct = 50
+
+[[item]]
+id = "item.strange_helm"
+name = "Still Helm"
+stack = 1
+tier = 2
+rarity = "very_rare"
+slot = "head"
+class = "clothing"
+description = "From a sealed door. Better than any helmet made here. Wears thin. No bench mends it."
+# The coffee can's 200 points at a quarter more protection, so it wears a
+# quarter faster for the same fights (`combat::wear_worn`).
+condition_max = 20000
+charged_by = "item.strange_cell"
+charge_pct = 50
+
+[[item]]
+id = "item.strange_draught"
+name = "Bright Draught"
+stack = 3
+tier = 2
+rarity = "very_rare"
+slot = "hand"
+class = "medical"
+description = "From a sealed door. Closes every wound at once, and leaves green in the blood."
+
+# Rust's supply signal: set off in the hand, it calls a plane to where you
+# stand (`mobs.toml` `[airdrop]`). Only the elite crates and the steel doors
+# hold one.
+[[item]]
+id = "item.signal"
+name = "Signal Can"
+stack = 1
+tier = 2
+rarity = "very_rare"
+slot = "hand"
+class = "tools"
+description = "Purple smoke. A plane drops a crate where you set it off, and the whole island is told."
+
+[[item]]
+id = "item.strange_cell"
+name = "Warm Cell"
+stack = 5
+tier = 2
+rarity = "very_rare"
+slot = "none"
+class = "items"
+description = "Cut out of what lives behind the steel doors. Warm in the hand. Strange gear runs on it."

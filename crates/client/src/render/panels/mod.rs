@@ -228,8 +228,11 @@ pub struct Ui {
     /// what the release fires, which is why `keys` reads it before
     /// `wheel::track` clears it.
     pub hover: Option<usize>,
-    /// The building skin picked for each grade on the hammer's Upgrade
-    /// wedge, by material (`ui::hammer::grade_skins`; 0 is the grade's own
+    /// The last grade bought on the hammer's wheel (`ui::hammer::picked`),
+    /// which `U` repeats.
+    pub last_grade: Option<u8>,
+    /// The building skin picked for each grade on the hammer's wheel, by
+    /// material (`ui::hammer::grade_skins`; 0 is the grade's own
     /// look). Kept per grade across wheel opens, as the reference does.
     pub grade_skin: [u8; 4],
     /// The tech tree's selected node — a recipe index, the sidebar's
@@ -301,6 +304,11 @@ pub struct Ui {
     /// Whether the wheel's bets were open at the last look, so the panel
     /// redraws its BET buttons as the window turns.
     pub casino_open: bool,
+    /// The sleeping bag being given, `(cx, cz, level)`, while the TEAM screen
+    /// is up for it (`E` on your own bag, `verbs::use_aimed`): each
+    /// teammate's row carries a GIVE BAG button. Cleared when the screen
+    /// shuts (`team::clicks`), so `M` opens the plain screen.
+    pub bag_give: Option<(u16, u16, u8)>,
     /// Change detection against the core. A menu that rebuilt every frame
     /// would allocate a node tree per frame for a screen that changes when
     /// a player clicks — so the rebuild is driven by these snapshots, and
@@ -411,6 +419,7 @@ impl Default for Ui {
             status: String::new(),
             shape: 0,
             hover: None,
+            last_grade: None,
             grade_skin: [0; 4],
             tech_sel: None,
             tech_tier: 1,
@@ -442,6 +451,7 @@ impl Default for Ui {
             wheel_stake: 2,
             casino_seq: (0, 0, 0),
             casino_open: false,
+            bag_give: None,
             seen: Seen::default(),
         }
     }
@@ -512,16 +522,41 @@ pub fn pop_in(
     *settled = t >= 1.0;
 }
 
-/// The HUD under a page steps aside: the compass and the arc banner while
-/// the strip is up (it sits where they do — Rust hides its compass the same
-/// way), and the hotbar on the inventory page, whose belt row stands in its
-/// place.
+/// The HUD under a page steps aside: the compass and the arc banner under
+/// anything but a wheel (the strip sits where they do, and a tall panel's
+/// heading — Rust hides its compass the same way), the hotbar on the inventory page, whose belt row stands in its
+/// place, and under any panel or wheel the crosshair, the prompt and the
+/// hand's line: the mouse is the panel's, and none of the three is true of it.
+/// The Esc menu and the settings take the top and the hand's marks too, and
+/// whoever the crown took has no belt and no need of a warning. (Nor hands:
+/// `mods::draw` puts those away, the one writer of the rig's visibility.)
+#[allow(clippy::type_complexity)]
 pub fn hud_under_pages(
     ui: Res<Ui>,
-    mut top: Query<&mut Visibility, (With<super::hud::HudTop>, Without<super::hud::HotbarRow>)>,
+    screen: Res<State<super::Screen>>,
+    mut top: Query<&mut Visibility, With<super::hud::HudTop>>,
     mut bar: Query<&mut Visibility, (With<super::hud::HotbarRow>, Without<super::hud::HudTop>)>,
+    mut hand: Query<
+        &mut Visibility,
+        (
+            With<super::hud::HudHand>,
+            Without<super::hud::HotbarRow>,
+            Without<super::hud::HudTop>,
+        ),
+    >,
+    crown: Option<Res<super::crown::Crown>>,
+    mut body: Query<
+        &mut Visibility,
+        (
+            With<super::hud::HudVitals>,
+            Without<super::hud::HudHand>,
+            Without<super::hud::HotbarRow>,
+            Without<super::hud::HudTop>,
+        ),
+    >,
 ) {
     let page = ui.panel.page();
+    let taken = crown.is_some_and(|c| c.ride().is_some());
     let show = |hidden: bool| {
         if hidden {
             Visibility::Hidden
@@ -529,16 +564,34 @@ pub fn hud_under_pages(
             Visibility::Inherited
         }
     };
-    let want_top = show(crate::ui::nav::has_strip(page));
+    let away = matches!(
+        screen.get(),
+        super::Screen::Paused | super::Screen::Settings
+    );
+    // A wheel leaves the sky; every other panel wants the room.
+    let wheel = matches!(ui.panel, Panel::None | Panel::Wheel | Panel::Hammer);
+    let want_top = show(away || !wheel);
     for mut v in &mut top {
         if *v != want_top {
             *v = want_top;
         }
     }
-    let want_bar = show(page == crate::ui::nav::Page::Inventory);
+    let want_bar = show(taken || page == crate::ui::nav::Page::Inventory);
     for mut v in &mut bar {
         if *v != want_bar {
             *v = want_bar;
+        }
+    }
+    let want_hand = show(taken || away || ui.panel != Panel::None);
+    for mut v in &mut hand {
+        if *v != want_hand {
+            *v = want_hand;
+        }
+    }
+    let want_body = show(taken);
+    for mut v in &mut body {
+        if *v != want_body {
+            *v = want_body;
         }
     }
 }
@@ -565,6 +618,7 @@ pub struct TipText;
 pub fn tooltip(
     ui: Res<Ui>,
     window: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    scale: Res<UiScale>,
     tips: Query<(&Interaction, &Tip, Option<&inv::SlotCell>)>,
     mut boxes: Query<(&mut Node, &ComputedNode), With<TipBox>>,
     mut texts: Query<&mut Text, With<TipText>>,
@@ -582,7 +636,9 @@ pub fn tooltip(
             .map(|(_, t, _)| t)
     };
     let win = window.single().ok();
-    let at = win.and_then(|w| w.cursor_position().map(|p| (p, w.width(), w.height())));
+    let at = win.and_then(|w| {
+        crate::render::ui::cursor(w, &scale).map(|p| (p, w.width() / scale.0, w.height() / scale.0))
+    });
     let (Some(tip), Some((p, w, h))) = (tip, at) else {
         if node.display != Display::None {
             node.display = Display::None;
@@ -665,7 +721,7 @@ pub fn page_tabs(root: &mut ChildSpawnerCommands, ui: &Ui) {
     let open = ui.panel.page();
     root.spawn(Node {
         flex_direction: FlexDirection::Row,
-        column_gap: Val::Px(10.0),
+        column_gap: Val::Px(STRIP_GAP),
         ..default()
     })
     .with_children(|row| {
@@ -713,6 +769,12 @@ pub fn page_tabs(root: &mut ChildSpawnerCommands, ui: &Ui) {
 /// three of them well inside the narrowest window.
 pub const STRIP_BUTTON_W: f32 = 176.0;
 pub const STRIP_BUTTON_H: f32 = 34.0;
+const STRIP_GAP: f32 = 10.0;
+/// The strip end to end, px: one button per page but the open one.
+pub const STRIP_W: f32 = {
+    let n = crate::ui::nav::SEATS.len() as f32;
+    n * STRIP_BUTTON_W + (n - 1.0) * STRIP_GAP
+};
 
 /// Where the strip across the top of both pages sits, px from the top of the
 /// window. **Pinned**, so the button to the other page is where the last
@@ -828,7 +890,14 @@ pub fn status_line(root: &mut ChildSpawnerCommands, ui: &Ui) {
 /// the same shape `menu::rebuild_on_new_rows` uses, and for the same reason:
 /// a screen rebuilt from one function cannot drift from itself.
 #[derive(Component)]
+#[require(GlobalZIndex(PANEL_Z))]
 pub struct PanelRoot;
+
+/// Over the HUD, said outright: two roots with no z are stacked in whatever
+/// order their archetypes were made, and the HUD's banner came out over a
+/// stall's heading.
+pub const PANEL_Z: i32 = 10;
+const _: () = assert!(PANEL_Z < super::ui::SCREEN_Z);
 
 /// The stack under the cursor while a drag is in flight. Its own root, not
 /// part of `PanelRoot`, so a rebuild underneath it does not make the thing
@@ -983,7 +1052,7 @@ pub fn register(app: &mut App) {
             Update,
             (
                 keys,
-                (inv::drag_pointer, inv::hover_loot).chain(),
+                (inv::drag_pointer, inv::belt_keys, inv::hover_loot).chain(),
                 inv::skin_keys,
                 inv::table_clicks,
                 (
@@ -1018,7 +1087,7 @@ pub fn register(app: &mut App) {
                 inv::table_clock,
                 rebuild,
                 inv::ghost_follow,
-                (pop_in, hud_under_pages),
+                pop_in,
                 tooltip,
             )
                 .chain()
@@ -1032,6 +1101,12 @@ pub fn register(app: &mut App) {
                 .before(super::pause::open)
                 .after(super::verbs::resolve)
                 .run_if(in_state(super::Screen::InWorld)),
+        )
+        // On every screen the world is up behind, not the world's own alone:
+        // the Esc menu's lines sat on the compass and the banner.
+        .add_systems(
+            Update,
+            hud_under_pages.after(rebuild).run_if(super::world_running),
         )
         // The tree's status line hears the sim — a node learned, or why not.
         // After the drain, because it reads this frame's `Feed`; before the
@@ -1061,6 +1136,13 @@ pub fn register(app: &mut App) {
                 .after(rebuild)
                 .run_if(in_state(super::Screen::InWorld)),
         )
+        // The hours a work's screens name, every frame and in place.
+        .add_systems(
+            Update,
+            arc::tick
+                .after(rebuild)
+                .run_if(in_state(super::Screen::InWorld)),
+        )
         // The casino's clock and turning reels, every frame and in place.
         .add_systems(
             Update,
@@ -1087,6 +1169,7 @@ pub fn close(
     roots: Query<Entity, Or<(With<PanelRoot>, With<GhostRoot>)>>,
 ) {
     ui.panel = Panel::None;
+    ui.status.clear();
     ui.drag = None;
     ui.pick = None;
     ui.dirty = false;
@@ -1124,6 +1207,7 @@ pub fn keys(
     // because of it (the seat block below).
     mut follow: Local<((u8, u32), bool)>,
     binds: Res<super::binds::Binds>,
+    guide: Option<Res<super::guide::Guide>>,
 ) {
     use super::binds::Action;
     // **The wheel is held RIGHT, and only by an item that owns one.**
@@ -1203,8 +1287,8 @@ pub fn keys(
     }
 
     // **`Q` and `E` pick the building skin on the hammer's wheel** (the
-    // reference's arrangement): over the Upgrade wedge they step the
-    // target grade's looks. Taken while the wheel is up either way, so `Q`
+    // reference's arrangement): over a grade's wedge they step
+    // that grade's looks. Taken while the wheel is up either way, so `Q`
     // does not open the crafting page out from under a held wheel.
     if ui.panel == Panel::Hammer {
         let step = if keyboard.just_pressed(KeyCode::KeyQ) {
@@ -1220,18 +1304,10 @@ pub fn keys(
             let verb = ui
                 .hover
                 .and_then(|i| crate::ui::hammer::VERBS.get(i).copied());
-            if verb == Some(crate::ui::hammer::Verb::Upgrade) {
-                if let crate::ui::hammer::Act::Upgrade { material, .. } = crate::ui::hammer::act(
-                    crate::ui::hammer::Verb::Upgrade,
-                    near.0.as_ref(),
-                    &core.piece_defs,
-                    core.piece_defs_have,
-                ) {
-                    let m = material as usize % ui.grade_skin.len();
-                    ui.grade_skin[m] =
-                        crate::ui::hammer::step_skin(ui.grade_skin[m], step, material);
-                    ui.dirty = true;
-                }
+            if let Some(crate::ui::hammer::Verb::Grade(material)) = verb {
+                let m = material as usize % ui.grade_skin.len();
+                ui.grade_skin[m] = crate::ui::hammer::step_skin(ui.grade_skin[m], step, material);
+                ui.dirty = true;
             }
         }
     }
@@ -1292,8 +1368,19 @@ pub fn keys(
             ui.pick = None;
             ui.status.clear();
             ui.dirty = true;
-            // The crafting page opens on a recipe, never on an empty pane.
-            if to == Panel::Craft && ui.selected.is_none() {
+            // The crafting page opens on a recipe, never on an empty pane:
+            // the one the first-hour guide is asking for, if it is.
+            let asked = guide.as_ref().and_then(|g| g.wants);
+            if to == Panel::Craft && asked.is_some() {
+                ui.cat = Cat::All;
+                ui.query.clear();
+                ui.browser_scroll = 0.0;
+                if ui.selected != asked {
+                    ui.selected = asked;
+                    ui.count = 1;
+                    ui.skin = 0;
+                }
+            } else if to == Panel::Craft && ui.selected.is_none() {
                 let mut shown = Vec::new();
                 crate::ui::craft::rows(
                     &core.recipes,
@@ -1393,7 +1480,9 @@ pub fn keys(
             match hand {
                 crate::ui::hold::Held::Plan => Panel::Wheel,
                 crate::ui::hold::Held::Hammer => Panel::Hammer,
-                crate::ui::hold::Held::Wire | crate::ui::hold::Held::Other => Panel::None,
+                crate::ui::hold::Held::Wire
+                | crate::ui::hold::Held::Signal
+                | crate::ui::hold::Held::Other => Panel::None,
             }
         } else {
             Panel::None
@@ -1414,6 +1503,17 @@ pub fn keys(
             // is not a release.
             if ui.panel == Panel::Hammer && want == Panel::None {
                 if let Some(seg) = ui.hover {
+                    let core = &net.session.core;
+                    let bought = crate::ui::hammer::VERBS.get(seg).and_then(|&v| {
+                        crate::ui::hammer::picked(
+                            v,
+                            near.0.as_ref(),
+                            &core.piece_defs,
+                            core.piece_defs_have,
+                            &core.inv,
+                        )
+                    });
+                    ui.last_grade = bought.or(ui.last_grade);
                     super::verbs::hammer_fire(&net, &near.0, seg, &mut toast);
                 }
             }
@@ -1571,7 +1671,9 @@ pub fn sync_refusals(
             &core.deploy_defs,
             core.deploy_defs_have,
         );
-        inv::note_refusal(&mut ui, core.last_move_refused, open, core.cont_kind);
+        let spoken =
+            crate::ui::slots::spoken_kind(core.cont_kind, core.cont_handle, core.bags.entries());
+        inv::note_refusal(&mut ui, core.last_move_refused, open, spoken);
     }
 }
 
@@ -1595,10 +1697,12 @@ pub fn rebuild(
     portrait: Option<Res<super::portrait::Portrait>>,
     hearth: Option<Res<super::verbs::HearthView>>,
     who: Option<Res<super::screen::Who>>,
-    (card, friends, book): (
+    (card, friends, book, world): (
         Option<Res<super::profile::Profile>>,
         Option<Res<super::friends::Friends>>,
         Option<Res<super::contacts::Contacts>>,
+        // What stands at an open world container's cell (a vault's title).
+        Option<Res<super::WorldId>>,
     ),
 ) {
     let core = &net.session.core;
@@ -1620,7 +1724,9 @@ pub fn rebuild(
     }
 
     match ui.panel {
-        Panel::None => {}
+        // What it said goes with it: a box opened next said what the furnace
+        // had refused.
+        Panel::None => ui.status.clear(),
         Panel::Inventory => {
             let fallback = super::icons::Icons::default();
             let icons = icons.as_deref().unwrap_or(&fallback);
@@ -1632,6 +1738,7 @@ pub fn rebuild(
                 net.sel,
                 portrait.as_deref(),
                 hearth.as_ref().and_then(|h| h.0),
+                world.as_deref(),
             )
         }
         Panel::Craft => {

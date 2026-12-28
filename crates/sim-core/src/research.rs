@@ -115,7 +115,7 @@ pub const REFUSE_R_BUSY: u32 = 7;
 pub const REFUSE_R_MAX: u32 = REFUSE_R_BUSY;
 
 /// The research table's two working slots (research table v1). The table
-/// is a box record, `BOX_SLOTS` wide like every container, and every slot
+/// is a box record like every container, and every slot
 /// past these two refuses everything ([`table_accepts`]).
 ///
 /// Slot 0 holds the thing being researched — one unit — and, once the

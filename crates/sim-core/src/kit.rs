@@ -200,6 +200,41 @@ pub fn ground_local(
     best
 }
 
+/// Nothing overhead ([`ceiling_local`]).
+pub const NO_CEILING: f32 = 1.0e9;
+
+/// The lowest underside at or over `head` that a disc of radius `r` at
+/// local (`lx`, `lz`) is under: where a jump stops. A head that went into a
+/// lintel was inside it, and inside is where `movement::step` lifts every
+/// wall, so a running jump walked through a shut door.
+pub fn ceiling_local(
+    parts: &[KitPart],
+    floor_y: f32,
+    doors_open: u32,
+    lx: f32,
+    lz: f32,
+    head: f32,
+    r: f32,
+) -> f32 {
+    let mut low = NO_CEILING;
+    for part in parts {
+        if !solid(part, doors_open) {
+            continue;
+        }
+        let b = part.b;
+        let under = floor_y + b[1];
+        if under < head || under >= low {
+            continue;
+        }
+        let dx = lx - lx.clamp(b[0], b[3]);
+        let dz = lz - lz.clamp(b[2], b[5]);
+        if dx * dx + dz * dz < r * r {
+            low = under;
+        }
+    }
+    low
+}
+
 /// Whether something overhead keeps the rain off a body at local (`lx`,
 /// `lz`) with feet at `feet`: any solid or roof part above the head.
 pub fn roofed_local(parts: &[KitPart], floor_y: f32, lx: f32, lz: f32, feet: f32) -> bool {

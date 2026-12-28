@@ -162,11 +162,12 @@ pub fn is_own(kind: u8) -> bool {
     kind == CONT_SELF || kind == CONT_WEAR
 }
 
-/// Slots addressable in a container of `kind`. A box is smaller than an
-/// inventory (`BOX_SLOTS` against `INV_SLOTS`), so the address check is
-/// per-kind rather than one `INV_SLOTS` bound for everything — otherwise
-/// slots 12..30 of a box would be nameable, land inside the record, and
-/// be invisible to every reader that stops at `BOX_SLOTS`.
+/// Slots addressable in a container of `kind`. For a box this is only the
+/// widest one's bound, `BOX_SLOTS`: how many slots the box in question has is
+/// `deploy::box_slots` of its archetype, and `World::move_item` refuses past
+/// that once it knows which box it is — otherwise slots 18..30 of a small box
+/// would be nameable, land inside the record, and be invisible to every
+/// reader.
 ///
 /// **`CONT_WEAR`'s arm is load-bearing, not tidiness.** `Player::worn` is
 /// two elements; the `_` fallback answers `INV_SLOTS`, so without this

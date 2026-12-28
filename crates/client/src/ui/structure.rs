@@ -297,6 +297,48 @@ pub fn struck(
     (dx * dx + dz * dz <= BUILD_REACH_M * BUILD_REACH_M).then_some(target)
 }
 
+/// What the prompt says of a lab's shut seal.
+pub const SEAL_LINE: &str = "SEALED DOOR  ·  ONLY A BLAST OPENS IT";
+
+/// The shut seal of a lab under the crosshair and in reach
+/// (`sim_core::lab::seal_addr`): in neither store, and only a charge has any
+/// business with it.
+pub fn seal_ahead(
+    marks: &[sim_core::landmark::Landmark],
+    doors: u32,
+    at: (f32, f32),
+    eye: [f32; 3],
+    dir: [f32; 3],
+) -> Option<Target> {
+    use sim_core::lab;
+    const STEP_M: f32 = 0.1;
+    (0..sim_core::limits::MAX_LABS).find_map(|k| {
+        let s = lab::seal_at(marks, k)?;
+        let (dx, dz) = (s.x - at.0, s.z - at.1);
+        if doors & lab::seal_bit(k) != 0 || dx * dx + dz * dz > BUILD_REACH_M * BUILD_REACH_M {
+            return None;
+        }
+        let on = (0..(AIM_REACH_M / STEP_M) as u32).any(|i| {
+            let t = i as f32 * STEP_M;
+            let p = [0, 1, 2].map(|a| eye[a] + dir[a] * t);
+            lab::seal_dist(marks, k, p[0], p[1], p[2]).is_some_and(|d| d < STEP_M)
+        });
+        let (cx, cz, level, loc) = lab::seal_addr(k);
+        on.then_some(Target {
+            store: Store::Deploy,
+            cx,
+            cz,
+            level,
+            loc,
+            row: 0,
+            dmg: 0,
+            hp: 0,
+            hp_max: 0,
+            side: None,
+        })
+    })
+}
+
 /// `pieces` reads a posed edge's soft side in its building's frame; the
 /// grid's own rule answers without it.
 fn piece_target(
@@ -372,9 +414,8 @@ pub fn row_for_item(defs: &DeployContent, have: u16, stack: ItemStack) -> Option
 /// The material one rung above this piece's, or `None` at the top of the
 /// ladder.
 ///
-/// The sim refuses an upgrade that is not to the next rung
-/// (`REFUSE_B_TIER`), so picking the rung client-side is what turns `U` into
-/// one press instead of a guess between three.
+/// The sim takes any higher grade; this is only what `U` means until a grade
+/// has been picked on the hammer's wheel ([`grade_for_u`]).
 pub fn next_material(piece_defs: &BuildContent, have: u16, row: u8) -> Option<u8> {
     if (row as u16) >= have {
         return None;
@@ -386,12 +427,49 @@ pub fn next_material(piece_defs: &BuildContent, have: u16, row: u8) -> Option<u8
     Some(current + 1)
 }
 
+/// The grade `U` asks for: the `last` one picked on the hammer's wheel while
+/// it is above this piece's own, else the next rung up.
+pub fn grade_for_u(piece_defs: &BuildContent, have: u16, row: u8, last: Option<u8>) -> Option<u8> {
+    let next = next_material(piece_defs, have, row)?;
+    Some(last.map_or(next, |m| m.max(next)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use sim_core::build::{damage_band, PieceDef, LOC_EDGE_XLO, LOC_PLANE, MAT_STONE, MAT_WOOD};
     use sim_core::deploy::{DeployDef, ARCH_DOOR};
     use sim_core::limits::MAX_PIECE_COSTS;
+
+    /// A lab's seal is picked in front of it, looked at and shut, by the
+    /// address the shard plants at; not with the back to it, from across the
+    /// hall, or once it is open.
+    #[test]
+    fn the_seal_ahead_is_the_one_the_shard_plants_on() {
+        use sim_core::lab;
+        let h = sim_core::terrain::haven(20_260_731);
+        let k = (0..sim_core::limits::MAX_LABS)
+            .find(|&k| lab::seal_at(&h.marks, k).is_some())
+            .expect("the shipped island has a seal");
+        let s = lab::seal_at(&h.marks, k).unwrap();
+        let ahead = |out: f32, back: bool, doors: u32| {
+            let (x, y, z) = s.off(out, 1.5);
+            let way = if back { 1.0 } else { -1.0 };
+            seal_ahead(
+                &h.marks,
+                doors,
+                (x, z),
+                [x, y, z],
+                [s.out.0 * way, 0.0, s.out.1 * way],
+            )
+        };
+        let t = ahead(1.4, false, 0).expect("in front of it");
+        assert!(t.store.is_deploy());
+        assert_eq!((t.cx, t.cz, t.level, t.loc), lab::seal_addr(k));
+        assert_eq!(ahead(1.4, true, 0), None);
+        assert_eq!(ahead(BUILD_REACH_M + 0.5, false, 0), None);
+        assert_eq!(ahead(1.4, false, lab::seal_bit(k)), None);
+    }
 
     fn piece_table(materials: &[u8]) -> (BuildContent, u16) {
         let mut c = BuildContent::EMPTY;
@@ -737,6 +815,13 @@ mod tests {
         assert_eq!(next_material(&pd, ph, 2), None);
         // An undripped row has no known material, so no rung either.
         assert_eq!(next_material(&pd, 0, 0), None);
+        // `U` repeats the grade last picked while the piece is under it, and
+        // is the next rung again once it is not.
+        assert_eq!(grade_for_u(&pd, ph, 0, None), Some(MAT_STONE));
+        assert_eq!(grade_for_u(&pd, ph, 0, Some(MAT_METAL)), Some(MAT_METAL));
+        assert_eq!(grade_for_u(&pd, ph, 1, Some(MAT_STONE)), Some(MAT_METAL));
+        assert_eq!(grade_for_u(&pd, ph, 1, Some(MAT_WOOD)), Some(MAT_METAL));
+        assert_eq!(grade_for_u(&pd, ph, 2, Some(MAT_METAL)), None);
     }
 
     #[test]

@@ -44,7 +44,7 @@ pub fn click(tab: Page) -> Page {
 }
 
 /// The strip's seats, left to right, with nothing open.
-const SEATS: [Page; 4] = [Page::Island, Page::Contacts, Page::Crafting, Page::Team];
+pub const SEATS: [Page; 4] = [Page::Island, Page::Contacts, Page::Crafting, Page::Team];
 
 /// The buttons across the top while `open` is up: the seats, with the open
 /// page's seat handed to INVENTORY — so the strip never offers the page you

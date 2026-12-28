@@ -16,7 +16,9 @@
 //! `core.rs` states for those fields is honoured: draw nothing rather than
 //! draw an empty bar for a player who cannot be hurt.
 
+use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
+use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use sim_core::collide::Part;
 use sim_core::limits::HOTBAR_SLOTS;
 
@@ -1110,6 +1112,9 @@ pub enum ExposureChip {
     /// Standing in your own base: how long its hearth keeps it, or that it
     /// is decaying (the crew HUD vital, `ui::hearth::vital`).
     Upkeep,
+    /// Whose ground you stand on (`EventMsg::Claim`): Rust's BUILDING
+    /// BLOCKED and BUILDING PRIVILEGE.
+    Claim,
     /// Rust's COMFORT chip: shown while a fire (and company at it) gives
     /// any, because comfort is what makes the body mend past 60 %.
     Comfort,
@@ -1170,6 +1175,37 @@ fn safe_chip(
         return Some(("SAFE ZONE · WEAPON HOLSTERED".to_string(), false));
     }
     Some(("SAFE ZONE".to_string(), false))
+}
+
+/// The claim chip's words and whether they are a warning. Somebody else's
+/// ground says so whatever you hold, and wins where the two overlap: any
+/// foreign claim refuses. Your own is said only while `builds` — the plan, the
+/// hammer or a deployable in hand — and not under `upkeep`, which says it
+/// already.
+fn claim_chip(
+    (yours, blocked): (bool, bool),
+    builds: bool,
+    upkeep: bool,
+) -> Option<(&'static str, bool)> {
+    if blocked {
+        Some(("BUILDING BLOCKED", true))
+    } else if yours && builds && !upkeep {
+        Some(("BUILDING PRIVILEGE", false))
+    } else {
+        None
+    }
+}
+
+/// What the hand's line adds to a ghost with no complaint of its own while
+/// you stand on somebody's ground. The ghost stays green: it stands up to
+/// a reach away, and its red is always a true refusal. Nothing for a ladder
+/// (`arch`, of a held deployable): that goes up on anyone's ground.
+fn claimed(blocked: bool, arch: Option<u8>) -> &'static str {
+    if blocked && arch != Some(sim_core::deploy::ARCH_LADDER) {
+        "  — CLAIMED BY A HEARTH"
+    } else {
+        ""
+    }
 }
 
 const UPKEEP_CHIP: Color = Color::srgba(0.46, 0.34, 0.16, 0.85);
@@ -1347,9 +1383,10 @@ pub struct ChipValue(pub ExposureChip);
 impl ExposureChip {
     /// Top to bottom over the vitals. The base's upkeep heads the stack
     /// (NOW §0up 3): it is about the base, not the body.
-    const ALL: [ExposureChip; 10] = [
+    const ALL: [ExposureChip; 11] = [
         ExposureChip::Breath,
         ExposureChip::Upkeep,
+        ExposureChip::Claim,
         ExposureChip::Safe,
         ExposureChip::Wet,
         ExposureChip::Cold,
@@ -1402,6 +1439,8 @@ pub fn exposure(
     // so the larger of the two is the one hurting.
     let hot = core.heat_pct > core.cold_pct;
     let air = core.air_c;
+    let stock = &core.stock[..(core.stock_count as usize).min(core.stock.len())];
+    let upkeep = crate::ui::hearth::vital(stock, core.stock_age()).filter(|_| core.claim.0);
     let hidden = || (false, String::new(), String::new(), WET_CHIP);
     let say = |chip: ExposureChip| -> ChipSaid {
         match chip {
@@ -1495,9 +1534,27 @@ pub fn exposure(
                 Some((line, left)) => (true, line, left, TEA_CHIP),
                 None => hidden(),
             },
+            ExposureChip::Claim => {
+                use crate::ui::hold::{click_of, Click};
+                let held = core.inv[(net.sel as usize).min(core.inv.len().saturating_sub(1))];
+                let builds = matches!(
+                    click_of(
+                        &core.catalog,
+                        &core.research,
+                        &core.deploy_defs,
+                        core.deploy_defs_have,
+                        held,
+                    ),
+                    Click::Build | Click::Repair | Click::Deploy
+                );
+                match claim_chip(core.claim, builds, upkeep.is_some()) {
+                    Some((line, true)) => (true, line.to_string(), String::new(), FREEZE_CHIP),
+                    Some((line, false)) => (true, line.to_string(), String::new(), SAFE_CHIP),
+                    None => hidden(),
+                }
+            }
             ExposureChip::Upkeep => {
-                let rows = &core.stock[..(core.stock_count as usize).min(core.stock.len())];
-                match crate::ui::hearth::vital(rows, core.stock_age()) {
+                match upkeep.clone() {
                     // `UPKEEP 7H 30M`: the clock is the chip's number.
                     Some((line, false)) => match line.split_once(' ') {
                         Some((what, left)) => {
@@ -1512,7 +1569,7 @@ pub fn exposure(
             _ => hidden(),
         }
     };
-    let said: [ChipSaid; 10] = ExposureChip::ALL.map(say);
+    let said: [ChipSaid; 11] = ExposureChip::ALL.map(say);
     for (chip, mut node, mut bg) in &mut chips {
         let (show, _, _, colour) = &said[chip.index()];
         // Out of the layout, not just invisible: a hidden chip that still
@@ -1723,6 +1780,15 @@ pub struct HudTop;
 #[derive(Component)]
 pub struct HotbarRow;
 
+/// What the hand's aim draws: the crosshair, the prompt under it and the line
+/// bottom left. None of it is up while a panel has the mouse.
+#[derive(Component)]
+pub struct HudHand;
+
+/// The vitals, their chips and the notices over them.
+#[derive(Component)]
+pub struct HudVitals;
+
 /// Rust's death marker on the compass (operator, 2026-10-15): your last
 /// death, a skull riding the marker row over the bearing number at its
 /// bearing, with how far. Shown from the respawn until the next death moves
@@ -1781,6 +1847,9 @@ const COMPASS_MARK_PX: f32 = 16.0;
 /// Where the compass and its marker row end, px off the top: what a banner
 /// under the compass stands below.
 pub const COMPASS_BOTTOM_PX: f32 = COMPASS_MARK_TOP + COMPASS_MARK_PX;
+/// How far off the middle marks held at an end of the row may pile up, px:
+/// clear of the lines top left and the achievement top right.
+const COMPASS_PILE_PX: f32 = 380.0;
 /// The skull's red, the death screen's pin.
 use super::death::SKULL as DEATH_MARK_INK;
 
@@ -1800,12 +1869,25 @@ pub struct TapePointInk(usize);
 
 /// A map mark riding the marker row (Rust pins your marks to the compass):
 /// its badge in the mark's colour and its three characters and distance.
+/// Slots `0..PINS_MAX` are your own; the last is your team's nearest
+/// (v157), in the team's green.
 #[derive(Component)]
 pub struct PinMark(usize);
+/// The marker row's mark slots: your own, and the team's nearest.
+const COMPASS_PINS: usize = crate::ui::map::PINS_MAX + 1;
 #[derive(Component)]
 pub struct PinMarkBadge(usize);
 #[derive(Component)]
 pub struct PinMarkText(usize);
+
+/// An announced thing's pin (`sim_core::beacon`), for its slot, on the same
+/// row: how far, and how long until it opens.
+#[derive(Component)]
+pub struct BeaconPin(usize);
+#[derive(Component)]
+pub struct BeaconPinIcon(usize);
+#[derive(Component)]
+pub struct BeaconPinText(usize);
 
 /// The eight points' letters, by bearing.
 fn point_name(bearing: i32) -> Option<&'static str> {
@@ -2091,6 +2173,7 @@ pub fn setup(mut commands: Commands, server: Res<AssetServer>) {
     commands
         .spawn((
             super::WorldEntity,
+            HudVitals,
             Node {
                 position_type: PositionType::Absolute,
                 bottom: Val::Px(18.0),
@@ -2332,11 +2415,18 @@ pub fn setup(mut commands: Commands, server: Res<AssetServer>) {
     // server list.
     commands.spawn((
         super::WorldEntity,
+        HudHand,
         Plan,
         Node {
             position_type: PositionType::Absolute,
             bottom: Val::Px(20.0),
             left: Val::Px(22.0),
+            // Wrapped short of the belt in the middle: the build line runs
+            // under it on a small window.
+            right: Val::Percent(50.0),
+            margin: UiRect::right(Val::Px(
+                HOTBAR_CELL_PX * HOTBAR_SLOTS as f32 * 0.5 + HOTBAR_GAP_PX * 3.0 + 12.0,
+            )),
             ..default()
         },
         Text::new(""),
@@ -2420,6 +2510,7 @@ pub fn setup(mut commands: Commands, server: Res<AssetServer>) {
     commands
         .spawn((
             super::WorldEntity,
+            HudHand,
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Percent(CROSSHAIR_CENTRE_PCT),
@@ -2494,6 +2585,7 @@ pub fn setup(mut commands: Commands, server: Res<AssetServer>) {
     // The toasts go further down, over the hotbar.
     commands.spawn((
         super::WorldEntity,
+        HudHand,
         PromptLine,
         Node {
             position_type: PositionType::Absolute,
@@ -2513,6 +2605,7 @@ pub fn setup(mut commands: Commands, server: Res<AssetServer>) {
     commands
         .spawn((
             super::WorldEntity,
+            HudHand,
             PlantInfoLine,
             Node {
                 position_type: PositionType::Absolute,
@@ -2716,7 +2809,8 @@ pub fn setup(mut commands: Commands, server: Res<AssetServer>) {
             Pickable::IGNORE,
         ))
         .with_children(|row| {
-            for i in 0..crate::ui::map::PINS_MAX {
+            // Your marks, then one more: the nearest of your team's (v157).
+            for i in 0..COMPASS_PINS {
                 row.spawn((
                     PinMark(i),
                     Node {
@@ -2749,6 +2843,44 @@ pub fn setup(mut commands: Commands, server: Res<AssetServer>) {
                     mark.spawn((
                         PinMarkText(i),
                         Text::new(""),
+                        super::ui::font_bold(12.0),
+                        TextColor(Color::srgba(0.95, 0.93, 0.88, 0.9)),
+                        super::ui::TEXT_SHADOW,
+                        Pickable::IGNORE,
+                    ));
+                });
+            }
+            for i in 0..sim_core::limits::MAX_BEACONS {
+                row.spawn((
+                    BeaconPin(i),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(0.0),
+                        top: Val::Px(0.0),
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(4.0),
+                        ..default()
+                    },
+                    Visibility::Hidden,
+                    Pickable::IGNORE,
+                ))
+                .with_children(|mark| {
+                    mark.spawn((
+                        BeaconPinIcon(i),
+                        ImageNode::new(glyph(crate::ui::beacon::icon(i).0)),
+                        Node {
+                            width: Val::Px(COMPASS_MARK_PX),
+                            height: Val::Px(COMPASS_MARK_PX),
+                            flex_shrink: 0.0,
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ));
+                    mark.spawn((
+                        BeaconPinText(i),
+                        Text::new(""),
+                        TextLayout::new_with_no_wrap(),
                         super::ui::font_bold(12.0),
                         TextColor(Color::srgba(0.95, 0.93, 0.88, 0.9)),
                         super::ui::TEXT_SHADOW,
@@ -2921,7 +3053,7 @@ pub fn update(
         // names the sim's own sentence before the click spends the item.
         //
         // **The line is the hand's, not the build latch's.** It used to read
-        // `BUILD TWIG FOUNDATION (hold right)` whatever you held — a
+        // the plan's line, wheel hint and all, whatever you held — a
         // mushroom, a torch, a gun — naming a wheel only the plan opens and
         // saying nothing about what the thing in your hand does. It now
         // follows `ui::hold::Click`: the plan builds, a deployable places,
@@ -2949,19 +3081,23 @@ pub fn update(
             // `R` turns only what stands freely; a door, a lock or an
             // insert goes where its doorway or box says. Kept while red,
             // when a turn is often what makes it fit.
-            let turns =
+            let def =
                 crate::ui::structure::row_for_item(&core.deploy_defs, core.deploy_defs_have, held)
-                    .is_some_and(|row| {
-                        matches!(
-                            core.deploy_defs.defs[row as usize].placement,
-                            sim_core::deploy::PLACE_GROUND
-                                | sim_core::deploy::PLACE_FOUNDATION
-                                | sim_core::deploy::PLACE_ANY
-                        )
-                    });
+                    .map(|row| core.deploy_defs.defs[row as usize]);
+            let turns = def.is_some_and(|d| {
+                matches!(
+                    d.placement,
+                    sim_core::deploy::PLACE_GROUND
+                        | sim_core::deploy::PLACE_FOUNDATION
+                        | sim_core::deploy::PLACE_ANY
+                )
+            });
+            let claimed = claimed(core.claim.1, def.map(|d| d.arch));
             match (why.is_empty(), turns) {
-                (true, true) => format!("PLACE  {name}   (left click · [R] turn)"),
-                (true, false) => format!("PLACE  {name}   (left click)"),
+                (true, true) => {
+                    format!("PLACE  {name}   (left click · [R] turn){claimed}")
+                }
+                (true, false) => format!("PLACE  {name}   (left click){claimed}"),
                 (false, true) => format!("PLACE  {name}  — {}   ([R] turn)", why.to_uppercase()),
                 (false, false) => format!("PLACE  {name}  — {}", why.to_uppercase()),
             }
@@ -3015,25 +3151,26 @@ pub fn update(
                     // wall the nudge is sent and ignored, and a hint about
                     // it there would teach a key that does nothing.
                     let keys = if shape == sim_core::build::SHAPE_FOUNDATION_STEPS {
-                        "(hold right · [R]/[F] rotate · SHIFT+[R]/[F] height)"
+                        "(left click places · hold right mouse: shapes · [R]/[F] rotate · SHIFT+[R]/[F] height)"
                     } else if matches!(
                         shape,
                         sim_core::build::SHAPE_FOUNDATION | sim_core::build::SHAPE_TRI_FOUNDATION
                     ) {
-                        "(hold right · [R]/[F] height)"
+                        "(left click places · hold right mouse: shapes · [R]/[F] height)"
                     } else if sim_core::circulation::is_riser(shape) {
-                        "(hold right · [R]/[F] rotate)"
+                        "(left click places · hold right mouse: shapes · [R]/[F] rotate)"
                     } else {
-                        "(hold right)"
+                        "(left click places · hold right mouse: shapes)"
                     };
                     if why.is_empty() {
                         format!(
-                            "BUILD  {} {}  L{}{}   {}",
+                            "BUILD  {} {}  L{}{}   {}{}",
                             material_label(material),
                             shape_label(shape),
                             level,
                             height,
-                            keys
+                            keys,
+                            claimed(core.claim.1, None)
                         )
                     } else {
                         format!(
@@ -3046,7 +3183,7 @@ pub fn update(
                         )
                     }
                 }
-                None => "BUILD  -   (hold right)".to_string(),
+                None => "BUILD  -   (left click places · hold right mouse: shapes)".to_string(),
             }
         };
         // Written against the default keys; the player's own go in here.
@@ -3210,12 +3347,16 @@ pub fn gate_watch(
     mut toast: ResMut<Toast>,
     mut sound: ResMut<super::audio::Sound>,
     mut was_in: Local<Option<bool>>,
+    // Whether THE GATE's respawn point was ours last frame.
+    mut knew: Local<Option<bool>>,
 ) {
     let core = &net.session.core;
     if core.dead {
         *was_in = None;
+        *knew = None;
         return;
     }
+    let known = core.gate_spawn_left().is_some();
     let [x, _, z] = core.eye_position();
     let in_town = sim_core::town::safe(&core.haven().town, x, z);
     match *was_in {
@@ -3238,6 +3379,13 @@ pub fn gate_watch(
         _ => {}
     }
     *was_in = Some(in_town);
+    // Reaching the town once unlocks waking there, and nothing else says so
+    // until a death screen offers it. A join hears of an old unlock a moment
+    // late, which is the same edge, so only one made here is news.
+    if *knew == Some(false) && known && in_town {
+        toast.say("THE GATE knows you now - if you die, you can wake here");
+    }
+    *knew = Some(known);
     for &(gun, target) in feed.sentry_locks() {
         if target == core.player_id {
             toast.warn(if super::sentry::is_turret(gun) {
@@ -3413,8 +3561,30 @@ pub fn feedback(
     // A work changed (`ARC.md`): the whole island hears it, because what a
     // work gives it gives everybody.
     for &(index, what, by) in feed.work_events() {
-        let who = (by != 0).then(|| crate::ui::names::shown(core, by));
-        if let Some(line) = crate::ui::arc::event_line(&core.arc, index, what, who.as_deref()) {
+        // The crown's hour is the title card's to say (`render/title_card.rs`).
+        if crate::ui::arc::on_card(&core.arc, index, what) {
+            continue;
+        }
+        let convoy = what as u32 == sim_core::works::WORK_EV_CONVOY;
+        let who = (by != 0 && !convoy).then(|| crate::ui::names::shown(core, by));
+        if let Some(line) = crate::ui::arc::feed_line(
+            &core.arc,
+            index,
+            what,
+            by,
+            who.as_deref(),
+            crate::ui::arc::aboard(core),
+        ) {
+            toast.say(line);
+        }
+    }
+    // A supply plane, its crate down, its crate open (wire v159), the coffer
+    // on the ziggurat: the whole island hears it.
+    for &(slot, what) in feed.beacon_events() {
+        let line = core.beacons[slot as usize]
+            .as_ref()
+            .and_then(|b| crate::ui::beacon::toast(slot, what, b, core.server_tick_est()));
+        if let Some(line) = line {
             toast.say(line);
         }
     }
@@ -3433,6 +3603,20 @@ pub fn feedback(
             .map_or("A LOCK", |m| m.name());
         let who = crate::ui::names::shown(core, by);
         toast.say(format!("{name} OPENED — {who} read the stones"));
+    }
+    // Another player healed us standing (wire v157): who. A downed body
+    // helped up is told it got up instead (`Recovered`).
+    for &(by, _item) in feed.healed_by() {
+        toast.say(crate::ui::interact::healed_by_line(core, by));
+    }
+    // And the healer whom: their "used" line names only the item.
+    for &(to, _item) in feed.heals_given() {
+        toast.say(crate::ui::interact::healed_line(core, to));
+    }
+    // A teammate gave us a sleeping bag (wire v157): who. The bag itself
+    // is on the death screen and the map already.
+    for &by in feed.bags_given() {
+        toast.say(crate::ui::team::bag_given_line(core, by));
     }
 
     // A blueprint learned — the research verbs' LANDED half, whose refused
@@ -3577,6 +3761,10 @@ pub fn feedback(
             Some(sim_core::mob::MOB_SENTRY) => "THE GATE's sentry".to_string(),
             Some(sim_core::mob::MOB_HELI) => "the attack helicopter".to_string(),
             Some(sim_core::mob::MOB_WOLF) => "a wolf".to_string(),
+            Some(sim_core::mob::MOB_STRAY) => "a stray".to_string(),
+            Some(sim_core::mob::MOB_CARRIER) => "a carrier".to_string(),
+            Some(sim_core::mob::MOB_LURCHER) => "a lurcher".to_string(),
+            Some(sim_core::mob::MOB_WARDEN) => "the warden".to_string(),
             Some(_) => "a pig".to_string(),
             None => crate::ui::names::shown(core, id),
         };
@@ -4030,8 +4218,8 @@ impl FrameMeter {
 /// The centre prompt.
 // Each source is a distinct input: the two picks, the swing, the near
 // structure, the pad and the text node — plus the give key's pick and the
-// clock its hold runs on.
-#[allow(clippy::too_many_arguments)]
+// clock its hold runs on, and what says whether the pointer is captured.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn prompt(
     // The catalog arrived with `Verb::Take` (ground items v0): a loose
     // stack's prompt names the item, and the name lives here.
@@ -4045,7 +4233,30 @@ pub fn prompt(
     time: Res<Time>,
     mut prompts: Query<&mut Text, With<PromptLine>>,
     binds: Res<super::binds::Binds>,
+    cursor: Query<&CursorOptions, With<PrimaryWindow>>,
+    (mouse, motion): (Res<ButtonInput<MouseButton>>, Res<AccumulatedMouseMotion>),
+    (ui, look, screen, chat): (
+        Option<Res<super::panels::Ui>>,
+        Res<super::input::Look>,
+        Res<State<super::Screen>>,
+        Option<Res<super::chat::Chat>>,
+    ),
+    mut dragged: Local<bool>,
 ) {
+    let core = &net.session.core;
+    let free = *screen.get() == super::Screen::InWorld
+        && ui.is_none_or(|u| u.panel == super::panels::Panel::None)
+        && !chat.is_some_and(|c| c.open())
+        && !core.spectating()
+        && !core.dead
+        && !look.frozen;
+    *dragged |= free
+        && motion.delta != Vec2::ZERO
+        && (mouse.pressed(MouseButton::Left) || mouse.pressed(MouseButton::Right));
+    let locked = cursor
+        .single()
+        .is_ok_and(|c| c.grab_mode == CursorGrabMode::Locked);
+    let look_line = crate::ui::pointer::capture_line(free, locked, super::web::in_post(), *dragged);
     if let Ok(mut text) = prompts.single_mut() {
         // `E` outranks the swing, and the swing is drawn only where `E` is
         // silent. That ordering is the browser's and it is not arbitrary: a
@@ -4063,6 +4274,8 @@ pub fn prompt(
         // outranks it.
         let want = if pad.0.is_open() {
             String::new()
+        } else if let Some(line) = look_line {
+            line.to_string()
         } else if aimed.0.verb == crate::ui::interact::Verb::Assist
             && net.session.core.assist.0 == net.session.core.player_id
             && net.session.core.assist.1 == aimed.0.handle
@@ -4085,6 +4298,12 @@ pub fn prompt(
                 "[E] INJECT {}",
                 crate::ui::craft::item_label(&net.session.core.catalog, item).to_uppercase()
             )
+        } else if aimed.0.verb == crate::ui::interact::Verb::Heal {
+            // The one `E` line that names a person, so it is composed here
+            // where the names are (`ui::names`), as the give key's is.
+            let core = &net.session.core;
+            let who = crate::ui::names::shown(core, aimed.0.handle);
+            crate::ui::interact::heal_prompt(&core.catalog, aimed.0.item, &who)
         } else {
             match aimed.0.prompt(&net.session.core.catalog) {
                 // A kiosk names its stall, so six counters are six shops
@@ -4096,9 +4315,17 @@ pub fn prompt(
                         _ => s,
                     }
                 }
+                // And a terminal its work, which its panel is headed by.
+                s if aimed.0.verb == crate::ui::interact::Verb::Work => {
+                    let mut works = net.session.core.arc.known();
+                    works
+                        .find(|(k, w)| *k == aimed.0.handle as usize && !w.name().is_empty())
+                        .map_or(s, |(_, w)| format!("[E] {}", w.name()))
+                }
                 s if !s.is_empty() => s,
                 _ => match swing_prompt_weak(&swung.0, in_weak.0) {
                     s if !s.is_empty() => s,
+                    _ if near.1 => crate::ui::structure::SEAL_LINE.to_string(),
                     _ => side_line(&near.0),
                 },
             }
@@ -4107,7 +4334,8 @@ pub fn prompt(
         // `E` prompt when there is one, over the swing and side lines when
         // there is not, and alone while the hold runs — the countdown is
         // the one thing the player is watching then.
-        let want = match give.pick.filter(|_| !pad.0.is_open()) {
+        let quiet = pad.0.is_open() || look_line.is_some();
+        let want = match give.pick.filter(|_| !quiet) {
             Some(p) => {
                 let core = &net.session.core;
                 let who = crate::ui::names::shown(core, p.target);
@@ -4124,7 +4352,7 @@ pub fn prompt(
         // The invite key names its own line (`N`, wire v108), after the rest.
         let want = match give
             .invite
-            .filter(|_| !pad.0.is_open() && give.hold.left(0.0).is_none())
+            .filter(|_| !quiet && give.hold.left(0.0).is_none())
         {
             Some(target) => {
                 let who = crate::ui::names::shown(&net.session.core, target);
@@ -4287,7 +4515,9 @@ pub fn compass(
 /// Your map marks on the compass's marker row, the way the reference pins
 /// them: the mark's colour at its bearing, its label's three characters (or
 /// its number) and how far. Dimmed and held at the nearer end while it is
-/// behind you, as the death marker is.
+/// behind you, as the death marker is. After them, the nearest of your
+/// team's marks (v157), in the team's green, with its label's three
+/// characters or the mate's initial.
 #[allow(clippy::type_complexity)]
 pub fn compass_pins(
     net: NonSend<super::Net>,
@@ -4301,12 +4531,26 @@ pub fn compass_pins(
     let [x, _, z] = core.predict.render_position();
     let facing = crate::look::bearing_deg(look.yaw);
     let pins = pins.as_ref().map(|p| &p.0);
+    let team = crate::ui::map::TeamPins::gather(core.team_pins(), core.player_id)
+        .nearest(x, z)
+        .map(|(p, _)| p);
+    // The mark in slot `i`: where it rides, how it looks, and whose — 0 for
+    // your own.
     let mark = |i: usize| {
+        if i == crate::ui::map::PINS_MAX {
+            let p = team?;
+            return Some((
+                crate::ui::death::compass_mark(facing, (x, z), p.at),
+                p.style,
+                p.owner,
+            ));
+        }
         let p = pins?;
         let &to = p.marks().get(i)?;
         Some((
             crate::ui::death::compass_mark(facing, (x, z), to),
             p.style(i),
+            0,
         ))
     };
     for (pin, mut node, mut vis) in &mut marks {
@@ -4319,7 +4563,7 @@ pub fn compass_pins(
         if *vis != want {
             *vis = want;
         }
-        if let Some((m, _)) = m {
+        if let Some((m, _, _)) = m {
             let left = Val::Px(m.across * COMPASS_HALF_SPAN_PX - COMPASS_MARK_PX * 0.5);
             if node.left != left {
                 node.left = left;
@@ -4327,24 +4571,32 @@ pub fn compass_pins(
         }
     }
     for (pin, mut bg) in &mut badges {
-        let Some((m, style)) = mark(pin.0) else {
+        let Some((m, style, owner)) = mark(pin.0) else {
             continue;
         };
-        let [r, g, b] = style.rgb();
         let alpha = if m.off_row { 0.45 } else { 1.0 };
-        let want = Color::srgba_u8(r, g, b, (alpha * 255.0) as u8);
+        let want = if owner != 0 {
+            super::team::MATE_INK.with_alpha(alpha)
+        } else {
+            let [r, g, b] = style.rgb();
+            Color::srgba_u8(r, g, b, (alpha * 255.0) as u8)
+        };
         if bg.0 != want {
             bg.0 = want;
         }
     }
     for (pin, mut text, mut ink) in &mut texts {
-        let Some((m, style)) = mark(pin.0) else {
+        let Some((m, style, owner)) = mark(pin.0) else {
             continue;
         };
         let d = crate::ui::death::short_distance(m.dist_m);
-        let want = match style.compass_label() {
-            "" => format!("{} {d}", pin.0 + 1),
-            l => format!("{l} {d}"),
+        let want = match (style.compass_label(), owner) {
+            ("", 0) => format!("{} {d}", pin.0 + 1),
+            ("", owner) => {
+                let who = crate::ui::names::shown(core, owner);
+                format!("{} {d}", crate::ui::map::mate_initial(&who))
+            }
+            (l, _) => format!("{l} {d}"),
         };
         if text.0 != want {
             text.0 = want;
@@ -4353,6 +4605,104 @@ pub fn compass_pins(
         if ink.0.alpha() != a {
             ink.0 = ink.0.with_alpha(a);
         }
+    }
+}
+
+/// The announced things on the compass: each at its bearing, with how far and
+/// how long until it opens. Dimmed and held at the nearer end while it is
+/// behind you, as every mark on the row is.
+#[allow(clippy::type_complexity)]
+pub fn beacon_pins(
+    net: NonSend<super::Net>,
+    look: Res<super::input::Look>,
+    mut marks: Query<(&BeaconPin, &mut Node, &mut Visibility)>,
+    mut icons: Query<(&BeaconPinIcon, &mut ImageNode)>,
+    mut texts: Query<(&BeaconPinText, &mut Text, &mut TextColor)>,
+) {
+    let core = &net.session.core;
+    if core.beacons.iter().all(|b| b.is_none()) {
+        for (_, _, mut vis) in &mut marks {
+            vis.set_if_neq(Visibility::Hidden);
+        }
+        return;
+    }
+    let [x, _, z] = core.predict.render_position();
+    let facing = crate::look::bearing_deg(look.yaw);
+    let tick = core.server_tick_est();
+    let pin = |i: usize| {
+        let b = core.beacons[i].as_ref()?;
+        if !crate::ui::beacon::marked(i, b, tick) {
+            return None;
+        }
+        let (bx, _, bz) = b.beacon().pos();
+        Some((b, crate::ui::death::compass_mark(facing, (x, z), (bx, bz))))
+    };
+    for (p, mut node, mut vis) in &mut marks {
+        let at = pin(p.0).filter(|_| !core.dead);
+        vis.set_if_neq(if at.is_some() {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+        if let Some((_, m)) = at {
+            let left = Val::Px(m.across * COMPASS_HALF_SPAN_PX - COMPASS_MARK_PX * 0.5);
+            if node.left != left {
+                node.left = left;
+            }
+        }
+    }
+    for (p, mut icon) in &mut icons {
+        if let Some((_, m)) = pin(p.0) {
+            let [r, g, b] = crate::ui::beacon::icon(p.0).1;
+            let want = Color::srgba(r, g, b, if m.off_row { 0.45 } else { 1.0 });
+            if icon.color != want {
+                icon.color = want;
+            }
+        }
+    }
+    for (p, mut text, mut ink) in &mut texts {
+        let Some((b, m)) = pin(p.0) else {
+            continue;
+        };
+        let want = crate::ui::beacon::pin_text(p.0, b, tick, m.dist_m);
+        if text.0 != want {
+            text.0 = want;
+        }
+        let a = if m.off_row { 0.45 } else { 0.9 };
+        if ink.0.alpha() != a {
+            ink.0 = ink.0.with_alpha(a);
+        }
+    }
+}
+
+/// Marks whose bearings are close stand side by side on the row instead of
+/// over each other, and those behind you out past its ends. A transform, so
+/// that each mark's own system goes on writing where it truly lies.
+#[allow(clippy::type_complexity)]
+pub fn spread_marks(
+    mut marks: Query<
+        (
+            &Node,
+            &ComputedNode,
+            &ComputedUiRenderTargetInfo,
+            &Visibility,
+            &mut UiTransform,
+        ),
+        Or<(With<PinMark>, With<BeaconPin>, With<DeathMark>)>,
+    >,
+) {
+    let mut at = [(0.0, 0.0); COMPASS_PINS + sim_core::limits::MAX_BEACONS + 1];
+    let mut edge = COMPASS_PILE_PX;
+    for ((node, laid, screen, vis, _), at) in marks.iter().zip(&mut at) {
+        edge = edge.min(screen.logical_size().x * 0.5);
+        if let (Val::Px(left), true) = (node.left, *vis != Visibility::Hidden) {
+            *at = (left, laid.size().x * laid.inverse_scale_factor());
+        }
+    }
+    let end = |across: f32| across * COMPASS_HALF_SPAN_PX - COMPASS_MARK_PX * 0.5;
+    let shift = crate::ui::death::stand_clear(at, (end(-1.0), end(1.0)), edge);
+    for ((.., mut turn), px) in marks.iter_mut().zip(shift) {
+        turn.set_if_neq(UiTransform::from_translation(Val2::px(px, 0.0)));
     }
 }
 
@@ -4750,14 +5100,18 @@ fn struct_hit_line(left: u16, max: u16) -> Option<String> {
 /// `CLAUDE.md`'s mingw entry says is worse than none. One conversion now,
 /// so there is nothing left to keep in step.
 fn whereabouts(px: f32, pz: f32, cx: u16, cz: u16) -> String {
-    const POINTS: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
     let half = sim_core::build::BUILD_CELL_M * 0.5;
     let dx = cx as f32 * sim_core::build::BUILD_CELL_M + half - px;
     let dz = cz as f32 * sim_core::build::BUILD_CELL_M + half - pz;
-    let deg = crate::look::bearing_of(dx, dz);
-    let idx = (((deg / 45.0) + 0.5) as usize) % 8;
     let dist = (dx * dx + dz * dz).sqrt();
-    format!("{} {:.0}M", POINTS[idx], dist)
+    format!("{} {:.0}M", point8(dx, dz), dist)
+}
+
+/// The nearest of the eight compass points to the way `(dx, dz)` leads.
+pub fn point8(dx: f32, dz: f32) -> &'static str {
+    const POINTS: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+    let deg = crate::look::bearing_of(dx, dz);
+    POINTS[(((deg / 45.0) + 0.5) as usize) % 8]
 }
 
 /// The wall readout: [`struct_hit_line`]'s fraction plus where the wall
@@ -5113,11 +5467,17 @@ pub fn pickups(
 
 /// The cell an event's piece address stands in: the address's own, or —
 /// for a spelled id (freeform W2, `build::spell_id`) — the cell the mirror
-/// files that piece under.
+/// files that piece under — or, for a lab's seal, the cell it stands over.
 fn cell_of(
     core: &client_core::core::ClientCore,
     (cx, cz, level, loc): (u16, u16, u8, u8),
 ) -> (u16, u16) {
+    if let Some(at) = sim_core::lab::seal_of(true, (cx, cz, level, loc))
+        .and_then(|k| sim_core::lab::seal_at(&core.haven().marks, k))
+    {
+        let cell = |v: f32| sim_core::build::build_cell_of(v).max(0) as u16;
+        return (cell(at.x), cell(at.z));
+    }
     if sim_core::build::spelled_id(cx, cz, level, loc).is_none() {
         return (cx, cz);
     }
@@ -6005,6 +6365,38 @@ mod tests {
             auth_line(GRANT_GUEST, false),
             "the lock remembers you as a guest"
         );
+    }
+
+    /// Somebody's ground is always said, your own only with something to
+    /// build in hand and nothing else saying it, and a foreign claim over
+    /// yours still blocks.
+    #[test]
+    fn the_claim_chip_blocks_before_it_boasts() {
+        let blocked = Some(("BUILDING BLOCKED", true));
+        for yours in [false, true] {
+            for builds in [false, true] {
+                assert_eq!(claim_chip((yours, true), builds, true), blocked);
+            }
+        }
+        let own = (true, false);
+        assert_eq!(
+            claim_chip(own, true, false),
+            Some(("BUILDING PRIVILEGE", false))
+        );
+        assert_eq!(claim_chip(own, false, false), None);
+        assert_eq!(claim_chip(own, true, true), None, "UPKEEP says it");
+        assert_eq!(claim_chip((false, false), true, false), None);
+    }
+
+    /// The hand's line warns of a refusal, and a ladder is not refused.
+    #[test]
+    fn a_ladder_in_hand_is_not_warned_off_a_claim() {
+        use sim_core::deploy::{ARCH_BOX, ARCH_LADDER};
+        assert_eq!(claimed(true, Some(ARCH_LADDER)), "");
+        for arch in [None, Some(ARCH_BOX)] {
+            assert!(claimed(true, arch).contains("CLAIMED"));
+            assert_eq!(claimed(false, arch), "");
+        }
     }
 
     /// Upkeep v2's readout: the hours are the least billed material's, an

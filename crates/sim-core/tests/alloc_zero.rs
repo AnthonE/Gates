@@ -102,7 +102,14 @@ const FARMER: usize = 7;
 /// the verb does when it says no as
 /// well as when it says yes. Bot 1 carries 60 000 of each, so 100 units
 /// eaten over the window cannot bounce a placement on cost.
+///
+/// The cancel names the recipe its player's queue holds at that index, as
+/// a click would (wire v157), so it lands where it landed before the
+/// recipe rode the command: an empty slot the same tick's craft (applied
+/// first) may fill takes that craft's recipe, and `t % 5` = 4 is past the
+/// queue and refuses.
 fn tick_cmds(
+    world: &World,
     rng: &mut Pcg32,
     yaws: &mut [u16; MAX_PLAYERS],
     t: u16,
@@ -125,10 +132,17 @@ fn tick_cmds(
                 skin: 0,
             }
         } else if i == MAX_PLAYERS + 1 {
-            Command::CraftCancel {
-                id: ((t as u32 * 7) % MAX_PLAYERS as u32) + 1,
-                index: t % 5,
-            }
+            let id = ((t as u32 * 7) % MAX_PLAYERS as u32) + 1;
+            let index = t % 5;
+            let job = world
+                .live_slot_of(id)
+                .and_then(|s| world.players[s].jobs.get(index as usize));
+            let recipe = match job {
+                Some(j) if j.remaining > 0 => j.recipe,
+                _ if id == (t as u32 % MAX_PLAYERS as u32) + 1 => t % 4,
+                _ => 0,
+            };
+            Command::CraftCancel { id, index, recipe }
         } else if i == MAX_PLAYERS + 2 {
             let (row, level, loc) = match t % 8 {
                 0 => (0, 0, LOC_PLANE),
@@ -471,7 +485,7 @@ fn test_alloc_zero() {
         world.players[0].body = sim_core::movement::Body::at(SEED, hv(SEED), bx, bz);
     }
     for t in 0..30u16 {
-        let cmds = tick_cmds(&mut rng, &mut yaws, t, builder_cell(&world));
+        let cmds = tick_cmds(&world, &mut rng, &mut yaws, t, builder_cell(&world));
         world.tick(&cmds);
     }
 
@@ -705,6 +719,62 @@ fn test_alloc_zero() {
     let mut assisted_world = sim_core::probe::assist_probe_world(42);
     let mut headroom = sim_core::probe::headroom_probe();
     let mut rotation_world = sim_core::probe::rotation_probe_world();
+    // THE SEVERED GATE opens as the window does: a work past act II, lit,
+    // so the strays come out of the vaults on the window's first tick and
+    // their hatch at a door is counted (`mob::stray_home_of`).
+    let strays_before = world
+        .mobs
+        .m
+        .iter()
+        .filter(|m| m.alive && m.kind == sim_core::mob::MOB_STRAY)
+        .count();
+    {
+        let k = world.works_def.count as usize;
+        world.works_def.defs[k] = world.works_def.defs[0];
+        world.works_def.defs[k].act = 3;
+        world.works_def.count += 1;
+        world.works.w[k].state = sim_core::works::WORK_LIT;
+        world.works.refresh(&world.works_def);
+        assert!(world.works.gate_open(&world.works_def));
+        // And a war effort taking deposits, fed by a column every two
+        // seconds, so a departure (the last column lost, the next stood up
+        // at a town road's ring end), the walk and its routing are counted
+        // (`convoy.rs`).
+        let c = world.works_def.count as usize;
+        world.works_def.defs[c] = world.works_def.defs[0];
+        world.works_def.defs[c].act = 3;
+        world.works_def.defs[c].opens_at = 0;
+        world.works_def.count += 1;
+        world.works_def.convoy_work = c as u8;
+        world.works_def.convoy_carriers = 3;
+        world.works_def.convoy_every = 60;
+        world.works.w[c].state = sim_core::works::WORK_OPEN;
+        assert!(sim_core::convoy::road_of(SEED, &world.haven, 1).is_some());
+        // A supply plane sent inside the window, its landing drawn, and a
+        // second crate whose lock runs out in it (`beacon.rs`).
+        world.beacon_def = sim_core::beacon::BeaconDef {
+            first: world.tick + 5,
+            every: 100_000,
+            container: sim_core::loot::LOOT_BARREL as u8,
+            ..sim_core::beacon::BeaconDef::INERT
+        };
+        // And a coffer that has rested.
+        world.beacons.b[2] = sim_core::beacon::Beacon {
+            at: 1,
+            opens_at: 1,
+            bag: sim_core::beacon::SPENT,
+            ..Default::default()
+        };
+        let body = world.players[0].body;
+        world.beacons.b[1] = sim_core::beacon::Beacon {
+            at: 1,
+            opens_at: world.tick + 10,
+            qx: body.qx,
+            qy: body.qy,
+            qz: body.qz,
+            ..Default::default()
+        };
+    }
     let a0 = ALLOCS.load(Ordering::SeqCst);
     let f0 = FREES.load(Ordering::SeqCst);
 
@@ -852,6 +922,7 @@ fn test_alloc_zero() {
     let mut poured = 0u32;
     for t in 0..300u16 {
         let mut cmds = tick_cmds(
+            &world,
             &mut rng,
             &mut yaws,
             t.wrapping_add(30),
@@ -1144,6 +1215,40 @@ fn test_alloc_zero() {
     // never be what a future reader blames a nonzero delta on. These are
     // what keep the build arms above honest: a gate that only ever drove
     // refusals would count nothing the write paths do.
+    assert!(
+        world.beacons.b[0].live(),
+        "no supply plane was sent inside the counted window"
+    );
+    assert!(
+        world.beacons.b[1].bag != 0 || !world.beacons.b[1].live(),
+        "no crate opened inside the counted window"
+    );
+    assert!(!world.beacons.b[2].live(), "the coffer never woke");
+    assert_eq!(strays_before, 0, "a stray stood up before the Gate opened");
+    assert!(
+        world
+            .mobs
+            .m
+            .iter()
+            .any(|m| m.alive && m.kind == sim_core::mob::MOB_CARRIER),
+        "no convoy was on the road inside the counted window — its departure \
+         and walk fell out of the alloc gate"
+    );
+    assert!(
+        world
+            .mobs
+            .m
+            .iter()
+            .any(|m| m.alive && m.kind == sim_core::mob::MOB_STRAY),
+        "no stray came out inside the counted window — the hatch at a vault \
+         fell out of the alloc gate"
+    );
+    for kind in [sim_core::mob::MOB_LURCHER, sim_core::mob::MOB_WARDEN] {
+        assert!(
+            world.mobs.m.iter().any(|m| m.alive && m.kind == kind),
+            "no dweller of species {kind} stood up inside the counted window"
+        );
+    }
     assert!(
         placed_in_window > 0,
         "no piece was placed inside the counted window — the build write path \

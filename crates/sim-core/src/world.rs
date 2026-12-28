@@ -910,7 +910,8 @@ pub const EV_AMMO: u8 = 53;
 pub const EV_FIRE: u8 = 54;
 
 /// EV_WORK: a = the work (`works.rs`), b = `works::WORK_EV_*`, c = the
-/// player who lit or rekindled it, 0 otherwise. **Broadcast**: a work
+/// player who lit or rekindled it, a convoy's code and road
+/// (`works::WORK_EV_CONVOY`), 0 otherwise. **Broadcast**: a work
 /// opening, lighting or going to embers changes the shard for everybody.
 pub const EV_WORK: u8 = 55;
 
@@ -919,7 +920,7 @@ pub const EV_WORK: u8 = 55;
 pub const EV_ARC_REFUSED: u8 = 56;
 
 /// EV_ARC_DID: a = player id, b = the op (`lore::OP_TALK`, `lore::OP_READ`,
-/// `mech::OP_TURN`), c = target << 8 | arg. Own-fact: the server answers a
+/// `mech::OP_TURN`, `beacon::OP_CRACK`), c = target << 8 | arg. Own-fact: the server answers a
 /// word or a read with its text (`lore.rs`); a turn moves the dials the
 /// mechanism drip carries.
 pub const EV_ARC_DID: u8 = 57;
@@ -941,7 +942,8 @@ pub const EV_PLANT: u8 = 59;
 pub const EV_STUMP_GRUBBED: u8 = 60;
 
 /// EV_GAVE: a = player id, b = item << 16 | work, c = units. One per quota
-/// line a deposit took from, and one for fuel into a tank (`works.rs`).
+/// line a deposit took from, one for fuel into a tank, and one per line for
+/// an escort's part of a carrier's load (`works.rs`).
 /// Server-only: it rides no wire, and the standings value it
 /// (`server::standings`), which the works' bounded ledger cannot do for
 /// every giver.
@@ -1026,7 +1028,26 @@ pub const EV_PLANT_GONE: u8 = 74;
 /// hold the part `a`, as a door's state is.
 pub const EV_WIRE: u8 = 75;
 
-pub const EV_MAX: u8 = EV_WIRE;
+/// EV_HEALED: a = the player healed, b = the player who healed them, c =
+/// the item. A syringe or a bandage on a standing teammate landed
+/// (`World::spend_treat`: the syringe at once, the bandage as its wrap
+/// lands), so the one healed is told by whom — `EV_CONSUMED` tells only
+/// the healer what they spent. Aimed at `a` and `b` alone: on the wire
+/// the healer is told whom too. A downed body helped up hears
+/// `EV_RECOVERED` instead, and a refused or put-away heal says nothing.
+/// One per heal that spent an item.
+pub const EV_HEALED: u8 = 76;
+
+/// EV_BAG_GIVEN: a = the player who gave the bag, b = the player who has it
+/// now, c = its address (`deploy::box_key`). A sleeping bag changed hands
+/// (`Command::GiveBag`, Rust's assign bag): from this tick it is `b`'s to
+/// wake on and `a`'s no longer. What it moves is both players' own-bag
+/// lists (`SUB_BAGS`), and the receiver `b` is told who gave it
+/// (`SUB_BAG_GIVEN`). One per give that landed; a refusal is
+/// `EV_DEPLOY_REFUSED`.
+pub const EV_BAG_GIVEN: u8 = 77;
+
+pub const EV_MAX: u8 = EV_BAG_GIVEN;
 
 /// Why a body fell (`Player::death_cause`). Sim state on the record rather
 /// than fields on `EV_DEATH`, whose three are already spent — the server
@@ -1399,6 +1420,9 @@ pub struct Player {
     /// Neither hashed nor saved, `trigger_spent`'s rule: what it changes is
     /// `next_swing`, which is both.
     pub draw_on: u64,
+    /// What that draw or windup was with: another weapon's is not carried
+    /// on (`ranged::carries_on`).
+    pub draw_with: u16,
     /// Weak-spot chase: the cell this player last landed a hit on
     /// (`NO_CELL` = none) and the mark there — its heading in the low byte,
     /// which way round it travels in `gather::WS_MARK_CCW`. Sim state.
@@ -1578,6 +1602,10 @@ pub struct Player {
     /// at the top of every tick from the body. Derived, so neither hashed
     /// nor saved.
     pub safe: bool,
+    /// The crown went with this body on it, and the island is in its last
+    /// minute (`works::TAKEN_TICKS`): nothing hurts it and it hurts nobody,
+    /// or IT TOOK YOU would end on a death screen. Derived with `safe`.
+    pub taken: bool,
     /// Ticks left hostile (`combat::HOSTILE_TICKS`): set by any attack on a
     /// player, and while it runs the safe zone does not protect this body.
     /// Carried through a death (Rust's rule); neither hashed nor saved — a
@@ -1603,6 +1631,9 @@ pub struct Player {
     /// A use in the hands (Rust's `MedicalTool`, `survival::begin_use`): the
     /// tick it lands (0 for none), the slot and item it will spend, and the
     /// hand that was up when it began. Switching hands cancels it.
+    /// `use_target` is the player it is being wrapped on, by id (0 for this
+    /// body itself): a bandage on a teammate (`World::treat`), landed by
+    /// `World::land_treat` rather than `survival::tick_use`.
     ///
     /// None of these is hashed or saved, for `hostile`'s reason: the hp a
     /// wound takes and the item a use spends are hashed when they move, and
@@ -1613,6 +1644,7 @@ pub struct Player {
     pub use_slot: u8,
     pub use_sel: u8,
     pub use_item: u16,
+    pub use_target: u32,
     /// THE GATE's respawn point is unlocked: set the first time this player
     /// stands in the town (Rust's Outpost spawn point). Carried through a
     /// death; not saved.
@@ -1713,6 +1745,7 @@ impl Default for Player {
             shot_due: 0,
             trigger_spent: false,
             draw_on: 0,
+            draw_with: NO_ITEM,
             ws_cell: NO_CELL,
             ws_mark: 0,
             jobs: [CraftJob::default(); CRAFT_QUEUE],
@@ -1756,6 +1789,7 @@ impl Default for Player {
             under: 0,
             skins: crate::skin::SkinSet::EMPTY,
             safe: false,
+            taken: false,
             hostile: 0,
             comfort: 0,
             calm: 0,
@@ -1765,6 +1799,7 @@ impl Default for Player {
             use_slot: 0,
             use_sel: 0,
             use_item: NO_ITEM,
+            use_target: 0,
             gate_spawn: false,
             gate_spawn_at: 0,
             born: 0,
@@ -1792,9 +1827,11 @@ pub enum Command {
         id: u32,
         target: u32,
     },
-    /// Use the medicine in inventory slot `slot` on `target`, a downed body
-    /// the sender is aiming at in hand reach (`NOW.md` §0wnd item 1): an
-    /// item with `revive` (the syringe) stands it up at once and heals it.
+    /// Use the medicine in inventory slot `slot` on `target`, a body the
+    /// sender is aiming at in hand reach (`NOW.md` §0wnd item 1): on a
+    /// downed one an item with `revive` (the syringe) stands it up at once
+    /// and heals it; on a standing one a syringe heals at once and a
+    /// bandage is wrapped on (`World::treat_standing`).
     Treat {
         id: u32,
         slot: u8,
@@ -1931,6 +1968,12 @@ pub enum Command {
         item: u16,
         count: u16,
     },
+    /// Give up this body (`/kill`): the server queues it for the player who
+    /// asked, once a minute. Downed, whoever downed it keeps the kill. A
+    /// corpse, a sleeper or nobody is a no-op.
+    Suicide {
+        id: u32,
+    },
     /// Take `count` of `item` from a live body's pack, all or none, and say
     /// which (`EV_PAID`, carrying `tag` back). The shard's price for what it
     /// sells off the books, an unlock THE OUTFITTER records (`gifts.rs`).
@@ -1955,6 +1998,12 @@ pub enum Command {
     AdminEnv {
         weather: u8,
         time_pm: u16,
+    },
+    /// The shard's posted wipe falls on world tick `tick`: the finale's hour
+    /// moves to it (`works::WorksContent::end_at`). The server's own, never a
+    /// client's, sent when its ticks have drifted off the wall clock.
+    WipeAt {
+        tick: u64,
     },
     /// One client input frame, plus how many ticks of lag compensation the
     /// server is willing to grant this player's verbs *this tick*.
@@ -2016,6 +2065,26 @@ pub enum Command {
         slot: u8,
         skin: u16,
     },
+    /// Mend the worn item in `id`'s inventory `slot` back to whole at a
+    /// workbench, for a share of its recipe (`craft::repair_item`). The slot
+    /// is the sender's claim and the sim is the verdict.
+    RepairItem {
+        id: u32,
+        slot: u8,
+    },
+    /// Give `id`'s sleeping bag at (`cx`, `cz`, `level`) to player `target`
+    /// (Rust's assign bag, `World::give_bag`): from then on it is theirs to
+    /// wake on. The shard mints it only for a teammate (`server::team`);
+    /// the sim checks the rest — a standing giver, a seated receiver who is
+    /// not the giver, the giver's own bag at that address, and room under
+    /// the receiver's `BAG_CAP`.
+    GiveBag {
+        id: u32,
+        cx: u16,
+        cz: u16,
+        level: u8,
+        target: u32,
+    },
     /// What skins `id` owns, as the server read it off the platform
     /// (`server/src/skins.rs`), replacing whatever the sim held.
     ///
@@ -2050,10 +2119,12 @@ pub enum Command {
         id: u32,
         recipe: u16,
     },
-    /// Cancel the queue job at `index`, refunding its remaining inputs.
+    /// Cancel the queue job at `index`, refunding its remaining inputs, if
+    /// it is still a job of `recipe` (`craft::cancel`, wire v157).
     CraftCancel {
         id: u32,
         index: u16,
+        recipe: u16,
     },
     /// Pull the queue job at `index` to the head (`craft::fast_track`), if
     /// it is still a job of `recipe` — the reference's `FastTrackTask`.
@@ -2603,8 +2674,11 @@ pub struct World {
     /// When each card door shuts, a tick (0 = shut). Transient: neither
     /// hashed nor saved — a loaded world's doors are shut.
     pub card_doors: [u64; crate::monument::CARD_DOORS],
+    /// The labs' seals (`lab::Seal`): what is left of each and until when it
+    /// stands open. Hashed once one has been hurt, and saved.
+    pub seals: [crate::lab::Seal; crate::limits::MAX_LABS],
     /// `card_doors` as `kit::blocks_local`'s open mask, refreshed at the top
-    /// of the tick and on a swipe.
+    /// of the tick, on a swipe and when a seal blows.
     pub card_door_bits: u32,
     /// Baked melee rows + max hp (combat.rs). Construction input too; the
     /// inert default leaves the world unable to hurt anyone.
@@ -2639,6 +2713,14 @@ pub struct World {
     /// The attack helicopter's brain — sim state, hashed whenever it is
     /// not `Default`. Its body is the roster's `heli::HELI_SLOT`.
     pub heli: crate::heli::Heli,
+    /// The supply drop's timetable (`beacon.rs`): inert by default, armed by
+    /// the shard's boot like the heli.
+    pub beacon_def: crate::beacon::BeaconDef,
+    /// What the island has been told of — sim state, saved, and hashed
+    /// whenever a slot is in use.
+    pub beacons: crate::beacon::Beacons,
+    /// Who walks beside each carrier of the convoy out now (`convoy.rs`).
+    pub escorts: [crate::convoy::Escorts; crate::limits::MAX_CONVOY],
     /// THE GATE's sentries' baked numbers (`sentry.rs`): inert by default,
     /// armed by the shard's boot like the heli.
     pub sentry_def: crate::sentry::SentryDef,
@@ -2857,6 +2939,9 @@ impl World {
             nets: Box::default(),
             heli_def: crate::heli::HeliDef::INERT,
             heli: crate::heli::Heli::default(),
+            beacon_def: crate::beacon::BeaconDef::INERT,
+            beacons: crate::beacon::Beacons::default(),
+            escorts: Default::default(),
             sentry_def: crate::sentry::SentryDef::INERT,
             sentries: [crate::sentry::Sentry::default(); crate::sentry::SENTRIES],
             turret_def: crate::turret::TurretDef::INERT,
@@ -2884,6 +2969,7 @@ impl World {
             arc: Box::default(),
             cards: [crate::gather::NO_ITEM; crate::monument::CARD_DOORS],
             card_doors: [0; crate::monument::CARD_DOORS],
+            seals: [crate::lab::Seal::default(); crate::limits::MAX_LABS],
             card_door_bits: 0,
             combat: CombatContent::EMPTY,
             backpack: BackpackContent::EMPTY,
@@ -3067,6 +3153,19 @@ impl World {
         self.players.iter().position(|p| p.active && p.id == id)
     }
 
+    /// [`Self::slot_of`] for the server, which asks it per client and per
+    /// event every tick: the slot holding player `id` — awake, asleep, down
+    /// or a corpse — or `None`. `0` and an animal's or a structure's id
+    /// (`MOB_ID_TAG` set) are never a player's and would miss the hint into
+    /// the full scan, so they answer at once. A pure read: the hint is the
+    /// tick's, and nothing here writes it.
+    pub fn player_slot(&self, id: u32) -> Option<usize> {
+        if id == 0 || id & crate::limits::MOB_ID_TAG != 0 {
+            return None;
+        }
+        self.slot_of(id)
+    }
+
     /// The slot of a player who is **standing**. A corpse keeps its slot
     /// while the death screen waits on it, so every verb that acts on the
     /// world resolves through this instead of `slot_of` — otherwise a body
@@ -3167,7 +3266,7 @@ impl World {
         }
         // What the body was born holding, and only that, is cut at the
         // blade's rate: the species' rows and a site guard's, or a player
-        // corpse's share. The move verb keeps a carcass take-only; this is
+        // corpse's share. A carrier's load is never cut. The move verb keeps a carcass take-only; this is
         // the second lock on the same door.
         let Some(owner) = self.backpacks.entries().get(c.bag).map(|b| b.owner) else {
             return;
@@ -3181,6 +3280,12 @@ impl World {
             let Some(slot) = crate::mob::slot_of_id(owner) else {
                 return false;
             };
+            // A carrier's rows are its convoy load, not meat: a blade at
+            // 150% on them made killing a column pay better than seeing it
+            // in. The load is taken by hand, at face value.
+            if crate::mob::is_carrier_slot(slot) {
+                return false;
+            }
             let guard: &[ItemStack] = if crate::mob::guard_site_of(slot).is_some() {
                 &mc.guard_loot
             } else {
@@ -3230,9 +3335,11 @@ impl World {
     }
 
     fn log_trust(&mut self, seat: TrustSeat, actor: u32, counterparty: u32, verb: u8) {
+        // The tag covers every body and crate that is nobody's: an animal, a
+        // corpse, the supply drop.
         if counterparty == 0
             || counterparty == actor
-            || crate::mob::slot_of_id(counterparty).is_some()
+            || counterparty & crate::limits::MOB_ID_TAG != 0
         {
             return;
         }
@@ -3482,6 +3589,17 @@ impl World {
     /// or the inner wall behind it. True when nothing stands at the address:
     /// `charge::place` names that refusal.
     fn charge_seen(&self, slot: usize, deploy: bool, addr: (u16, u16, u8, u8)) -> bool {
+        if let Some(at) = self.seal_named(deploy, addr) {
+            let (eye, _) = self.hand(slot);
+            return crate::reach::sight(
+                self.seed,
+                &self.haven,
+                self.pieces.cols(),
+                self.card_door_bits,
+                eye,
+                at.off(crate::lab::SEAL_FACE_M, 1.1),
+            );
+        }
         if deploy {
             let Some(rec) = self.deploys.find(addr.0, addr.1, addr.2, addr.3) else {
                 return true;
@@ -3964,6 +4082,17 @@ impl World {
                         .push(EV_DEPLOY_REFUSED, pid, deploy::REFUSE_D_OWNER, 0);
                     return;
                 }
+                // The box's own width: `slots_in` bounds the widest, and a
+                // stack in a slot this one does not have would be lost. Both
+                // sides, since a move inside the box names two of its slots.
+                let width = self.deploys.box_width(i);
+                if (from_kind == inventory::CONT_BOX && from_slot as usize >= width)
+                    || (to_kind == inventory::CONT_BOX && to_slot as usize >= width)
+                {
+                    self.events
+                        .push(EV_MOVE_REFUSED, pid, inventory::REFUSE_M_SLOT, addr);
+                    return;
+                }
                 // A vending machine's stock and takings, and a turret's
                 // rounds, move only for the hands the machine answers to
                 // (`turret::spares`): anyone may look at a shop and buy, but
@@ -4324,8 +4453,135 @@ impl World {
         );
     }
 
+    /// Lay down each thrown weapon that came down this tick (`ranged::hurl`):
+    /// stuck where it went in when it met the world, else fallen onto the
+    /// surface under where it stopped — out of a body or an animal, that is
+    /// at their feet — as a loose stack of itself, or lost in deep water as
+    /// an arrow is. A grenade lies there with its fuse burning
+    /// (`GroundItems::light`), and one whose fuse ran out in the air blows
+    /// there, or falls as a dud.
+    fn land_hurls(&mut self) {
+        if self.arrows.hurls().is_empty() {
+            return;
+        }
+        let (seed, secret, tick) = (self.seed, self.secret_seed(), self.tick);
+        let cols = self.pieces.cols();
+        let mut occ = crate::occupy::Occupants {
+            doors: self.card_door_bits,
+            table: &self.scatter,
+            haven: &self.haven,
+            harvested: &self.slot_lives,
+            cache: &mut self.slot_cache,
+        };
+        for i in 0..self.arrows.hurls().len() {
+            let mut h = self.arrows.hurls()[i];
+            let grenade = self.combat.held_lob(h.stack.item).map(|(_, d)| d);
+            if let Some(d) = grenade.filter(|_| h.stack.cond == 0) {
+                let owner = h.stack.data;
+                if !crate::charge::fizzles(secret, d.dud_pct, (h.qx, h.qy, h.qz), tick, owner) {
+                    // Up out of a slab it sank into, or it sees nobody.
+                    let q = |mm: i32| quant_xz(mm as f32 / 1000.0);
+                    let up = crate::reach::Target::stuck_in(
+                        &self.haven,
+                        self.card_door_bits,
+                        (q(h.qx), quant_y(h.qy as f32 / 1000.0), q(h.qz)),
+                        [0; 3],
+                    );
+                    let qy = ((up.base_y + up.mid) * 1000.0) as i32;
+                    self.arrows.lit_mut().boom(crate::ranged::Boom {
+                        qx: h.qx,
+                        qy: h.qy.max(qy),
+                        qz: h.qz,
+                        owner,
+                        item: h.stack.item,
+                        blast: d.into(),
+                        struck: None,
+                        eye_mm: Some(0),
+                    });
+                    continue;
+                }
+                h.stack.data = 0;
+            }
+            let (x, y, z) = (
+                h.qx as f32 / 1000.0,
+                h.qy as f32 / 1000.0,
+                h.qz as f32 / 1000.0,
+            );
+            let at = if h.dir == [0; 3] {
+                crate::grounditem::rest_at(seed, &self.haven, cols, &mut occ, x, y, z)
+            } else {
+                crate::grounditem::stick_at(x, y, z)
+            };
+            let Some(at) = at else {
+                continue;
+            };
+            if grenade.is_some() && h.stack.cond != 0 {
+                let from = (quant_xz(x), quant_y(y), quant_xz(z));
+                self.ground_items
+                    .light(&self.backpack, at, h.stack, tick, from);
+            } else {
+                self.ground_items
+                    .drop_one(&self.backpack, at, h.stack, tick, h.dir);
+            }
+        }
+        self.arrows.clear_hurls();
+    }
+
+    /// Hand each grenade on the ground whose fuse runs out this tick to
+    /// `blow_rockets`; `expire_due` takes the stack away later in the same
+    /// tick. A dud goes out instead and is anybody's (`GroundItems::fizzle`).
+    fn arm_lobs(&mut self) {
+        let (secret, tick) = (self.secret_seed(), self.tick);
+        for i in 0..self.ground_items.len() {
+            let g = self.ground_items.entries()[i];
+            if !g.lit || g.expires > tick {
+                continue;
+            }
+            let Some((_, d)) = self.combat.held_lob(g.stack.item) else {
+                continue;
+            };
+            let owner = g.stack.data;
+            if crate::charge::fizzles(secret, d.dud_pct, (g.qx, g.qy, g.qz), tick, owner) {
+                self.ground_items.fizzle(i, &self.backpack, tick);
+                continue;
+            }
+            let mm = |q: i32, m: f32| (q as f32 * m * 1000.0) as i32;
+            self.arrows.lit_mut().boom(crate::ranged::Boom {
+                qx: mm(g.qx, POS_XZ_Q),
+                qy: mm(g.qy, POS_Y_Q),
+                qz: mm(g.qz, POS_XZ_Q),
+                owner,
+                item: g.stack.item,
+                blast: d.into(),
+                struck: None,
+                eye_mm: Some(crate::ranged::LOB_EYE_MM),
+            });
+        }
+    }
+
+    /// The floor at (`x`, `z`) under a struck thing a body walks over;
+    /// `None` for anything else struck, or on bare ground.
+    fn floor_under(
+        &self,
+        s: &crate::ranged::Struck,
+        x: f32,
+        z: f32,
+    ) -> Option<crate::collide::PieceHit> {
+        if !s.low {
+            return None;
+        }
+        let (cx, cz, level, loc) = (s.at.cx, s.at.cz, s.at.level, s.at.loc);
+        let rec = &self.deploys.entries()[self.deploys.find_index(cx, cz, level, loc)?];
+        let (rx, rz) = rec.xz();
+        let cols = self.pieces.cols();
+        let y = crate::deploy::built_floor(self.seed, &self.haven, cols, cx, cz, level, rx, rz)?;
+        let at = (x, y, z);
+        crate::collide::shot_floor(self.seed, &self.haven, cols, at, crate::ranged::ARROW_R_M)
+    }
+
     /// Blow up each exploding round that came down this tick where it
-    /// stopped (`charge::blast`), then lay down its dead and land its
+    /// stopped (`charge::blast`), and each grenade whose fuse ran out, which
+    /// walls and shut doors stop (its `eye`), then lay down its dead and land its
     /// animals the way a fuse's are (`charge::tick_fuses`' caller).
     fn blow_rockets(&mut self, removals: &mut usize) {
         if self.arrows.booms().is_empty() {
@@ -4334,6 +4590,9 @@ impl World {
         let (seed, tick) = (self.seed, self.tick);
         let mut kills = crate::charge::BlastKills::new();
         let mut mobs = crate::charge::BlastMobs::new();
+        // What each of the dead was killed with, beside `kills`.
+        let mut with = [NO_ITEM; MAX_PLAYERS];
+        let mut n = 0;
         for i in 0..self.arrows.booms().len() {
             let b = self.arrows.booms()[i];
             let (x, y, z) = (
@@ -4349,6 +4608,7 @@ impl World {
             );
             self.noises.push(crate::noise::Noise {
                 qx: crate::movement::quant_xz(x),
+                qy: crate::movement::quant_y(y),
                 qz: crate::movement::quant_xz(z),
                 sound: crate::noise::Sound::Blast,
                 at: tick,
@@ -4356,9 +4616,12 @@ impl World {
             let blast = crate::charge::Blast {
                 at: (x, y, z),
                 cell,
-                struck: b
-                    .struck
-                    .map(|s| (s.at.cx, s.at.cz, s.at.level, s.at.loc, s.deploy)),
+                // A floor is struck through what lies on it: a rug takes the
+                // splash and saves the floor nothing.
+                struck: b.struck.map(|s| match self.floor_under(&s, x, z) {
+                    Some(p) => (p.cx, p.cz, p.level, p.loc, false),
+                    None => (s.at.cx, s.at.cz, s.at.level, s.at.loc, s.deploy),
+                }),
                 structure: b.blast.structure,
                 damage: b.blast.damage,
                 blast_cm: b.blast.blast_cm,
@@ -4366,6 +4629,8 @@ impl World {
                 mark_lift: 0.0,
             };
             crate::charge::blast(
+                b.eye_mm.map(|up| (x, y + f32::from(up) / 1000.0, z)),
+                self.card_door_bits,
                 seed,
                 &self.haven,
                 &self.build,
@@ -4381,12 +4646,17 @@ impl World {
                 &mut mobs,
                 &mut self.events,
             );
+            while n < kills.entries().len() {
+                with[n] = b.item;
+                n += 1;
+            }
         }
         self.arrows.clear_booms();
-        for &(victim, owner, range_cm) in kills.entries() {
+        self.hurt_seals(&mobs.seals);
+        for (&(victim, owner, range_cm), &item) in kills.entries().iter().zip(&with) {
             let slot = victim as usize;
             if self.players[slot].active && self.players[slot].hp == 0 && !self.players[slot].dead {
-                self.die(slot, owner, DEATH_BY_CHARGE, NO_ITEM, range_cm);
+                self.die(slot, owner, DEATH_BY_CHARGE, item, range_cm);
             }
         }
         for slot in 0..crate::limits::MAX_MOBS {
@@ -4796,6 +5066,17 @@ impl World {
         }
     }
 
+    /// When the ziggurat's coffer can next be forced (`beacon::coffer_cold`).
+    pub fn coffer_cold(&self) -> u32 {
+        crate::beacon::coffer_cold(
+            &self.beacon_def.coffer,
+            self.works.act(&self.works_def),
+            self.works_def.finale().map(|(_, d)| d),
+            &self.beacons.b[crate::beacon::BEACON_COFFER],
+            self.tick,
+        )
+    }
+
     /// The seed with the arc's secret folded in (`mech::ArcState::salt`,
     /// drawn by the server and never sent): the key for every draw a player
     /// could otherwise time from the public seed and the tick it chose — a
@@ -5021,6 +5302,9 @@ impl World {
     /// The survival clock's step for body `i`, and the death it ends in:
     /// `true` when it died this tick and the slot is a corpse now.
     fn clock(&mut self, i: usize) -> bool {
+        if self.players[i].taken {
+            return false;
+        }
         let cause = match survival::step(&self.survival, &mut self.players[i], &mut self.events) {
             survival::Step::Died => DEATH_BY_CLOCK,
             survival::Step::BledOut => DEATH_BY_BLEED,
@@ -5124,7 +5408,17 @@ impl World {
     /// roll stands it, and the item's heal starts on it. An item that does
     /// not revive is refused as `consume` refuses a non-food; a target out
     /// of reach is silent, as an out-of-reach hand revive is.
+    ///
+    /// A standing, awake target is [`Self::treat_standing`]'s instead: a
+    /// syringe or a bandage on a hurt teammate.
     fn treat(&mut self, slot: usize, inv: usize, target: u32) {
+        if let Some(t) = self
+            .slot_of(target)
+            .filter(|&t| self.standing_other(slot, t))
+        {
+            self.treat_standing(slot, inv, t);
+            return;
+        }
         let id = self.players[slot].id;
         let stack = self.players[slot].inv.get(inv).copied().unwrap_or_default();
         let def = self.survival.row(stack.item);
@@ -5158,6 +5452,133 @@ impl World {
         survival::start_heal(def, &mut self.players[t], heal_pct);
     }
 
+    /// Whether `t` is a standing, awake player who is not `slot` itself —
+    /// the body a heal on someone else and a give are aimed at.
+    fn standing_other(&self, slot: usize, t: usize) -> bool {
+        let q = &self.players[t];
+        t != slot && q.active && !q.wounded && !q.dead && !q.sleeping
+    }
+
+    /// A syringe or a bandage on a standing teammate (`Command::Treat`,
+    /// Rust's medical tool used on another player): the item must heal
+    /// another (`SurvivalContent::heals_other` — the medkit stays
+    /// self-only, refused as a non-food is), and the target must be aimed
+    /// at in hand reach with nothing in the way (`reaches_body`, silent
+    /// otherwise). A target at full hp with no wound is `REFUSE_C_FULL` to
+    /// the healer and spends nothing.
+    ///
+    /// A syringe lands at once: one is spent and its bleed and heal go on
+    /// the target (`survival::medicate`), never its food or water. A
+    /// bandage is wrapped on in the healer's hands exactly as one on
+    /// themselves is (`survival::begin_use`), and [`Self::land_treat`]
+    /// spends it on its tick — the wrap is never skipped on someone else,
+    /// or two players could heal each other faster than either can heal
+    /// themselves.
+    fn treat_standing(&mut self, slot: usize, inv: usize, t: usize) {
+        let id = self.players[slot].id;
+        let stack = self.players[slot].inv.get(inv).copied().unwrap_or_default();
+        let Some(def) = self
+            .survival
+            .row(stack.item)
+            .filter(|_| stack.count > 0 && self.survival.heals_other(stack.item))
+        else {
+            self.events
+                .push(EV_CONSUME_REFUSED, id, survival::REFUSE_C_NOT_FOOD, 0);
+            return;
+        };
+        if !self.reaches_body(slot, t) {
+            return;
+        }
+        let q = &self.players[t];
+        if q.hp >= q.hp_max && q.bleed == 0 {
+            self.events
+                .push(EV_CONSUME_REFUSED, id, survival::REFUSE_C_FULL, 0);
+            return;
+        }
+        if def.use_ticks > 0 {
+            let (tick, to) = (self.tick, self.players[t].id);
+            let p = &mut self.players[slot];
+            let idle = p.use_at == 0;
+            if !survival::begin_use(&self.survival, inv, p, tick) {
+                self.events
+                    .push(EV_CONSUME_REFUSED, id, survival::REFUSE_C_NOT_FOOD, 0);
+            } else if idle {
+                // A second press mid-wrap does nothing (`begin_use`), so
+                // only a wrap this press began is aimed at the target.
+                p.use_target = to;
+            }
+            return;
+        }
+        self.spend_treat(slot, inv, stack.item, t, def);
+    }
+
+    /// The bandage being wrapped on a teammate lands, or is put away. The
+    /// hand switched or the item gone cancels it as `survival::tick_use`
+    /// does; on its tick the target is checked again — still standing,
+    /// awake, in reach and hurt — and only then is one spent. A failed
+    /// check spends nothing: a target who walked off, went down or was
+    /// healed meanwhile is the healer's wrap wasted, never their bandage.
+    fn land_treat(&mut self, i: usize) {
+        let p = &self.players[i];
+        let inv = p.use_slot as usize;
+        let s = p.inv.get(inv).copied().unwrap_or_default();
+        if p.frame.sel != p.use_sel || s.count == 0 || s.item != p.use_item {
+            survival::clear_use(&mut self.players[i]);
+            return;
+        }
+        if self.tick < p.use_at {
+            return;
+        }
+        let target = p.use_target;
+        survival::clear_use(&mut self.players[i]);
+        let Some(t) = self.slot_of(target).filter(|&t| self.standing_other(i, t)) else {
+            return;
+        };
+        if !self.reaches_body(i, t) {
+            return;
+        }
+        let q = &self.players[t];
+        if q.hp >= q.hp_max && q.bleed == 0 {
+            let id = self.players[i].id;
+            self.events
+                .push(EV_CONSUME_REFUSED, id, survival::REFUSE_C_FULL, 0);
+            return;
+        }
+        if let Some(def) = self.survival.row(s.item) {
+            self.spend_treat(i, inv, s.item, t, def);
+        }
+    }
+
+    /// Spend one of `item` from `slot`'s pack slot `inv` on `t`: the
+    /// healer hears `EV_CONSUMED` (who used it, the item and the slot, as
+    /// their own eat says it), the target hears `EV_HEALED` (by whom), and
+    /// the target's bleed and heal start.
+    fn spend_treat(
+        &mut self,
+        slot: usize,
+        inv: usize,
+        item: u16,
+        t: usize,
+        def: survival::ConsumableDef,
+    ) {
+        let id = self.players[slot].id;
+        let s = &mut self.players[slot].inv[inv];
+        s.count -= 1;
+        if s.count == 0 {
+            *s = ItemStack::default();
+        }
+        self.events
+            .push(EV_CONSUMED, id, ((item as u32) << 16) | inv as u32, 0);
+        self.events
+            .push(EV_HEALED, self.players[t].id, id, item as u32);
+        let heal_pct = crate::works::knob_pct(
+            &self.works_def,
+            self.works.unlocks,
+            crate::works::KNOB_HEAL_PCT,
+        );
+        survival::medicate(def, &mut self.players[t], heal_pct);
+    }
+
     /// Hand up to `count` of inventory slot `inv` to `target`
     /// (`Command::Give`): a standing, awake player — not down, not dead, not
     /// a sleeper, not yourself — aimed at in hand reach with nothing in the
@@ -5181,10 +5602,10 @@ impl World {
         if stack.count == 0 || count == 0 {
             return;
         }
-        let Some(t) = self.slot_of(target).filter(|&t| {
-            let q = &self.players[t];
-            t != slot && q.active && !q.wounded && !q.dead && !q.sleeping
-        }) else {
+        let Some(t) = self
+            .slot_of(target)
+            .filter(|&t| self.standing_other(slot, t))
+        else {
             return;
         };
         if !self.reaches_body(slot, t) {
@@ -5220,6 +5641,28 @@ impl World {
         self.events
             .push(EV_GATHER, to, ((stack.item as u32) << 16) | added as u32, 0);
         self.log_trust(seat, id, to, TRUST_GIVE);
+    }
+
+    /// Give the bag at `at` from the standing player in `slot` to `target`
+    /// (`Command::GiveBag`). The receiver must be seated — awake, asleep or
+    /// on the death screen, since a bag is where they will wake next — and
+    /// not the giver; anything else is silent, as a give to nobody is. The
+    /// bag and the receiver's cap are `Deploys::give_bag`'s verdict, told to
+    /// the giver as `EV_DEPLOY_REFUSED`; a landed give is `EV_BAG_GIVEN`.
+    fn give_bag(&mut self, slot: usize, at: (u16, u16, u8), target: u32) {
+        let id = self.players[slot].id;
+        if target == id || self.slot_of(target).is_none() {
+            return;
+        }
+        match self.deploys.give_bag(&self.deploy, id, at, target) {
+            Ok(rec) => self.events.push(
+                EV_BAG_GIVEN,
+                id,
+                target,
+                crate::deploy::box_key(rec.cx, rec.cz, rec.level, rec.loc),
+            ),
+            Err(reason) => self.events.push(EV_DEPLOY_REFUSED, id, reason, 0),
+        }
     }
 
     /// Whether `helper`'s look reaches `target`'s body inside hand reach
@@ -5286,7 +5729,7 @@ impl World {
     /// four downing facts: the screen they were kept for never opened.
     fn wound_tick(&mut self, slot: usize) -> bool {
         let p = self.players[slot];
-        if self.tick < p.wound_until {
+        if self.tick < p.wound_until || p.taken {
             return false;
         }
         let chance = crate::wound::recover_chance_pm(
@@ -5833,6 +6276,7 @@ impl World {
                     shot_due: 0,
                     trigger_spent: false,
                     draw_on: 0,
+                    draw_with: NO_ITEM,
                     // Dry and warm: the store's record is a body that left
                     // the world, and it comes back the way a body wakes.
                     wet: 0,
@@ -5862,6 +6306,7 @@ impl World {
                     // it after this join (`Command::SkinsOwned`).
                     skins: crate::skin::SkinSet::EMPTY,
                     safe: false,
+                    taken: false,
                     hostile: 0,
                     comfort: 0,
                     calm: 0,
@@ -5871,6 +6316,7 @@ impl World {
                     use_slot: 0,
                     use_sel: 0,
                     use_item: NO_ITEM,
+                    use_target: 0,
                     gate_spawn: false,
                     gate_spawn_at: 0,
                     // The save does not carry it: the clock starts here.
@@ -6518,6 +6964,22 @@ impl World {
                     }
                 }
             }
+            Command::Suicide { id } => {
+                if let Some(slot) = self.awake_slot_of(id) {
+                    let p = self.players[slot];
+                    if p.wounded {
+                        self.die(
+                            slot,
+                            p.death_by,
+                            p.death_cause,
+                            p.death_item,
+                            p.death_range_cm,
+                        );
+                    } else if !p.sleeping {
+                        self.die(slot, id, DEATH_BY_HAND, NO_ITEM, 0);
+                    }
+                }
+            }
             Command::AdminGive { id, item, count } => {
                 if let Some(slot) = self.live_slot_of(id) {
                     // An unknown row is refused rather than stored: the
@@ -6560,6 +7022,7 @@ impl World {
                 };
                 self.events.push(EV_PAID, id, outcome, tag);
             }
+            Command::WipeAt { tick } => self.works_def.end_at(tick),
             Command::AdminEnv { weather, time_pm } => {
                 let (seed, tick) = (self.seed, self.tick);
                 if weather <= crate::weather::PRESET_MAX {
@@ -6656,6 +7119,30 @@ impl World {
                     );
                 }
             }
+            Command::GiveBag {
+                id,
+                cx,
+                cz,
+                level,
+                target,
+            } => {
+                if let Some(slot) = self.live_slot_of(id) {
+                    self.give_bag(slot, (cx, cz, level), target);
+                }
+            }
+            Command::RepairItem { id, slot } => {
+                if let Some(s) = self.live_slot_of(id) {
+                    craft::repair_item(
+                        &self.craft,
+                        &self.gather,
+                        &self.deploy,
+                        &self.deploys,
+                        &mut self.players[s],
+                        slot,
+                        &mut self.events,
+                    );
+                }
+            }
             Command::SkinsOwned { id, owned } => {
                 // Any body carrying the id, awake or asleep: a refresh can
                 // land while its owner is still on the death screen, and
@@ -6700,7 +7187,7 @@ impl World {
                     );
                 }
             }
-            Command::CraftCancel { id, index } => {
+            Command::CraftCancel { id, index, recipe } => {
                 if let Some(slot) = self.live_slot_of(id) {
                     let mut spill = [ItemStack::default(); INV_SLOTS];
                     craft::cancel(
@@ -6711,6 +7198,7 @@ impl World {
                         self.tick,
                         &mut self.players[slot],
                         index,
+                        recipe,
                         &mut spill,
                     );
                     self.announce_spill(slot, &spill);
@@ -7087,6 +7575,7 @@ impl World {
                     } else if planted {
                         // Only a hand that could lift it hears it is planted.
                         let why = deploy::pick_up_hand(
+                            &self.deploy,
                             &self.pieces,
                             &self.deploys,
                             &self.players[slot],
@@ -7319,6 +7808,9 @@ impl World {
                         self.events
                             .push(EV_BUILD_REFUSED, id, crate::build::REFUSE_B_REACH, 0);
                     } else {
+                        let seal = self
+                            .seal_named(deploy, (cx, cz, level, loc))
+                            .map(|at| (at.x, at.z));
                         crate::charge::place(
                             &self.build,
                             &self.deploy,
@@ -7333,6 +7825,7 @@ impl World {
                             cz,
                             level,
                             loc,
+                            seal,
                             &mut self.events,
                         );
                     }
@@ -7477,6 +7970,16 @@ impl World {
                             arg,
                             &mut self.events,
                         ),
+                        crate::beacon::OP_CRACK => crate::beacon::crack(
+                            &self.beacon_def.coffer,
+                            &self.haven,
+                            self.tick,
+                            self.works.act(&self.works_def),
+                            self.works_def.finale().map(|(_, d)| d),
+                            &self.players[slot],
+                            &mut self.beacons.b[crate::beacon::BEACON_COFFER],
+                            &mut self.events,
+                        ),
                         _ => crate::works::act(
                             &self.works_def,
                             &mut self.works,
@@ -7513,7 +8016,7 @@ impl World {
                         &mut self.events,
                         |to| crate::reach::sight(seed, haven, cols, bits, eye, to),
                     );
-                    self.card_door_bits = crate::monument::open_bits(&self.card_doors, self.tick);
+                    self.card_door_bits = self.door_bits();
                 }
             }
             Command::Consume { id, slot: inv } => {
@@ -7526,7 +8029,29 @@ impl World {
                         .get(inv as usize)
                         .filter(|s| s.count > 0)
                         .map_or(NO_ITEM, |s| s.item);
-                    if !survival::begin_use(
+                    if eaten != NO_ITEM && eaten == self.beacon_def.signal {
+                        crate::beacon::call(
+                            self.seed,
+                            self.arc.salt,
+                            &self.haven,
+                            tick,
+                            self.works_def.over(),
+                            &self.beacon_def,
+                            &mut self.players[slot],
+                            inv as usize,
+                            &self.pieces,
+                            &self.deploys,
+                            &mut crate::occupy::Occupants {
+                                doors: self.card_door_bits,
+                                table: &self.scatter,
+                                haven: &self.haven,
+                                harvested: &self.slot_lives,
+                                cache: &mut self.slot_cache,
+                            },
+                            &mut self.beacons.b[crate::beacon::BEACON_SIGNAL],
+                            &mut self.events,
+                        );
+                    } else if !survival::begin_use(
                         &self.survival,
                         inv as usize,
                         &mut self.players[slot],
@@ -7921,6 +8446,7 @@ impl World {
     /// the caller's `continue`, as for the survival clock.
     fn expose(&mut self, i: usize, tick: u64, wx: &crate::weather::Wx, night: bool) -> bool {
         if !self.survival.exposure.armed()
+            || self.players[i].taken
             || !(tick + i as u64).is_multiple_of(crate::limits::EXPOSURE_PERIOD_TICKS)
         {
             return false;
@@ -8113,9 +8639,10 @@ impl World {
     /// A landing is a fall the step stopped: onto ground the body stands
     /// on, or onto a face, which stops it dead (`qvy` 0) but slides it
     /// rather than standing it (`movement::face_fall`), so `grounded` alone
-    /// let a drop onto any cliff land free. Nothing else zeroes a falling
-    /// body's speed: gravity always adds, a ceiling only stops a rise, and
-    /// water is the sea check below.
+    /// let a drop onto any cliff land free. A rung caught in a fall stops it
+    /// the same way. Nothing else zeroes a falling body's speed: gravity
+    /// always adds, a ceiling only stops a rise, and water is the sea check
+    /// below.
     fn fall(&mut self, i: usize, before: movement::Body) -> bool {
         let body = self.players[i].body;
         let landed = body.grounded || (before.qvy < 0 && body.qvy == 0);
@@ -8373,8 +8900,19 @@ impl World {
         }
     }
 
+    /// Whether a finale that ends the island has gone and still has whoever
+    /// is on the crown.
+    fn crown_went(&self) -> bool {
+        self.works_def.finale().is_some_and(|(k, d)| {
+            let since = self.tick.checked_sub(d.fallback_at);
+            d.ends
+                && self.works.w[k].state == crate::works::WORK_LIT
+                && since.is_some_and(|t| t < crate::works::TAKEN_TICKS)
+        })
+    }
+
     /// The town's safe zone, once a tick before anything acts: who stands in
-    /// it, hostility running down, THE GATE's respawn point unlocking for
+    /// it, who the crown has ([`Player::taken`]), hostility running down, THE GATE's respawn point unlocking for
     /// whoever reaches the town, and a sleeper left inside past
     /// `SAFE_SLEEP_TICKS` killed — Rust's rule, "sleepers are automatically
     /// killed after 20 minutes inside a safe zone". The kill is the
@@ -8384,6 +8922,7 @@ impl World {
         let sweep = self.tick.is_multiple_of(crate::limits::TICK_HZ as u64);
         let armed = self.sentry_def.armed();
         let mut overslept = [false; MAX_PLAYERS];
+        let (zig, went) = (self.haven.ziggurat, self.crown_went());
         for (i, p) in self.players.iter_mut().enumerate() {
             if !p.active {
                 continue;
@@ -8391,6 +8930,10 @@ impl World {
             let x = p.body.qx as f32 * crate::movement::POS_XZ_Q;
             let z = p.body.qz as f32 * crate::movement::POS_XZ_Q;
             p.safe = crate::town::safe(&town, x, z);
+            p.taken = went && {
+                let feet = p.body.qy as f32 * crate::movement::POS_Y_Q;
+                crate::monument::on_crown(&zig, x, feet, z)
+            };
             // Hostility runs down on the clock, asleep or not — except a
             // sleeper's inside the zone, which waits for its owner. Else a
             // fight at the gate ended by running in and logging off before
@@ -8455,15 +8998,169 @@ impl World {
                 crate::monument::out_of_leaf(&z, d, &mut p.body);
             }
         }
-        self.card_door_bits = crate::monument::open_bits(&self.card_doors, self.tick);
+        self.card_door_bits = self.door_bits();
+    }
+
+    /// The open mask every collision reads (`kit::blocks_local`): the card
+    /// doors swiped open, the labs' while THE SEVERED GATE is open
+    /// (`lab::door_bits`), and a seal that has been blown.
+    fn door_bits(&self) -> u32 {
+        let mut bits = crate::monument::open_bits(&self.card_doors, self.tick)
+            | crate::lab::door_bits(self.works.gate_open(&self.works_def));
+        for (k, s) in self.seals.iter().enumerate() {
+            if s.open_until != 0 {
+                bits |= crate::lab::seal_bit(k);
+            }
+        }
+        bits
+    }
+
+    /// The shut seal a charge's address names, if this island has it.
+    fn seal_named(&self, deploy: bool, addr: (u16, u16, u8, u8)) -> Option<crate::lab::SealAt> {
+        let k = crate::lab::seal_of(deploy, addr)?;
+        if self.seals[k].open_until != 0 {
+            return None;
+        }
+        crate::lab::seal_at(&self.haven.marks, k)
+    }
+
+    /// Take a tick's blasts off the shut seals; one that has had enough
+    /// stands open for `SealDef::open_ticks`.
+    fn hurt_seals(&mut self, owed: &[u16; crate::limits::MAX_LABS]) {
+        let def = self.works_def.seal;
+        for (s, &dmg) in self.seals.iter_mut().zip(owed) {
+            if dmg == 0 || def.hp == 0 || s.open_until != 0 {
+                continue;
+            }
+            s.dmg = s.dmg.saturating_add(dmg);
+            s.hurt_at = self.tick;
+            if s.dmg >= def.hp {
+                s.dmg = 0;
+                s.open_until = self.tick + u64::from(def.open_ticks.max(1));
+            }
+        }
+        self.card_door_bits = self.door_bits();
+    }
+
+    /// The labs' seals, once a tick, [`Self::card_door_sweep`]'s rules. One
+    /// whose time is up waits a little (`lab::SEAL_GRACE_TICKS`) while
+    /// somebody awake is past it or in its doorway, then shuts whole, puts
+    /// whoever is left there out in the hall, and has its keeper standing
+    /// behind it again. A shut one has nobody awake past it, so only a breach
+    /// ever opens it, and it forgets damage that was not followed up.
+    fn seal_sweep(&mut self) {
+        for k in 0..crate::limits::MAX_LABS {
+            let Some(at) = crate::lab::seal_at(&self.haven.marks, k) else {
+                continue;
+            };
+            let was = self.seals[k];
+            if was.open_until == 0 {
+                if was.dmg > 0
+                    && self.tick >= was.hurt_at + u64::from(self.works_def.seal.mend_ticks)
+                {
+                    self.seals[k] = crate::lab::Seal::default();
+                }
+                for slot in 0..MAX_PLAYERS {
+                    if self.past_seal(k, slot) {
+                        self.put_in_hall(&at, slot);
+                    }
+                }
+                continue;
+            }
+            if self.tick < was.open_until {
+                continue;
+            }
+            let held = (0..MAX_PLAYERS).any(|slot| {
+                let p = &self.players[slot];
+                self.past_seal(k, slot)
+                    || p.active
+                        && !p.dead
+                        && !p.sleeping
+                        && self
+                            .off_seal(k, slot)
+                            .is_some_and(|d| d <= crate::collide::CAPSULE_RADIUS_M)
+            });
+            if held && self.tick < was.open_until + crate::lab::SEAL_GRACE_TICKS {
+                continue;
+            }
+            self.seals[k] = crate::lab::Seal::default();
+            for slot in 0..MAX_PLAYERS {
+                if self.players[slot].active {
+                    self.out_of_seal(k, &at, slot);
+                }
+            }
+            if let Some(i) = crate::lab::keeper(k) {
+                self.keeper_back(mob::LAB_SLOT0 + i);
+            }
+        }
+    }
+
+    /// Whether `slot` is somebody awake in what lab `k`'s seal keeps.
+    fn past_seal(&self, k: usize, slot: usize) -> bool {
+        let p = &self.players[slot];
+        p.active && !p.dead && !p.sleeping && {
+            let (x, y, z) = p.body.at_m();
+            crate::lab::in_vault(&self.haven.marks, k, x, y, z)
+        }
+    }
+
+    /// How far a body's middle is off lab `k`'s seal, metres.
+    fn off_seal(&self, k: usize, slot: usize) -> Option<f32> {
+        let (x, y, z) = self.players[slot].body.at_m();
+        crate::lab::seal_dist(&self.haven.marks, k, x, y + 0.9, z)
+    }
+
+    /// Put a body a shut seal may not hold out in front of it: one in its
+    /// leaf, which would walk on through (`monument::out_of_leaf` has why),
+    /// and one that woke past it, or a night asleep in there would be worth
+    /// a breach.
+    fn out_of_seal(&mut self, k: usize, at: &crate::lab::SealAt, slot: usize) {
+        let in_leaf = self
+            .off_seal(k, slot)
+            .is_some_and(|d| d < crate::collide::CAPSULE_RADIUS_M);
+        if in_leaf || self.past_seal(k, slot) {
+            self.put_in_hall(at, slot);
+        }
+    }
+
+    /// Stand a body in the hall, a metre in front of a seal.
+    fn put_in_hall(&mut self, at: &crate::lab::SealAt, slot: usize) {
+        let (x, y, z) = at.off(1.0, 0.0);
+        self.players[slot].body = crate::movement::Body {
+            qx: crate::movement::quant_xz(x),
+            qy: crate::movement::quant_y(y),
+            qz: crate::movement::quant_xz(z),
+            qvy: 0,
+            grounded: true,
+        };
+    }
+
+    /// Stand a seal's keeper up at its post, whole, wherever it was.
+    fn keeper_back(&mut self, slot: usize) {
+        if !self.mobs.m[slot].homed || !self.works.gate_open(&self.works_def) {
+            return;
+        }
+        let def = self.mob_now().def(self.mobs.m[slot].kind);
+        if def.hp > 0 {
+            mob::post(self.seed, &self.haven, slot, &mut self.mobs.m[slot], &def);
+        }
     }
 
     /// A body arriving in the world (a restore, a sleeper woken) out of any
-    /// shut card door's leaf. `card_doors` is not saved, so after a restart
-    /// every door is shut on whoever slept in its doorway.
+    /// shut card door's leaf, and out from behind a shut seal. `card_doors`
+    /// is not saved, so after a restart every door is shut on whoever slept
+    /// in its doorway.
     fn out_of_shut_leaves(&mut self, slot: usize) {
         let z = self.haven.ziggurat;
         crate::monument::out_of_leaves(&z, !self.card_door_bits, &mut self.players[slot].body);
+        for k in 0..crate::limits::MAX_LABS {
+            if self.seals[k].open_until != 0 {
+                continue;
+            }
+            if let Some(at) = crate::lab::seal_at(&self.haven.marks, k) {
+                self.out_of_seal(k, &at, slot);
+            }
+        }
     }
 
     pub fn tick(&mut self, commands: &[Command]) {
@@ -8472,6 +9169,9 @@ impl World {
         self.trust.clear(self.tick);
         self.safe_zone();
         self.card_door_sweep();
+        self.seal_sweep();
+        // Every tick, not only after a sweep: the labs' bit follows the Gate.
+        self.card_door_bits = self.door_bits();
         // The tick's structural removal budget is minted **before** the
         // commands rather than after them, because since demolish v1 a
         // command can take a piece out of the store and seed a cascade —
@@ -8593,7 +9293,7 @@ impl World {
                     sel: self.players[i].frame.sel,
                     ..InputFrame::default()
                 };
-                movement::step(
+                movement::step_scaled(
                     seed,
                     &self.haven,
                     self.pieces.cols(),
@@ -8606,6 +9306,7 @@ impl World {
                     },
                     &mut self.players[i].body,
                     &frame,
+                    1.0,
                 );
                 continue;
             }
@@ -8620,7 +9321,9 @@ impl World {
             // zeroed rather than the step skipped — the same shape the
             // death screen above uses, and for the same reason: a body that
             // stopped falling when its owner disconnected would hang in the
-            // air over a base that decayed out from under it.
+            // air over a base that decayed out from under it. The same for
+            // a ladder's rungs, which a sleeper, a corpse and a downed body
+            // have no hands on (`movement::step_scaled`).
             if self.players[i].sleeping {
                 gather::strike_due(tick, &mut self.players[i]);
                 // Nobody is holding the bandage any more.
@@ -8643,7 +9346,7 @@ impl World {
                     ..InputFrame::default()
                 };
                 let falling = self.players[i].body;
-                movement::step(
+                movement::step_scaled(
                     seed,
                     &self.haven,
                     self.pieces.cols(),
@@ -8656,6 +9359,7 @@ impl World {
                     },
                     &mut self.players[i].body,
                     &frame,
+                    1.0,
                 );
                 // It lands as hard as it would have awake: logging off
                 // mid-fall must not be a parachute.
@@ -8693,7 +9397,7 @@ impl World {
                 let mut falling = self.players[i].body;
                 if let Some(prev) = catchup[i] {
                     let prev = crate::wound::crawl_frame(&prev);
-                    movement::step(
+                    movement::step_scaled(
                         seed,
                         &self.haven,
                         self.pieces.cols(),
@@ -8706,6 +9410,7 @@ impl World {
                         },
                         &mut self.players[i].body,
                         &prev,
+                        1.0,
                     );
                     if self.fall(i, falling) {
                         continue;
@@ -8713,7 +9418,7 @@ impl World {
                     falling = self.players[i].body;
                 }
                 let frame = crate::wound::crawl_frame(&self.players[i].frame);
-                movement::step(
+                movement::step_scaled(
                     seed,
                     &self.haven,
                     self.pieces.cols(),
@@ -8726,6 +9431,7 @@ impl World {
                     },
                     &mut self.players[i].body,
                     &frame,
+                    1.0,
                 );
                 if self.fall(i, falling) {
                     continue;
@@ -8746,8 +9452,11 @@ impl World {
             if self.expose(i, tick, &wx, night) {
                 continue;
             }
-            // The bandage being wrapped lands, or was put away.
-            if self.players[i].use_at != 0 {
+            // The bandage being wrapped lands, or was put away. One being
+            // wrapped on a teammate is the world's: it needs their body.
+            if self.players[i].use_target != 0 {
+                self.land_treat(i);
+            } else if self.players[i].use_at != 0 {
                 let heal_pct = crate::works::knob_pct(
                     &self.works_def,
                     self.works.unlocks,
@@ -8861,10 +9570,27 @@ impl World {
             // The client holsters it on screen (`ItemRow::holster`).
             // Nor fired from the water: a swimmer keeps only melee.
             // Nor anything while a bandage is wrapped on (`hands_busy`).
+            // Nor by a body the crown has: it hurts nobody.
             let holstered = combat::holstered(&self.combat, &self.gather, &self.players[i])
+                || self.players[i].taken
                 || combat::waterlogged(&self.combat, &self.players[i])
                 || survival::hands_busy(&self.players[i]);
+            // A thrown spear comes down as a loose stack, and a throw never
+            // evicts one (`limits::DROP_HEADROOM`), so it needs the room.
+            let room = self.backpack.base_ticks != 0
+                && self.ground_items.len()
+                    < crate::limits::MAX_GROUND_ITEMS - crate::limits::DROP_HEADROOM;
+            // The spear aimed takes the arm as a drawn bow does; a plain
+            // click with it still swings (`ranged::hurl`).
             let took_arm = holstered
+                || ranged::hurl(
+                    tick,
+                    &self.combat,
+                    &mut self.arrows,
+                    &mut self.events,
+                    &mut self.players[i],
+                    room,
+                )
                 || ranged::draw(
                     tick,
                     &self.combat,
@@ -9053,7 +9779,7 @@ impl World {
                             let chip = ranged::Chip {
                                 hit: struck.at,
                                 deploy: struck.deploy,
-                                structure: def.structure,
+                                structure: struck.bill(def.damage, def.structure),
                                 from_x: body.qx as f32 * POS_XZ_Q,
                                 from_z: body.qz as f32 * POS_XZ_Q,
                                 by: self.players[i].id,
@@ -9148,9 +9874,11 @@ impl World {
         // noise is recorded off the charge while its address still exists.
         for c in self.charges.entries() {
             if c.fires_at <= tick {
-                let (x, z) = crate::charge::epicentre(&self.pieces, &self.deploys, c);
+                let (h, p, d) = (&self.haven, &self.pieces, &self.deploys);
+                let (x, z) = crate::charge::epicentre(h, p, d, c);
                 self.noises.push(crate::noise::Noise {
                     qx: crate::movement::quant_xz(x),
+                    qy: crate::movement::quant_y(crate::charge::floor_y(seed, h, p, d, c)),
                     qz: crate::movement::quant_xz(z),
                     sound: crate::noise::Sound::Blast,
                     at: tick,
@@ -9218,6 +9946,7 @@ impl World {
                 self.die(slot, owner, DEATH_BY_CHARGE, NO_ITEM, range_cm);
             }
         }
+        self.hurt_seals(&blast_mobs.seals);
         // The blast's animals, on the arrow's path: they run or turn on
         // the planter, the planter gets the hitmarker, the dead drop meat.
         for slot in 0..crate::limits::MAX_MOBS {
@@ -9288,6 +10017,60 @@ impl World {
             &mut howls,
             &self.nets,
             tier,
+            self.works.gate_open(&self.works_def),
+        );
+        // The war effort's convoy (`convoy.rs`): after the roster, so a
+        // carrier walks against the same tick's animals, and before the
+        // arrows, so a shot lands where it ended the tick.
+        crate::convoy::step(
+            seed,
+            &self.haven,
+            tick,
+            &self.works_def,
+            &mut self.works,
+            &self.mob,
+            &mut self.mobs,
+            &mut self.escorts,
+            &self.players[..],
+            &mut self.nav,
+            self.pieces.cols(),
+            &mut crate::occupy::Occupants {
+                doors: self.card_door_bits,
+                table: &self.scatter,
+                haven: &self.haven,
+                harvested: &self.slot_lives,
+                cache: &mut self.slot_cache,
+            },
+            &mut self.events,
+        );
+        // The announced things (`beacon.rs`): a plane sent, a crate opened.
+        let secret = self.secret_seed();
+        crate::beacon::step(
+            seed,
+            self.arc.salt,
+            secret,
+            &self.haven,
+            tick,
+            self.works_def.over(),
+            day_tick,
+            &self.beacon_def,
+            &self.loot,
+            &self.gather,
+            &self.backpack,
+            self.works.unlocks,
+            &self.players[..],
+            &self.pieces,
+            &self.deploys,
+            &mut crate::occupy::Occupants {
+                doors: self.card_door_bits,
+                table: &self.scatter,
+                haven: &self.haven,
+                harvested: &self.slot_lives,
+                cache: &mut self.slot_cache,
+            },
+            &mut self.beacons,
+            &mut self.backpacks,
+            &mut self.events,
         );
         for &slot in howls.entries() {
             self.events.push(EV_HOWL, mob::mob_id(slot as usize), 0, 0);
@@ -9736,8 +10519,10 @@ impl World {
         // After the deaths those arrows caused, so an arrow in a body that
         // just died falls out where it fell.
         self.settle_arrows();
+        self.land_hurls();
         self.unstick_arrows();
         self.light_fires();
+        self.arm_lobs();
         self.blow_rockets(&mut removals);
         self.fires.expire_due(tick);
         self.burn_fires();
@@ -9965,9 +10750,15 @@ impl World {
         }
         self.rewind.write_row(self.tick, &self.players);
         self.rewind.write_mobs(self.tick, &self.mobs);
-        // Last, so every producer this tick has spoken: the shots and
-        // strikes the animals will hear on their next thinks.
-        self.noises.record(self.tick, &self.events, &self.players);
+        // Last, so every producer this tick has spoken: the shots, strikes
+        // and hammering the animals will hear on their next thinks.
+        self.noises.record(
+            self.tick,
+            &self.events,
+            &self.players,
+            &self.mobs,
+            &self.pieces,
+        );
         self.tick += 1;
         if self.tick.is_multiple_of(STATE_HASH_INTERVAL) {
             self.last_hash = self.state_hash();
@@ -10279,6 +11070,11 @@ impl World {
             buf[38..40].copy_from_slice(&a.round.to_le_bytes());
             h.update(&buf);
             h.update(&a.flown.to_le_bytes());
+            // A thrown weapon in flight is the item itself; an arrow folds
+            // nothing more, so no pinned hash of a bow's flight moves.
+            if a.hurled.count > 0 {
+                h.update(&a.hurled.to_le());
+            }
         }
         // Arrows that have landed (`spent.rs`). Length-prefixed, unlike the
         // block above — this store is dense with an explicit `len` where
@@ -10369,7 +11165,7 @@ impl World {
             b[36..40].copy_from_slice(&m.path.goal_qz.to_le_bytes());
             b[40] = m.path.len;
             b[41] = m.path.next;
-            b[42] = m.path.partial as u8 | (m.path.arrived as u8) << 1;
+            b[42] = m.path.partial as u8 | (m.path.arrived as u8) << 1 | (m.path.tight as u8) << 2;
             b[43..45].copy_from_slice(&m.path.stop_cm.to_le_bytes());
             // Turned (`blight::turns`): zero for an animal in clean ground,
             // so a roster that never turns hashes as it always did.
@@ -10399,6 +11195,25 @@ impl World {
         // `Heli` is `Default` and folds nothing, so no golden moves.
         if self.heli != crate::heli::Heli::default() {
             h.update(&self.heli.hash_bytes());
+        }
+        // The announced things, the same rule: an empty table folds nothing.
+        for e in self.escorts.iter().filter(|e| e.looks > 0) {
+            h.update(&e.looks.to_le_bytes());
+            for (id, seen) in e.ids.iter().zip(&e.seen) {
+                h.update(&id.to_le_bytes());
+                h.update(&seen.to_le_bytes());
+            }
+        }
+        if self.beacons != crate::beacon::Beacons::default() {
+            for b in self.beacons.b.iter() {
+                h.update(&b.to_bytes());
+            }
+        }
+        // The labs' seals, the same rule.
+        if self.seals != [crate::lab::Seal::default(); crate::limits::MAX_LABS] {
+            for s in self.seals.iter() {
+                h.update(&s.to_bytes());
+            }
         }
         // The sentries' brains, the heli's rule: one only once it has a
         // target, so an unarmed world folds nothing.
@@ -10755,6 +11570,10 @@ impl World {
             for w in self.works.w.iter() {
                 h.update(&w.to_bytes());
             }
+        }
+        // The hour the wipe gave the finale, which `Command::WipeAt` moves.
+        if let Some((_, d)) = self.works_def.finale().filter(|(_, d)| d.ends) {
+            h.update(&d.fallback_at.to_le_bytes());
         }
         // The arc's secret and its dials (`mech.rs`), on the same terms.
         if !self.arc.is_fresh() {

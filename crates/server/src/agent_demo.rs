@@ -2,6 +2,7 @@
 
 use crate::agent::combat::Temperament;
 use crate::agent::hands::Preset;
+use crate::agent::voices::Lines;
 use crate::autopilot::Autopilot;
 use crate::botclient::{
     agent_endpoint, run_agent_bot, run_guest_agent, AgentIdentity, BotDriver, BotReport,
@@ -525,6 +526,13 @@ impl MindArgs {
             society: None,
             code_doors: false,
             tactics: self.tactics,
+            neighbour: false,
+            host: self.character.as_ref().is_some_and(|c| c.host),
+            convoy: self.character.as_ref().and_then(|c| c.convoy),
+            // Its options are `Copy`, and a body is set up once a run.
+            lines: (self.character.as_ref())
+                .filter(|c| c.lines != Lines::default())
+                .map(|c| &*Box::leak(Box::new(c.lines.clone()))),
         }
     }
 

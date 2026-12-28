@@ -68,6 +68,10 @@ pub const LOOT_FOOD: usize = 8;
 /// `container = "vault"` — a landmark's sealed vault (`Occupant::Vault`),
 /// shut until THE SEVERED GATE opens (`works::gate_open_of`).
 pub const LOOT_VAULT: usize = 9;
+/// `container = "supply"` — the crate a plane drops (`beacon.rs`).
+pub const LOOT_SUPPLY: usize = 10;
+/// `container = "star"` — what fell out of the sky (`beacon.rs`).
+pub const LOOT_STAR: usize = 11;
 
 /// One weighted row. Counts are inclusive bounds.
 #[derive(Clone, Copy, Debug)]

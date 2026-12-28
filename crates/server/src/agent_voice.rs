@@ -820,10 +820,8 @@ mod tests {
     /// already went out typed is not typed again.
     #[test]
     fn a_line_the_service_cannot_say_is_typed_unless_it_was() {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        // Nothing listens on port 1, and no other test is ever handed it.
+        let closed = "127.0.0.1:1";
         let (mut v, mut speech) = AgentVoice::spawn(config(format!("http://{closed}/v1"))).unwrap();
         speech.push("Over here, friend!".into(), false).unwrap();
         let mut unsaid = None;

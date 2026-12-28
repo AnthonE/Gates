@@ -72,7 +72,7 @@ const PUPPET: u32 = 257;
 /// The verbs the agent may send, in `encode_action_*` spelling. The one
 /// list to extend when a lane gives the agent a new verb: the source grep,
 /// the lockstep run and PLAYERS.md all answer to it.
-const EXPECTED_VERBS: [&str; 28] = [
+const EXPECTED_VERBS: [&str; 31] = [
     "craft",
     "consume",
     "drink",
@@ -101,6 +101,9 @@ const EXPECTED_VERBS: [&str; 28] = [
     "shop",
     "give",
     "drop",
+    "treat",
+    "repair_item",
+    "bag_give",
 ];
 
 /// The verbs a lockstep life of gathering, crafting, eating, drinking and
@@ -141,7 +144,9 @@ fn rs_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 fn agent_sources() -> Vec<std::path::PathBuf> {
     let src = root().join("crates/server/src");
     let mut files = vec![src.join("explorer.rs")];
-    files.extend(rs_files(&src.join("agent")));
+    for dir in ["agent", "explorer"] {
+        files.extend(rs_files(&src.join(dir)));
+    }
     files
 }
 
@@ -237,6 +242,9 @@ fn verb_of(msg: &ActionMsg) -> &'static str {
         ActionMsg::Team { .. } => "team",
         ActionMsg::Craft { .. } => "craft",
         ActionMsg::Reskin { .. } => "reskin",
+        ActionMsg::RepairItem { .. } => "repair_item",
+        ActionMsg::BagGive { .. } => "bag_give",
+        ActionMsg::Pins(_) => "pins",
         ActionMsg::SkinsRefresh => "skins_refresh",
         ActionMsg::CraftCancel { .. } => "cancel",
         ActionMsg::CraftFastTrack { .. } => "fasttrack",
@@ -481,6 +489,20 @@ fn the_observation_encoder_and_the_mind_read_no_world() {
                 file.display()
             );
         }
+        // Which road a convoy takes and when a drop comes are drawn from the
+        // seed, which a client has: a person learns them from the banner.
+        for banned in [
+            "road_of",
+            "convoy::departs",
+            "convoy::current",
+            "star_falls",
+        ] {
+            assert!(
+                !shipped.contains(banned),
+                "{} names {banned}: an agent is told, as everybody is",
+                file.display()
+            );
+        }
     }
 }
 
@@ -528,6 +550,8 @@ struct Harness {
     panel_checks: u32,
     /// Chat lines the puppet's client was sent: (speaker, global, text).
     puppet_chat: Vec<(u32, bool, protocol::ChatText)>,
+    /// A convoy is out, and a crew may call it to the island.
+    may_call: bool,
 }
 
 impl Harness {
@@ -603,6 +627,7 @@ impl Harness {
             pick_checks: 0,
             panel_checks: 0,
             puppet_chat: Vec::new(),
+            may_call: false,
         }
     }
 
@@ -631,6 +656,16 @@ impl Harness {
             ActionMsg::Place { .. } => Some(self.plan),
             ActionMsg::Upgrade { .. } | ActionMsg::Repair { .. } => Some(self.hammer),
             ActionMsg::Throw { .. } => Some(self.satchel),
+            // A med on someone else is `E` with it in hand: the slot sent is
+            // the one held.
+            ActionMsg::Treat { slot, .. } => {
+                let slot = usize::from(slot);
+                Some(if slot < HOTBAR_SLOTS {
+                    self.me().inv[slot].item
+                } else {
+                    u16::MAX
+                })
+            }
             _ => None,
         }
     }
@@ -953,6 +988,39 @@ impl Harness {
                     );
                     self.pick_checks += 1;
                 }
+                // GIVE BAG is on the TEAM screen `E` on your own bag opens:
+                // the bag `E` would pick, at the address given.
+                ActionMsg::BagGive { cx, cz, level, .. } => {
+                    let pick = self.e_pick(&frame);
+                    assert!(
+                        pick.verb == Verb::SleepingBag
+                            && (pick.cx, pick.cz, pick.level) == (cx, cz, level),
+                        "the agent gave the bag at {cx},{cz},{level}, which `E` would not pick \
+                         ({pick:?}), at tick {}",
+                        self.tick
+                    );
+                    self.pick_checks += 1;
+                }
+                // The item card's Repair: at a workbench in the station's
+                // reach of where the shard has the body.
+                ActionMsg::RepairItem { .. } => {
+                    let me = self.me().body;
+                    let q = sim_core::movement::POS_XZ_Q;
+                    let w = &self.shard.world;
+                    let best = sim_core::deploy::best_bench_in(
+                        w.deploys.entries(),
+                        &w.deploy,
+                        me.qx as f32 * q,
+                        me.qz as f32 * q,
+                        sim_core::craft::STATION_RADIUS_M,
+                    );
+                    assert!(
+                        best > 0,
+                        "the agent asked a repair with no bench in reach, at tick {}",
+                        self.tick
+                    );
+                    self.pick_checks += 1;
+                }
                 ActionMsg::Feed { cx, cz, level } => {
                     let pick = self.e_pick(&frame);
                     assert_eq!(
@@ -1019,7 +1087,7 @@ impl Harness {
             let msg =
                 protocol::decode_chat(&said[..len]).expect("agent chat decodes as a player's");
             assert!(
-                !msg.channel.is_global(),
+                self.may_call || !msg.channel.is_global(),
                 "an agent speaks only to the bodies near it or its team"
             );
             self.shard.push_chat(0, msg);
@@ -1093,6 +1161,9 @@ impl Harness {
         };
         let mut aim = Aim::new(x, z, fx, fz);
         aim.cols = Some(cols);
+        // The client lends its own bags (`render::verbs`): `E` on one gives
+        // it away.
+        aim.own_bags = core.own_bags();
         aim.sight = Some(Sight {
             eye: [x, eye_y, z],
             dir: [fx * ch, sv, fz * ch],
@@ -1332,7 +1403,9 @@ fn a_survivor_plays_a_whole_life_and_the_next_one_in_lockstep() {
 /// walk away, it wakes on that bag, walks back and loots its backpack.
 #[test]
 fn a_survivor_wakes_on_its_bag_and_walks_back_for_its_backpack() {
-    let mut h = Harness::new(false);
+    let (told, heard) = Told::new();
+    let mind = Mind::inline(told, MindConfig::default()).unwrap();
+    let mut h = Harness::with_mind(false, scene(), mind);
     let content = common::content();
     let stack = |id: &str, count: u16| sim_core::gather::ItemStack {
         count,
@@ -1415,9 +1488,14 @@ fn a_survivor_wakes_on_its_bag_and_walks_back_for_its_backpack() {
         "the death backpack is tagged"
     );
 
-    // 3. Back to the backpack, and everything in it comes home.
+    // 3. Back to the backpack, and everything in it comes home. Its first
+    //    look awake told its mind what the pack held when it died.
     let back = h.until(4_000, |b| b.home().stats.recovered >= 1);
     assert!(back, "no recovery: {}", h.explain());
+    assert!(
+        heard.died_carrying() >= 1,
+        "the death never said what the pack held"
+    );
     let core = h.bot.core().unwrap();
     assert_eq!(core.own_bag, 0, "the backpack was emptied");
     assert!(
@@ -1427,6 +1505,10 @@ fn a_survivor_wakes_on_its_bag_and_walks_back_for_its_backpack() {
         "the hatchet came back: {}",
         h.explain()
     );
+    // Its memory is told it got the backpack back, not that it rotted.
+    let told = h.until(20 * TICK_HZ, |_| heard.backs() >= 1);
+    assert!(told, "never told it got its backpack back");
+    assert_eq!(heard.gone(), 0, "its own walk back is no rotted bag");
     for verb in ["craft", "deploy", "respawn", "loot"] {
         assert!(h.verbs.contains(verb), "{verb} never sent: {:?}", h.verbs);
     }
@@ -1437,6 +1519,60 @@ fn a_survivor_wakes_on_its_bag_and_walks_back_for_its_backpack() {
         "the agent's frame loop touched the allocator"
     );
     println!("{}", h.explain());
+}
+
+/// The scripted policy, counting what each look tells its memory about a
+/// death and its backpack. Atomics only: it decides inline, on the frame.
+struct Told(Scripted, std::sync::Arc<Heard>);
+
+#[derive(Default)]
+struct Heard {
+    died_carrying: std::sync::atomic::AtomicU32,
+    backs: std::sync::atomic::AtomicU32,
+    gone: std::sync::atomic::AtomicU32,
+}
+
+impl Heard {
+    fn died_carrying(&self) -> u32 {
+        self.died_carrying
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn backs(&self) -> u32 {
+        self.backs.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn gone(&self) -> u32 {
+        self.gone.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl Told {
+    fn new() -> (Self, std::sync::Arc<Heard>) {
+        let heard = std::sync::Arc::new(Heard::default());
+        (Self(Scripted::default(), heard.clone()), heard)
+    }
+}
+
+impl server::mind::DecisionSource for Told {
+    fn kind(&self) -> server::mind::SourceKind {
+        self.0.kind()
+    }
+
+    fn decide(&mut self, s: &server::mind::Summary) -> Result<server::mind::Choice, String> {
+        use server::memory::EventKind;
+        use std::sync::atomic::Ordering::Relaxed;
+        for e in s.seen.events() {
+            let count = match e.kind {
+                EventKind::Died if !s.seen.died_lost().is_empty() => &self.1.died_carrying,
+                EventKind::BagBack => &self.1.backs,
+                EventKind::BagGone => &self.1.gone,
+                _ => continue,
+            };
+            count.fetch_add(1, Relaxed);
+        }
+        self.0.decide(s)
+    }
 }
 
 /// Half an hour of play, the shipped clock, no staging and no animals: the
@@ -2241,24 +2377,20 @@ fn a_survivor_joins_a_team_and_keeps_up_with_its_teammate() {
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
 
-/// A society's crewmate (`agent::society`): its founder — the puppet, an
-/// agent, known by the post it holds on the guild's board — invites it and
-/// it says yes, as it would to nobody else; then, carrying wood, it walks up
-/// to its founder and hands the wood over with the human client's give, a
-/// stack at a time, until the pack holds none.
-#[test]
-fn a_crewmate_joins_its_founder_and_hands_over_its_wood() {
+/// The agent as member `me` of a crew of two, the founder first; the puppet
+/// is the other, known by the post it holds on the guild's board.
+fn in_a_crew(me: u8) -> server::explorer::SurvivorOpts {
     use server::agent::society::{post_of, Board, Kin, Role, Society, MAX_ALLIES};
 
     let board: &'static Board = Box::leak(Box::new(Board::new()));
-    board.set_member(post_of(0, 0), PUPPET);
+    board.set_member(post_of(0, 1 - me), PUPPET);
     let mut crew = [Kin::NONE; protocol::TEAM_MAX];
-    crew[0] = Kin::member(protocol::Name::EMPTY, None, 0, 0);
-    crew[1] = Kin::member(protocol::Name::new("me").unwrap(), None, 0, 1);
-    let opts = server::explorer::SurvivorOpts {
+    crew[usize::from(1 - me)] = Kin::member(protocol::Name::EMPTY, None, 0, 1 - me);
+    crew[usize::from(me)] = Kin::member(protocol::Name::new("me").unwrap(), None, 0, me);
+    server::explorer::SurvivorOpts {
         society: Some(Society {
-            role: Role::Farmer,
-            me: 1,
+            role: if me == 0 { Role::Founder } else { Role::Farmer },
+            me,
             crew,
             crew_len: 2,
             allies: [Kin::NONE; MAX_ALLIES],
@@ -2269,7 +2401,58 @@ fn a_crewmate_joins_its_founder_and_hands_over_its_wood() {
             turncoat: false,
         }),
         ..Default::default()
-    };
+    }
+}
+
+/// A founder done waiting at THE GATE still turns round for a crewmate who
+/// comes late: one it sees twenty metres off is walked up to and invited.
+/// Crews followed theirs about for an hour, a few metres short of its
+/// invite, because it never stood still.
+#[test]
+fn a_founder_turns_round_for_a_late_crewmate() {
+    let mind = Mind::inline(
+        Prefer(&[Goal::Invite, Goal::Meet], None),
+        MindConfig::default(),
+    )
+    .unwrap();
+    let mut h = Harness::with_opts(false, common::clearing(3), mind, in_a_crew(0));
+    h.with_puppet();
+    for core in [&mut h.shard, &mut h.replay] {
+        core.note_agent(1, true);
+    }
+    h.step();
+    let away = h.me().body;
+    // Its wait over, a body that never walked up to it.
+    let far = sim_core::movement::Body::at(SEED, &h.shard.world.haven, 640.0, 2048.0);
+    h.stage_puppet(move |p| p.body = far);
+    h.until(server::agent::society::FOUNDING_SECS * TICK_HZ, |_| false);
+    assert!(!h.bot.senses().society_meet, "still waiting at THE GATE");
+    h.stage(move |p| p.body = away);
+    h.stage_puppet(move |p| {
+        p.body = away;
+        p.body.qx += 2_000 / 3;
+    });
+    let invited = h.until(60 * TICK_HZ, |b| {
+        b.history.iter().any(|r| r.goal == Goal::Invite)
+    });
+    assert!(invited, "never walked up and asked: {}", h.explain());
+    h.puppet_act(ActionMsg::Team {
+        op: protocol::TEAM_OP_ACCEPT,
+        target: ID,
+    });
+    h.until(2 * TICK_HZ, |_| false);
+    assert_eq!(h.shard.teams.team_of(ID).len(), 2, "{}", h.explain());
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// A society's crewmate (`agent::society`): its founder — the puppet, an
+/// agent, known by the post it holds on the guild's board — invites it and
+/// it says yes, as it would to nobody else; then, carrying wood, it walks up
+/// to its founder and hands the wood over with the human client's give, a
+/// stack at a time, until the pack holds none.
+#[test]
+fn a_crewmate_joins_its_founder_and_hands_over_its_wood() {
+    let opts = in_a_crew(1);
     let mind = Mind::inline(
         Prefer(&[Goal::JoinTeam, Goal::HandOver], None),
         MindConfig::default(),
@@ -2466,6 +2649,563 @@ fn a_teammate_gives_its_wood_to_the_teammate_in_reach() {
     assert_eq!(held(h.me()), 0, "the pack is empty of it");
     assert!(logged, "the ledger kept no give from it to the teammate");
     assert!(h.verbs.contains("give"), "{:?}", h.verbs);
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// The heal test's decision source, an external one (a heal on a teammate
+/// is offered to the minds `go:` is): yes to a team, then `heal:m1` while
+/// it is on offer and the test has armed one (`.0`), else stand.
+struct HealWhenArmed(std::sync::Arc<std::sync::atomic::AtomicU32>);
+
+impl server::mind::DecisionSource for HealWhenArmed {
+    fn kind(&self) -> server::mind::SourceKind {
+        server::mind::SourceKind::External
+    }
+
+    fn decide(&mut self, s: &server::mind::Summary) -> Result<server::mind::Choice, String> {
+        use std::sync::atomic::Ordering;
+        let goal = if s.offers(Goal::JoinTeam) {
+            Goal::JoinTeam
+        } else if s.offers(Goal::HealMate(1)) && self.0.load(Ordering::SeqCst) > 0 {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+            Goal::HealMate(1)
+        } else {
+            Goal::Wait
+        };
+        Ok(server::mind::Choice {
+            goal,
+            confidence: 1.0,
+            reason: server::mind::Reason::EMPTY,
+            input_tokens: 0,
+            output_tokens: 0,
+            say: server::mind::Say::Quiet,
+            code: None,
+        })
+    }
+}
+
+/// A heal on a hurt teammate (`heal:m<k>`). The shard sends nobody's hp
+/// but one's own, so a teammate standing whole in hand reach is not
+/// offered one, whatever the pack holds. Hurt and asking for it on team
+/// chat, they are: the agent puts the syringe from its pack on its belt,
+/// walks up holding it and sends the human client's treat, and their
+/// health rises in the sim. Found whole on a second try, the treat is
+/// refused, the syringe kept, and the offer gone. Both shards
+/// hash-identical, the frame path allocation-free.
+#[test]
+fn a_teammate_heals_the_hurt_teammate_who_asks() {
+    use sim_core::movement::POS_XZ_Q;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    let armed = std::sync::Arc::new(AtomicU32::new(0));
+    let mind = Mind::inline(HealWhenArmed(armed.clone()), MindConfig::default()).unwrap();
+    let mut h = Harness::with_mind(false, common::clearing(3), mind);
+    h.with_puppet();
+    h.step();
+    let body = h.me().body;
+    h.stage_puppet(|p| p.body = body);
+    h.puppet_act(ActionMsg::Team {
+        op: protocol::TEAM_OP_INVITE,
+        target: ID,
+    });
+    let joined = |h: &Harness| h.shard.teams.team_of(ID).len() == 2;
+    for _ in 0..30 * TICK_HZ {
+        if joined(&h) {
+            break;
+        }
+        h.step();
+    }
+    assert!(joined(&h), "the agent never joined: {}", h.explain());
+
+    // Two syringes in the pack; the teammate two metres in front, whole.
+    let content = common::content();
+    let syringe = common::stack(&content, "item.syringe");
+    let item = syringe.item;
+    h.stage(move |p| {
+        p.inv[HOTBAR_SLOTS + 5] = sim_core::gather::ItemStack {
+            count: 2,
+            ..syringe
+        };
+    });
+    let me = h.me().body;
+    let (fx, fz) = sim_core::yaw_dir(h.bot.hands().view().0);
+    let haven = h.shard.world.haven;
+    let (x, z) = (me.qx as f32 * POS_XZ_Q, me.qz as f32 * POS_XZ_Q);
+    let mate = sim_core::movement::Body::at(SEED, &haven, x + fx * 2.0, z + fz * 2.0);
+    h.stage_puppet(move |p| {
+        p.body = mate;
+        p.hp = p.hp_max;
+        p.bleed = 0;
+    });
+    armed.store(1, Ordering::SeqCst);
+    let offered = |h: &Harness| {
+        h.bot
+            .summary(&h.view, ID)
+            .is_some_and(|s| s.allows(Goal::HealMate(1)))
+    };
+    let puppet = |h: &Harness| -> sim_core::world::Player {
+        *h.shard
+            .world
+            .players
+            .iter()
+            .find(|p| p.active && p.id == PUPPET)
+            .unwrap()
+    };
+    let syringes = |h: &Harness| -> u32 {
+        h.me()
+            .inv
+            .iter()
+            .filter(|s| s.count > 0 && s.item == item)
+            .map(|s| u32::from(s.count))
+            .sum()
+    };
+    // Whole and saying nothing: no heal on offer, so none is chosen.
+    for _ in 0..8 * TICK_HZ {
+        h.step();
+        assert!(
+            !offered(&h),
+            "a heal offered for a teammate with no sign of hurt"
+        );
+    }
+    assert_eq!(armed.load(Ordering::SeqCst), 1);
+
+    // Hurt, and asking: offered, chosen, and the syringe goes in.
+    h.stage_puppet(|p| p.hp = 30);
+    h.puppet_says_on(protocol::Channel::Team, "need a heal");
+    // The newest heal report, of one that ended `done` or of one that did
+    // not (the history keeps only the last few goals).
+    let heal = |h: &Harness, done: bool| {
+        h.bot
+            .history
+            .iter()
+            .filter(|r| r.goal == Goal::HealMate(1) && (r.outcome == Outcome::Done) == done)
+            .last()
+    };
+    for _ in 0..60 * TICK_HZ {
+        if heal(&h, true).is_some() || heal(&h, false).is_some() {
+            break;
+        }
+        h.step();
+    }
+    assert!(
+        heal(&h, false).is_none(),
+        "{:?}: {}",
+        heal(&h, false),
+        h.explain()
+    );
+    let report = heal(&h, true).unwrap_or_else(|| panic!("no heal ended: {}", h.explain()));
+    assert_eq!(report.gained, 1);
+    assert_eq!(syringes(&h), 1, "one syringe spent");
+    // The syringe's heal runs over its seconds.
+    for _ in 0..3 * TICK_HZ {
+        h.step();
+    }
+    let hp = puppet(&h).hp;
+    assert!(hp > 30, "the teammate's health did not rise: {hp}");
+    assert!(h.verbs.contains("treat"), "{:?}", h.verbs);
+    assert!(
+        h.held_checks > 0,
+        "the treat went without the syringe in hand"
+    );
+
+    // Whole again: the next try is refused, nothing spent, the offer gone.
+    h.stage_puppet(|p| {
+        p.hp = p.hp_max;
+        p.bleed = 0;
+    });
+    assert!(offered(&h), "the sign keeps a while after a heal");
+    armed.store(1, Ordering::SeqCst);
+    for _ in 0..60 * TICK_HZ {
+        if heal(&h, false).is_some() {
+            break;
+        }
+        h.step();
+    }
+    let report = heal(&h, false).unwrap_or_else(|| panic!("no refused heal: {}", h.explain()));
+    assert_eq!(
+        report.outcome,
+        Outcome::Failed(server::mind::Why::Whole),
+        "{report:?}: {}",
+        h.explain()
+    );
+    assert_eq!(syringes(&h), 1, "nothing spent on a whole teammate");
+    h.step();
+    assert!(!offered(&h), "a teammate found whole is offered again");
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// The revive, bag-give and repair tests' decision source, of the kind
+/// `.0`: yes to a team, then the goal the test wants (`.1`) once it is on
+/// offer (taken, so it is chosen once), else stand.
+struct WantGoal(server::mind::SourceKind, Want);
+
+impl server::mind::DecisionSource for WantGoal {
+    fn kind(&self) -> server::mind::SourceKind {
+        self.0
+    }
+
+    fn decide(&mut self, s: &server::mind::Summary) -> Result<server::mind::Choice, String> {
+        let goal = if s.offers(Goal::JoinTeam) {
+            Goal::JoinTeam
+        } else if let Some(g) = self.1.get().filter(|&g| s.offers(g)) {
+            self.1.set(None);
+            g
+        } else {
+            Goal::Wait
+        };
+        Ok(server::mind::Choice {
+            goal,
+            confidence: 1.0,
+            reason: server::mind::Reason::EMPTY,
+            input_tokens: 0,
+            output_tokens: 0,
+            say: server::mind::Say::Quiet,
+            code: None,
+        })
+    }
+}
+
+/// The goal a [`WantGoal`] test wants next, one of [`WANTS`] by place
+/// (0 for none), shared with the source without a lock.
+#[derive(Clone, Default)]
+struct Want(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+const WANTS: [Goal; 4] = [
+    Goal::ReviveMate(1),
+    Goal::Bag,
+    Goal::GiveBag(1),
+    Goal::Repair,
+];
+
+impl Want {
+    fn get(&self) -> Option<Goal> {
+        let i = self.0.load(std::sync::atomic::Ordering::SeqCst);
+        i.checked_sub(1).map(|i| WANTS[i])
+    }
+
+    fn set(&self, goal: Option<Goal>) {
+        let i = goal.map_or(0, |g| WANTS.iter().position(|&w| w == g).unwrap() + 1);
+        self.0.store(i, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// A harness whose agent, of `kind`, is on the puppet's team, the puppet
+/// stood on it.
+fn teamed(kind: server::mind::SourceKind) -> (Harness, Want) {
+    let want: Want = Default::default();
+    let mind = Mind::inline(WantGoal(kind, want.clone()), MindConfig::default()).unwrap();
+    let mut h = Harness::with_mind(false, common::clearing(3), mind);
+    h.with_puppet();
+    h.step();
+    let body = h.me().body;
+    h.stage_puppet(|p| p.body = body);
+    h.puppet_act(ActionMsg::Team {
+        op: protocol::TEAM_OP_INVITE,
+        target: ID,
+    });
+    let joined = |h: &Harness| h.shard.teams.team_of(ID).len() == 2;
+    for _ in 0..30 * TICK_HZ {
+        if joined(&h) {
+            break;
+        }
+        h.step();
+    }
+    assert!(joined(&h), "the agent never joined: {}", h.explain());
+    (h, want)
+}
+
+/// The newest report of `goal`.
+fn report_of(h: &Harness, goal: Goal) -> Option<server::mind::Report> {
+    h.bot.history.iter().filter(|r| r.goal == goal).last()
+}
+
+/// A revive (`revive:m<k>`): a teammate lying downed two metres off and a
+/// syringe in the pack. It is offered to every mind, the playbook's kind
+/// too; chosen, the agent belts the syringe, walks up holding it and sends
+/// the human client's treat at the body, and the teammate stands. Both
+/// shards hash-identical, the frame path allocation-free.
+#[test]
+fn a_teammate_revives_the_downed_teammate_with_a_syringe() {
+    use sim_core::movement::POS_XZ_Q;
+
+    let (mut h, want) = teamed(server::mind::SourceKind::Scripted);
+    let content = common::content();
+    let syringe = common::stack(&content, "item.syringe");
+    let item = syringe.item;
+    h.stage(move |p| {
+        p.inv[HOTBAR_SLOTS + 5] = sim_core::gather::ItemStack {
+            count: 2,
+            ..syringe
+        };
+    });
+    let me = h.me().body;
+    let (fx, fz) = sim_core::yaw_dir(h.bot.hands().view().0);
+    let haven = h.shard.world.haven;
+    let (x, z) = (me.qx as f32 * POS_XZ_Q, me.qz as f32 * POS_XZ_Q);
+    let mate = sim_core::movement::Body::at(SEED, &haven, x + fx * 2.0, z + fz * 2.0);
+    h.stage_puppet(move |p| p.body = mate);
+    let offered = |h: &Harness| {
+        h.bot
+            .summary(&h.view, ID)
+            .is_some_and(|s| s.allows(Goal::ReviveMate(1)))
+    };
+    for _ in 0..4 * TICK_HZ {
+        h.step();
+        assert!(!offered(&h), "a revive offered for a teammate standing");
+    }
+    // Down, with a minute to bleed out in.
+    let until = h.shard.world.tick + 60 * u64::from(TICK_HZ);
+    h.stage_puppet(move |p| {
+        p.hp = 10;
+        p.wounded = true;
+        p.wound_until = until;
+    });
+    let seen = (0..4 * TICK_HZ).any(|_| {
+        h.step();
+        offered(&h)
+    });
+    assert!(seen, "no revive offered: {}", h.explain());
+    want.set(Some(Goal::ReviveMate(1)));
+    for _ in 0..40 * TICK_HZ {
+        if report_of(&h, Goal::ReviveMate(1)).is_some() {
+            break;
+        }
+        h.step();
+    }
+    let report = report_of(&h, Goal::ReviveMate(1))
+        .unwrap_or_else(|| panic!("no revive ended: {}", h.explain()));
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}: {}", h.explain());
+    assert_eq!(report.gained, 1);
+    let up = h
+        .shard
+        .world
+        .players
+        .iter()
+        .find(|p| p.active && p.id == PUPPET)
+        .is_some_and(|p| !p.wounded && !p.dead);
+    assert!(up, "the teammate is still down");
+    let left: u32 = h
+        .me()
+        .inv
+        .iter()
+        .filter(|s| s.count > 0 && s.item == item)
+        .map(|s| u32::from(s.count))
+        .sum();
+    assert_eq!(left, 1, "one syringe spent");
+    assert!(h.verbs.contains("treat"), "{:?}", h.verbs);
+    assert!(
+        h.held_checks > 0,
+        "the treat went without the syringe in hand"
+    );
+    // Up, as the eyes see them by the next look.
+    let gone = (0..TICK_HZ).any(|_| {
+        h.step();
+        !offered(&h)
+    });
+    assert!(gone, "a revive offered for a teammate who stood");
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// A bag given (`give_bag:m<k>`, Rust's assign bag): with two of its own
+/// down, the agent walks to the nearest, looks at it until `E` would take
+/// it, and sends the GIVE BAG the TEAM screen that opens sends. The bag is
+/// the teammate's in the sim and off its own list, and no second bag is
+/// offered for that teammate: the mirror knows they have one of its.
+#[test]
+fn a_teammate_gives_its_sleeping_bag_to_a_teammate() {
+    use sim_core::deploy::ARCH_BAG;
+
+    let (mut h, want) = teamed(server::mind::SourceKind::External);
+    let content = common::content();
+    let bag = sim_core::gather::ItemStack {
+        count: 2,
+        ..common::stack(&content, "item.sleeping_bag")
+    };
+    h.stage(move |p| p.inv[HOTBAR_SLOTS - 1] = bag);
+    // The teammate steps back out of the way of where the bags go.
+    let me = h.me().body;
+    let q = sim_core::movement::POS_XZ_Q;
+    let back = sim_core::movement::Body::at(
+        SEED,
+        &h.shard.world.haven,
+        me.qx as f32 * q + 12.0,
+        me.qz as f32 * q,
+    );
+    h.stage_puppet(move |p| p.body = back);
+    for n in 1..=2u32 {
+        want.set(Some(Goal::Bag));
+        let placed = h.until(60 * TICK_HZ, |b| {
+            b.home().stats.bags_placed >= u64::from(n)
+                && b.core().is_some_and(|c| c.own_bags().len() as u32 >= n)
+        });
+        assert!(placed, "bag {n} not down: {}", h.explain());
+    }
+    let owned = |h: &Harness, id: u32| {
+        let w = &h.shard.world;
+        w.deploys
+            .entries()
+            .iter()
+            .filter(|d| d.owner == id && w.deploy.defs[usize::from(d.row)].arch == ARCH_BAG)
+            .count()
+    };
+    assert_eq!(owned(&h, ID), 2);
+    let offered = |h: &Harness| {
+        h.bot
+            .summary(&h.view, ID)
+            .is_some_and(|s| s.allows(Goal::GiveBag(1)))
+    };
+    assert!(offered(&h), "no bag give offered: {}", h.explain());
+    let checks = h.pick_checks;
+    want.set(Some(Goal::GiveBag(1)));
+    for _ in 0..90 * TICK_HZ {
+        if report_of(&h, Goal::GiveBag(1)).is_some() {
+            break;
+        }
+        h.step();
+    }
+    let report = report_of(&h, Goal::GiveBag(1))
+        .unwrap_or_else(|| panic!("no bag give ended: {}", h.explain()));
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}: {}", h.explain());
+    assert_eq!(
+        (owned(&h, ID), owned(&h, PUPPET)),
+        (1, 1),
+        "the bag changed hands"
+    );
+    assert!(h.verbs.contains("bag_give"), "{:?}", h.verbs);
+    assert!(
+        h.pick_checks > checks,
+        "the give went out with no pick checked"
+    );
+    assert_eq!(h.bot.core().unwrap().own_bags().len(), 1);
+    h.step();
+    assert!(!offered(&h), "a second bag offered to a teammate with mine");
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// A teammate's workbench put down beside the agent: the puppet, stood on
+/// it with one in its pack, sends the human client's deploy at the first
+/// cell next to it that takes one.
+fn stage_bench(h: &mut Harness) {
+    use sim_core::build::{BUILD_CELL_M, LOC_PLANE};
+    let w = &h.shard.world;
+    let row = (0..w.deploy.def_count)
+        .find(|&r| w.deploy.defs[usize::from(r)].arch == sim_core::deploy::ARCH_WORKBENCH)
+        .expect("a workbench row");
+    let item = w.deploy.defs[usize::from(row)].item;
+    h.with_puppet();
+    h.step();
+    let me = h.me().body;
+    let q = sim_core::movement::POS_XZ_Q;
+    let (cx, cz) = (
+        (me.qx as f32 * q / BUILD_CELL_M) as i32,
+        (me.qz as f32 * q / BUILD_CELL_M) as i32,
+    );
+    for (dx, dz) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+        h.stage_puppet(move |p| {
+            p.body = me;
+            p.inv[HOTBAR_SLOTS] = sim_core::gather::ItemStack {
+                item,
+                count: 1,
+                ..sim_core::gather::ItemStack::EMPTY
+            };
+        });
+        let before = h.shard.world.deploys.len();
+        h.puppet_act(ActionMsg::Deploy {
+            row,
+            cx: (cx + dx) as u16,
+            cz: (cz + dz) as u16,
+            level: 0,
+            loc: LOC_PLANE,
+            pose: sim_core::footprint::Pose::CENTRE,
+        });
+        if h.shard.world.deploys.len() > before {
+            // Off out of the way.
+            let far = sim_core::movement::Body::at(
+                SEED,
+                &h.shard.world.haven,
+                me.qx as f32 * q + 60.0,
+                me.qz as f32 * q + 60.0,
+            );
+            h.stage_puppet(move |p| p.body = far);
+            return;
+        }
+    }
+    panic!("no cell beside the agent took a workbench: {}", h.explain());
+}
+
+/// A bench repair (`repair`): a stone hatchet worn to half and the wood
+/// and stone to mend it, a workbench beside the agent. Offered then, and
+/// not before, with `repair_would_mend` naming it; chosen, the item card's
+/// Repair goes out and the hatchet comes back whole in the sim.
+#[test]
+fn a_survivor_repairs_its_worn_hatchet_at_a_workbench() {
+    let want: Want = Default::default();
+    let source = WantGoal(server::mind::SourceKind::Scripted, want.clone());
+    let mind = Mind::inline(source, MindConfig::default()).unwrap();
+    let mut h = Harness::with_mind(false, common::clearing(3), mind);
+    h.until(5, |_| false);
+    let content = common::content();
+    let stack = |id: &str, count: u16| sim_core::gather::ItemStack {
+        count,
+        ..common::stack(&content, id)
+    };
+    let hatchet = stack("item.hatchet_stone", 1);
+    let whole = hatchet.cond;
+    let worn = sim_core::gather::ItemStack {
+        cond: whole / 2,
+        ..hatchet
+    };
+    let (wood, stone) = (stack("item.wood", 500), stack("item.stone", 500));
+    h.stage(move |p| {
+        p.inv[HOTBAR_SLOTS + 1] = worn;
+        p.inv[HOTBAR_SLOTS + 2] = wood;
+        p.inv[HOTBAR_SLOTS + 3] = stone;
+    });
+    let offered = |h: &Harness| {
+        h.bot
+            .summary(&h.view, ID)
+            .is_some_and(|s| s.allows(Goal::Repair))
+    };
+    for _ in 0..2 * TICK_HZ {
+        h.step();
+        assert!(!offered(&h), "a repair offered with no bench in reach");
+    }
+    stage_bench(&mut h);
+    let seen = (0..4 * TICK_HZ).any(|_| {
+        h.step();
+        offered(&h)
+    });
+    assert!(seen, "no repair offered at the bench: {}", h.explain());
+    let s = h.bot.summary(&h.view, ID).unwrap();
+    assert_eq!(s.repair_item.as_str(), "Stone Hatchet");
+    want.set(Some(Goal::Repair));
+    for _ in 0..20 * TICK_HZ {
+        if report_of(&h, Goal::Repair).is_some() {
+            break;
+        }
+        h.step();
+    }
+    let report =
+        report_of(&h, Goal::Repair).unwrap_or_else(|| panic!("no repair ended: {}", h.explain()));
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}: {}", h.explain());
+    let mended = h
+        .me()
+        .inv
+        .iter()
+        .find(|s| s.count > 0 && s.item == hatchet.item)
+        .map(|s| s.cond);
+    assert_eq!(mended, Some(whole), "the hatchet is whole");
+    let wood_left: u32 = h
+        .me()
+        .inv
+        .iter()
+        .filter(|s| s.item == wood.item)
+        .map(|s| u32::from(s.count))
+        .sum();
+    assert!(wood_left < 500, "the mend cost nothing");
+    assert!(h.verbs.contains("repair_item"), "{:?}", h.verbs);
+    h.step();
+    assert!(!offered(&h), "a repair offered with nothing worn");
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
 
@@ -2773,6 +3513,175 @@ fn a_scripted_teammate_invites_who_asks_and_takes_orders() {
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
 
+/// A newcomer stands eight metres off with the bat they woke with: the
+/// agent, an opportunist with a spear, does not fight them. It turns to
+/// them, bobs twice, says one plain line on local chat and goes back to
+/// what it was doing. A blow is still answered.
+#[test]
+fn a_survivor_says_hello_to_a_newcomer_and_fights_only_one_who_strikes() {
+    let mind = Mind::inline(Scripted::default(), MindConfig::default()).unwrap();
+    let opts = server::explorer::SurvivorOpts {
+        neighbour: true,
+        ..Default::default()
+    };
+    let mut h = Harness::with_opts(false, scene(), mind, opts);
+    h.until(5, |_| false);
+    let content = common::content();
+    let bat = common::stack(&content, "item.bat");
+    let spear = h.spear;
+    h.stage(move |p| {
+        p.inv[0] = spear;
+        p.hp = p.hp_max;
+    });
+    h.with_puppet();
+    h.step();
+    // Kept in front of the agent wherever it wanders.
+    let keep = |h: &mut Harness, m: f32| {
+        let (body, yaw) = (h.me().body, h.last_yaw.unwrap_or_default());
+        let (fx, fz) = sim_core::yaw_dir(yaw);
+        let q = sim_core::movement::POS_XZ_Q;
+        let (x, z) = (body.qx as f32 * q + fx * m, body.qz as f32 * q + fz * m);
+        let haven = h.shard.world.haven;
+        h.stage_puppet(move |p| {
+            p.body = sim_core::movement::Body::at(SEED, &haven, x, z);
+            p.inv[0] = bat;
+            p.hp = p.hp_max;
+        });
+    };
+    let said = |h: &Harness| h.puppet_chat.iter().filter(|c| c.0 == ID).count();
+    for _ in 0..60 * TICK_HZ {
+        keep(&mut h, 8.0);
+        h.step();
+        if said(&h) > 0 {
+            break;
+        }
+    }
+    let line = h.puppet_chat.iter().find(|c| c.0 == ID).map(|c| c.2);
+    let line = line.unwrap_or_else(|| panic!("no hello: {}", h.explain()));
+    assert!(server::agent::greet::HELLOS
+        .iter()
+        .any(|l| l.as_bytes() == line.as_bytes()));
+    assert_ne!(h.buttons & sim_core::input::BTN_CROUCH, 0, "it bobbed");
+    for _ in 0..60 * TICK_HZ {
+        keep(&mut h, 4.0);
+        h.step();
+    }
+    assert_eq!(said(&h), 1, "once is enough");
+    assert_eq!(h.bot.combat().stats.engages, 0, "{}", h.explain());
+    // The bat lands on it: now it is a fight.
+    let hits = h.bot.stats.hurts;
+    for _ in 0..20 * TICK_HZ {
+        h.puppet_step(bat);
+        h.step();
+        if h.bot.combat().stats.engages > 0 {
+            break;
+        }
+    }
+    assert!(h.bot.stats.hurts > hits, "the bat never landed");
+    assert_eq!(h.bot.combat().stats.engages, 1, "{}", h.explain());
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// A host with nobody on its team, woken with the shipped meters thirty
+/// metres from THE GATE, once it has walked there; and the gate.
+fn a_host_at_the_gate() -> (Harness, (f32, f32)) {
+    let haven = sim_core::terrain::haven(SEED);
+    let gate = sim_core::town::kiosk_world(&haven.town, 0).unwrap();
+    let mind = Mind::inline(Scripted::default(), MindConfig::default()).unwrap();
+    let opts = server::explorer::SurvivorOpts {
+        host: true,
+        ..Default::default()
+    };
+    let at = (gate.0 - 30.0, gate.1);
+    let mut h = Harness::with_opts(false, at, mind, opts);
+    h.until(5, |_| false);
+    let woke = common::content().balance.survival;
+    h.stage(move |p| {
+        p.body = sim_core::movement::Body::at(SEED, &haven, at.0, at.1);
+        p.hp = woke.spawn_hp as u16;
+        p.food = woke.spawn_food as u16;
+        p.water = woke.spawn_water as u16;
+    });
+    for _ in 0..90 * TICK_HZ {
+        if by_the_gate(&h, gate) {
+            break;
+        }
+        h.step();
+    }
+    assert!(by_the_gate(&h, gate), "never at THE GATE: {}", h.explain());
+    (h, gate)
+}
+
+fn by_the_gate(h: &Harness, gate: (f32, f32)) -> bool {
+    let q = sim_core::movement::POS_XZ_Q;
+    let b = h.me().body;
+    (b.qx as f32 * q - gate.0).hypot(b.qz as f32 * q - gate.1)
+        <= server::explorer::MEET_STOP_M + 1.0
+}
+
+/// The puppet, bare, stands a metre and a half from the agent this long.
+fn beside_it(h: &mut Harness, secs: u32) {
+    for _ in 0..secs * TICK_HZ {
+        let body = h.me().body;
+        h.stage_puppet(move |p| {
+            p.body = body;
+            p.body.qx += (1.5 / sim_core::movement::POS_XZ_Q) as i32;
+        });
+        h.step();
+    }
+}
+
+fn offers(h: &Harness) -> usize {
+    let offer = server::agent::greet::OFFER.as_bytes();
+    h.puppet_chat
+        .iter()
+        .filter(|c| c.0 == ID && c.2.as_bytes() == offer)
+        .count()
+}
+
+/// A host with nobody on its team walks to THE GATE and waits, as hungry as
+/// it woke. Somebody bare walks up: it invites them and says which key
+/// takes it, once, and goes on waiting until they take it.
+#[test]
+fn a_host_waits_at_the_gate_and_offers_a_newcomer_its_team() {
+    let (mut h, gate) = a_host_at_the_gate();
+    h.with_puppet();
+    h.step();
+    beside_it(&mut h, 50);
+    assert_eq!(offers(&h), 1, "{}", h.explain());
+    assert_eq!(h.shard.teams.team_of(ID).len(), 1, "a team of its own");
+    assert!(by_the_gate(&h, gate), "still waiting: {}", h.explain());
+    h.puppet_act(ActionMsg::Team {
+        op: protocol::TEAM_OP_ACCEPT,
+        target: ID,
+    });
+    for _ in 0..3 * TICK_HZ {
+        h.step();
+    }
+    assert_eq!(h.shard.teams.team_of(ID).len(), 2, "the invite was real");
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// Somebody bare with a team already walks up to a host: the shard refuses
+/// its invite, so it does not tell them to press Y.
+#[test]
+fn a_host_says_nothing_to_a_newcomer_the_shard_will_not_let_it_invite() {
+    let (mut h, _) = a_host_at_the_gate();
+    h.with_puppet();
+    h.step();
+    for core in [&mut h.shard, &mut h.replay] {
+        let founded = core
+            .teams
+            .op(PUPPET, protocol::TEAM_OP_INVITE, 900, 0, |_| Ok(()));
+        assert!(founded.is_ok());
+    }
+    let heard = h.bot.stats.heard;
+    beside_it(&mut h, 10);
+    assert_eq!(h.bot.stats.heard, heard + 1, "the refusal, and only one");
+    assert_eq!(offers(&h), 0, "{}", h.explain());
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
 /// The team-chest tests' decision source: yes to a team; a wood run for
 /// the team's chest if it is sent on one (`.1`), else the pack taken there
 /// once it carries wood; else stand and look round. Every answer carries
@@ -2939,6 +3848,7 @@ fn a_teammate_fills_the_team_chest(locked: bool, supply: bool, corpse: bool) {
             .find(bx, bz, 0, LOC_EDGE_ZLO)
             .is_some_and(|d| !d.open)
     };
+    assert!(shut(&h), "the door stands shut");
     if corpse {
         // #533: a teammate starved to death by the box, on the one side it
         // can be walked up to: its backpack and corpse lie between where
@@ -2966,7 +3876,6 @@ fn a_teammate_fills_the_team_chest(locked: bool, supply: bool, corpse: bool) {
         assert!(dead(&h), "the teammate never died");
         assert_eq!(h.shard.world.backpacks.len(), 2, "a backpack and a corpse");
     }
-    assert!(shut(&h), "the door stands shut");
 
     let secs = if supply {
         server::explorer::SUPPLY_GATHER_SECS + 150
@@ -2995,7 +3904,7 @@ fn a_teammate_fills_the_team_chest(locked: bool, supply: bool, corpse: bool) {
         assert_eq!(report.gained, 500);
     }
     // All of it out of the pack, unless the box filled first.
-    let full = (0..sim_core::limits::BOX_SLOTS).all(|s| w.deploys.box_slot(i, s).count > 0);
+    let full = (0..w.deploys.box_width(i)).all(|s| w.deploys.box_slot(i, s).count > 0);
     assert!(
         units_of(h.me(), wood_item) == 0 || full,
         "wood left in the pack and room in the box: boxed {boxed}, {report:?}, {}",
@@ -3056,6 +3965,15 @@ fn a_body_in_front_of_the_team_chest_does_not_keep_it_shut() {
 /// cell, both shut; a cupboard in the core and a box in the stair cell.
 /// Returns the plot cell; the puppet is left in the core.
 fn stage_airlock_base(h: &mut Harness, near: (f32, f32)) -> (u16, u16) {
+    stage_airlock_base_where(h, near, |_, _| true)
+}
+
+/// [`stage_airlock_base`] on the nearest plot `pick` takes.
+fn stage_airlock_base_where(
+    h: &mut Harness,
+    near: (f32, f32),
+    pick: impl Fn(u16, u16) -> bool,
+) -> (u16, u16) {
     use server::population::base_rows;
     use sim_core::bots::{
         BasePlan, AIRLOCK_STAND_M, INNER_STAND_M, STARTER_FOOTPRINT, STARTER_STAND_M,
@@ -3095,6 +4013,7 @@ fn stage_airlock_base(h: &mut Harness, near: (f32, f32)) -> (u16, u16) {
                 let off_the_agent =
                     |x: u16, z: u16| (i32::from(x) - c0).abs() > 1 || (i32::from(z) - r0).abs() > 1;
                 if even
+                    && pick(cx, cz)
                     && STARTER_FOOTPRINT.iter().all(|&(dx, dz)| {
                         let (x, z) = plan.cell(dx, dz);
                         buildable(x, z) && off_the_agent(x, z)
@@ -3272,6 +4191,14 @@ fn a_teammate_fills_the_team_chest_through_an_airlock_from_behind_the_base() {
     let (x0, z0) = (f32::from(bx) * BUILD_CELL_M, f32::from(bz) * BUILD_CELL_M);
     let haven = h.shard.world.haven;
     let place = move |x: f32, z: f32| sim_core::movement::Body::at(SEED, &haven, x, z);
+
+    // Past its first half minute before it is stood in the base: a body
+    // with no team that wakes in a base's room takes the base for its own
+    // (`Builder::find_home_around`, the explorer's `WOKE_TICKS`), and then
+    // its boxes are never the team's. Whether the deploy mirror had landed
+    // by the tick it was stood there was a race with how long the catalog
+    // takes to send, which a few more items lost.
+    h.until(31 * TICK_HZ, |_| false);
 
     // A team, face to face, then both in the stair cell, the teammate at
     // its box: the agent learns the team's chest.
@@ -3590,6 +4517,313 @@ fn a_teammate_sorts_its_pack_into_the_team_s_boxes() {
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
 
+/// How high the starter's front sill stands over the ground a step outside
+/// it, on plot (`cx`, `cz`).
+fn front_sill(haven: &sim_core::terrain::Haven, cx: u16, cz: u16) -> f32 {
+    use sim_core::build::{column_floor_y, BUILD_CELL_M};
+    let (x, z) = (
+        (f32::from(cx) + 1.0) * BUILD_CELL_M,
+        (f32::from(cz) + 1.0) * BUILD_CELL_M,
+    );
+    column_floor_y(SEED, haven, cx, cz, 0)
+        - sim_core::terrain::ground(SEED, haven, x - 0.55, z + 1.5)
+}
+
+/// **A front door too high to step up to is jumped up to.** The starter's
+/// floor is level and the ground is not: on a plot that falls away toward
+/// the door the sill stands over a step's height (0.6 m), and a body that
+/// dropped out of it never walked back in (#580, #585: a `go_home` and a
+/// `deliver` that fail with the base 5 m away). A crewmate comes home to
+/// such a base and puts its wood away.
+#[test]
+fn a_teammate_climbs_a_front_door_too_high_to_step_up_to() {
+    use sim_core::build::BUILD_CELL_M;
+
+    let at = common::clearing(3);
+    let mind = Mind::inline(
+        Prefer(&[Goal::JoinTeam, Goal::GoHome, Goal::Deliver], None),
+        MindConfig::default(),
+    )
+    .unwrap();
+    let mut h = Harness::with_mind(false, at, mind);
+    let content = common::content();
+    h.until(5, |_| false);
+    let haven = h.shard.world.haven;
+    let (bx, bz) = stage_airlock_base_where(&mut h, at, |cx, cz| {
+        front_sill(&haven, cx, cz) > sim_core::movement::STEP_UP + 0.1
+            || std::env::var_os("LOW").is_some()
+    });
+    let (x0, z0) = (f32::from(bx) * BUILD_CELL_M, f32::from(bz) * BUILD_CELL_M);
+    let place = move |x: f32, z: f32| sim_core::movement::Body::at(SEED, &haven, x, z);
+    // Past the half minute in which a base it wakes in is its own.
+    h.until(31 * TICK_HZ, |_| false);
+    let body = h
+        .shard
+        .world
+        .players
+        .iter()
+        .find(|p| p.id == PUPPET)
+        .unwrap()
+        .body;
+    h.stage(move |p| p.body = body);
+    h.puppet_act(ActionMsg::Team {
+        op: protocol::TEAM_OP_INVITE,
+        target: ID,
+    });
+    for _ in 0..30 * TICK_HZ {
+        if h.shard.teams.team_of(ID).len() == 2 {
+            break;
+        }
+        h.step();
+    }
+    let (mate, me) = (
+        place(x0 + BUILD_CELL_M + 2.4, z0 + 2.4),
+        place(x0 + BUILD_CELL_M + 0.6, z0 + 0.6),
+    );
+    h.stage_puppet(move |p| p.body = mate);
+    h.stage(move |p| p.body = me);
+    let learnt = h.until(30 * TICK_HZ, |b| b.senses().team_home.count > 0);
+    assert!(learnt, "the chest was never learnt: {}", h.explain());
+
+    let away = place(at.0 + 300.0, at.1 - 300.0);
+    h.stage_puppet(move |p| p.body = away);
+    let wood = sim_core::gather::ItemStack {
+        count: 500,
+        ..common::stack(&content, "item.wood")
+    };
+    let slot = (HOTBAR_SLOTS..h.me().inv.len())
+        .find(|&i| h.me().inv[i].count == 0)
+        .unwrap();
+    // Out from the front door, which opens toward -x: far enough off to be
+    // sent home, then close by with wood to put away.
+    for (goal, off, kit) in [(Goal::GoHome, 20.0, None), (Goal::Deliver, 5.0, Some(wood))] {
+        let out = place(x0 + BUILD_CELL_M - off, z0 + BUILD_CELL_M + 1.5);
+        h.stage(move |p| {
+            p.body = out;
+            if let Some(kit) = kit {
+                p.inv[slot] = kit;
+            }
+        });
+        h.until(150 * TICK_HZ, |b| b.history.iter().any(|r| r.goal == goal));
+        let report = h.bot.history.iter().find(|r| r.goal == goal);
+        assert_eq!(
+            report.map(|r| r.outcome),
+            Some(Outcome::Done),
+            "{goal:?} {report:?} at {:?} base ({x0},{z0}): {}",
+            feet(&h),
+            h.explain()
+        );
+    }
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// **In the team's airlock, the way out is the front door.** The nearest door
+/// to a body that had come through the inner one was the inner one again: it
+/// went back into the room, had been through every door it could reach, and
+/// searched the room for stone for a quarter of an hour.
+#[test]
+fn a_teammate_in_the_airlock_leaves_by_the_front_door() {
+    use sim_core::build::BUILD_CELL_M;
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    let at = common::clearing(3);
+    let mode = std::sync::Arc::new(AtomicU8::new(2));
+    let mind = Mind::inline(
+        Outing(mode.clone(), Scripted::default(), Goal::Explore),
+        MindConfig::default(),
+    )
+    .unwrap();
+    let mut h = Harness::with_mind(false, at, mind);
+    h.until(5, |_| false);
+    let (bx, bz) = stage_airlock_base(&mut h, at);
+    let (x0, z0) = (f32::from(bx) * BUILD_CELL_M, f32::from(bz) * BUILD_CELL_M);
+    // Past the half minute in which a base it wakes in is its own.
+    h.until(31 * TICK_HZ, |_| false);
+    let haven = h.shard.world.haven;
+    let place = move |x: f32, z: f32| sim_core::movement::Body::at(SEED, &haven, x, z);
+    // By the inner door, a pace off the front one.
+    let lock = place(x0 + BUILD_CELL_M + 1.5, z0 + BUILD_CELL_M + 0.5);
+    h.stage(move |p| p.body = lock);
+    h.stage_puppet(move |p| p.body = lock);
+    h.puppet_act(ActionMsg::Team {
+        op: protocol::TEAM_OP_INVITE,
+        target: ID,
+    });
+    (h.puppet_id, h.puppet_slot) = (ID, 0);
+    h.puppet_act(ActionMsg::Team {
+        op: protocol::TEAM_OP_ACCEPT,
+        target: PUPPET,
+    });
+    (h.puppet_id, h.puppet_slot) = (PUPPET, 1);
+    assert_eq!(h.shard.teams.team_of(ID).len(), 2);
+    let away = place(at.0 + 300.0, at.1 - 300.0);
+    h.stage_puppet(move |p| p.body = away);
+    mode.store(1, Ordering::Relaxed);
+    let out = |h: &Harness| feet(h)[0] < x0 + BUILD_CELL_M - 0.5;
+    for _ in 0..40 * TICK_HZ {
+        if out(&h) {
+            break;
+        }
+        h.step();
+    }
+    assert!(
+        out(&h),
+        "still in the base at {:?} ({x0},{z0}): {}",
+        feet(&h),
+        h.explain()
+    );
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// The same door for whoever lives there: its own base's walk in jumps the
+/// sill too.
+#[test]
+fn a_founder_climbs_its_own_front_door_too_high_to_step_up_to() {
+    use server::agent::build::Region;
+    use sim_core::build::BUILD_CELL_M;
+
+    let at = common::clearing(3);
+    let mind = Mind::inline(Prefer(&[Goal::GoHome], None), MindConfig::default()).unwrap();
+    let mut h = Harness::with_mind(false, at, mind);
+    h.until(5, |_| false);
+    let haven = h.shard.world.haven;
+    let (bx, bz) = stage_airlock_base_where(&mut h, at, |cx, cz| {
+        front_sill(&haven, cx, cz) > sim_core::movement::STEP_UP + 0.1
+            || std::env::var_os("LOW").is_some()
+    });
+    let (x0, z0) = (f32::from(bx) * BUILD_CELL_M, f32::from(bz) * BUILD_CELL_M);
+    let place = move |x: f32, z: f32| sim_core::movement::Body::at(SEED, &haven, x, z);
+    let away = place(at.0 + 300.0, at.1 - 300.0);
+    h.stage_puppet(move |p| p.body = away);
+    // Woken in its room beside the box, it is its own.
+    let me = place(x0 + BUILD_CELL_M + 0.6, z0 + 0.6);
+    h.stage(move |p| p.body = me);
+    let moved_in = h.until(20 * TICK_HZ, |b| b.builder().plan().is_some());
+    assert!(
+        moved_in,
+        "it never took the base for its own: {}",
+        h.explain()
+    );
+    h.until(2 * TICK_HZ, |_| false);
+    let had = h.bot.stats.goals_done + h.bot.stats.goals_failed;
+    let out = place(x0 + BUILD_CELL_M - 5.0, z0 + BUILD_CELL_M + 1.5);
+    h.stage(move |p| p.body = out);
+    h.until(90 * TICK_HZ, |b| {
+        b.stats.goals_done + b.stats.goals_failed > had
+            && b.history
+                .iter()
+                .last()
+                .is_some_and(|r| r.goal == Goal::GoHome)
+    });
+    let last = h.bot.history.iter().last();
+    assert_eq!(last.map(|r| r.goal), Some(Goal::GoHome), "{}", h.explain());
+    assert_eq!(
+        last.map(|r| r.outcome),
+        Some(Outcome::Done),
+        "{last:?} at {:?} base ({x0},{z0}): {}",
+        feet(&h),
+        h.explain()
+    );
+    assert_eq!(h.bot.builder().region_of(feet(&h)), Region::Room);
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// **Walled into its own base by a rock, a founder takes a wall down.** Plot
+/// (904, 738) has a boulder across its front door: a founder built there and
+/// failed 310 goals in three hours. The plot is not chosen now, but a base
+/// may stand on it already. Three walks out that get nowhere, and the
+/// airlock's wall away from the rock comes down, and the plot with it.
+#[test]
+fn a_founder_walled_in_by_a_rock_breaks_out() {
+    use server::agent::build::Region;
+    use sim_core::build::BUILD_CELL_M;
+
+    let at = (2712.0, 2205.0);
+    let walk = Goal::Walk(server::mind::Walk {
+        bearing: 180,
+        metres: 60,
+    });
+    let mode = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(2));
+    let mind = Mind::inline(
+        Outing(mode.clone(), Scripted::default(), walk),
+        MindConfig::default(),
+    )
+    .unwrap();
+    let mut h = Harness::with_mind(false, at, mind);
+    h.until(5, |_| false);
+    let haven = h.shard.world.haven;
+    let (bx, bz) = stage_airlock_base_where(&mut h, at, |cx, cz| (cx, cz) == (904, 738));
+    let (x0, z0) = (f32::from(bx) * BUILD_CELL_M, f32::from(bz) * BUILD_CELL_M);
+    let place = move |x: f32, z: f32| sim_core::movement::Body::at(SEED, &haven, x, z);
+    let me = place(x0 + BUILD_CELL_M + 0.6, z0 + 0.6);
+    h.stage(move |p| p.body = me);
+    let moved_in = h.until(20 * TICK_HZ, |b| b.builder().plan().is_some());
+    assert!(moved_in, "never took the base for its own: {}", h.explain());
+    // The cupboard its own, so what stands there is its own to take down: the
+    // hand that staged it steps off its crew, and the agent joins.
+    let crew = |op: u8| ActionMsg::Access {
+        cx: bx,
+        cz: bz,
+        level: 0,
+        loc: sim_core::build::LOC_PLANE,
+        op,
+        code: 0,
+    };
+    h.puppet_act(crew(sim_core::deploy::ACCESS_OP_CREW_LEAVE));
+    (h.puppet_id, h.puppet_slot) = (ID, 0);
+    h.puppet_act(crew(sim_core::deploy::ACCESS_OP_CREW_JOIN));
+    // Its own bag in the airlock, as a base past its doors has it.
+    let content = common::content();
+    let bag = common::stack(&content, "item.sleeping_bag");
+    let (ax, az) = sim_core::bots::AIRLOCK_STAND_M;
+    let airlock = place(x0 + ax, z0 + az);
+    h.stage(move |p| {
+        p.body = airlock;
+        p.inv[HOTBAR_SLOTS - 1] = bag;
+    });
+    h.puppet_act(ActionMsg::Deploy {
+        row: content.deploy_index("item.sleeping_bag").unwrap(),
+        cx: bx + 1,
+        cz: bz + 1,
+        level: 0,
+        loc: sim_core::build::LOC_PLANE,
+        pose: server::agent::build::kit_pose(server::mind::BAG_ITEM),
+    });
+    (h.puppet_id, h.puppet_slot) = (PUPPET, 1);
+    let owns_bag = |b: &Survivor| b.home().own_bags().any(|at| at == (bx + 1, bz + 1, 0));
+    assert!(h.until(5 * TICK_HZ, owns_bag), "no bag of its own there");
+    h.stage(move |p| p.body = me);
+    let away = place(at.0 + 60.0, at.1);
+    h.stage_puppet(move |p| p.body = away);
+
+    mode.store(1, std::sync::atomic::Ordering::Relaxed);
+    let out = h.until(5 * 60 * TICK_HZ, |b| b.builder().stats.abandoned > 0);
+    assert!(
+        out,
+        "still walled in at {:?} base ({x0},{z0}): {}",
+        feet(&h),
+        h.explain()
+    );
+    assert!(h.verbs.contains("demolish"), "{:?}", h.verbs);
+    assert_eq!(h.bot.builder().region_of(feet(&h)), Region::Outside);
+    let left = h.until(60 * TICK_HZ, |b| {
+        b.history
+            .iter()
+            .last()
+            .is_some_and(|r| r.goal == walk && r.outcome == Outcome::Done)
+    });
+    assert!(left, "out, and going nowhere: {}", h.explain());
+    assert!(owns_bag(&h.bot), "the bag it left there");
+    assert!(h.bot.builder().plan().is_none(), "that base taken up again");
+    // And it founds another, elsewhere.
+    mode.store(0, std::sync::atomic::Ordering::Relaxed);
+    let founded = h.until(10 * 60 * TICK_HZ, |b| b.builder().plan().is_some());
+    assert!(founded, "never chose another plot: {}", h.explain());
+    let plan = h.bot.builder().plan().unwrap();
+    assert_ne!((plan.cx, plan.cz), (bx, bz), "the same plot again");
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
 /// A decision source for the team's-base tests: the first goal of `.0` on
 /// offer, else stand and look round; every answer carries the code the
 /// teammate gave (`.1`), if one was.
@@ -3647,10 +4881,18 @@ impl Harness {
 /// makes the base its home. The teammate then goes far off. Returns the
 /// door's cell.
 fn move_in(h: &mut Harness, at: (f32, f32)) -> (u16, u16) {
+    move_in_with(h, at, false)
+}
+
+/// The same, the teammate a person or another agent.
+fn move_in_with(h: &mut Harness, at: (f32, f32), agent: bool) -> (u16, u16) {
     use sim_core::build::BUILD_CELL_M;
 
     h.until(5, |_| false);
     let (bx, bz) = stage_strangers_base(h, at, false);
+    for core in [&mut h.shard, &mut h.replay] {
+        core.note_agent(1, agent);
+    }
     let (bxf, bzf) = (f32::from(bx) * BUILD_CELL_M, f32::from(bz) * BUILD_CELL_M);
     let haven = h.shard.world.haven;
     let place = move |x: f32, z: f32| sim_core::movement::Body::at(SEED, &haven, x, z);
@@ -4147,7 +5389,7 @@ impl server::mind::DecisionSource for VisitWhenOffered {
 }
 
 /// THE GATE's SALVAGE stall buys wood for junk: carrying 3000, the agent
-/// walks to its counter and sells all but two lots of a thousand.
+/// walks to its counter and sells all but one lot of a thousand.
 #[test]
 fn a_survivor_sells_its_surplus_wood_at_the_gate() {
     let mind = Mind::inline(VisitWhenOffered, MindConfig::default()).unwrap();
@@ -4182,8 +5424,8 @@ fn a_survivor_sells_its_surplus_wood_at_the_gate() {
             .any(|r| matches!(r.goal, Goal::Sell(_)) && r.outcome == Outcome::Done)
     });
     assert!(sold, "no sale: {}", h.explain());
-    assert_eq!(units_of(h.me(), wood.item), 2000, "two lots kept");
-    assert_eq!(units_of(h.me(), junk), 4, "a thousand wood is four junk");
+    assert_eq!(units_of(h.me(), wood.item), 1000, "one lot kept");
+    assert_eq!(units_of(h.me(), junk), 8, "a thousand wood is four junk");
     assert!(h.verbs.contains("vend"), "{:?}", h.verbs);
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
@@ -4354,6 +5596,214 @@ fn a_survivor_feeds_an_open_work() {
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
 
+/// The last day staged: the agent `back` metres in front of the ziggurat's
+/// middle with `give` in its pack, the finale open or fed with `secs` to its
+/// hour. The finale's index, and the ziggurat.
+fn on_the_last_day(
+    mind: Mind,
+    back: f32,
+    give: &[(&str, u16)],
+    fed: bool,
+    secs: u32,
+) -> (Harness, usize, sim_core::monument::Ziggurat) {
+    let haven = sim_core::terrain::haven(SEED);
+    let zig = haven.ziggurat;
+    let (x, z) = sim_core::kit::to_world(&zig.placed(), 6.0, -back);
+    let content = common::content();
+    let mut h = Harness::with_mind(false, (x, z), mind);
+    h.until(5, |_| false);
+    for core in [&mut h.shard, &mut h.replay] {
+        core.stage_finale(fed, secs);
+    }
+    let give: Vec<_> = give
+        .iter()
+        .map(|&(id, count)| sim_core::gather::ItemStack {
+            count,
+            ..common::stack(&content, id)
+        })
+        .collect();
+    let at = sim_core::movement::Body::at(SEED, &haven, x, z);
+    h.stage(move |p| {
+        p.body = at;
+        for (i, s) in give.iter().enumerate() {
+            p.inv[HOTBAR_SLOTS + i] = *s;
+        }
+    });
+    let works = h.shard.world.works_def;
+    let k = works.finale().expect("a finale").0;
+    // The sweep opens it, and the shard says so.
+    h.until(12 * TICK_HZ, |b| {
+        b.core().unwrap().arc.works[k].state != sim_core::works::WORK_SEALED
+    });
+    (h, k, zig)
+}
+
+fn on_the_crown(h: &Harness, zig: &sim_core::monument::Ziggurat) -> bool {
+    let me = h.me().body;
+    let q = sim_core::movement::POS_XZ_Q;
+    let feet = me.qy as f32 * sim_core::movement::POS_Y_Q;
+    sim_core::monument::on_crown(zig, me.qx as f32 * q, feet, me.qz as f32 * q)
+}
+
+/// The wipe's finale is a work up five flights of stairs: a survivor with a
+/// climb's worth of what it takes carries it up and puts it in, and then
+/// comes back down the way it went. A handful is not worth the climb, and a
+/// finale asleep is no work at all.
+#[test]
+fn a_survivor_carries_a_load_up_to_the_finale_and_comes_down() {
+    use server::agent::gate::{self, Feeds};
+    let mind = |want| Mind::inline(Prefer(want, None), MindConfig::default()).unwrap();
+    let (mut h, k, zig) = on_the_last_day(
+        mind(&[Goal::FeedWork, Goal::Explore]),
+        52.0,
+        &[("item.lowgrade", 500)],
+        false,
+        3_000,
+    );
+    let fuel = h.shard.world.works_def.defs[k].inputs[1];
+    let fed = h.until(120 * TICK_HZ, |b| {
+        b.history.iter().any(|r| r.goal == Goal::FeedWork)
+    });
+    assert!(
+        fed && on_the_crown(&h, &zig),
+        "never up there: {}",
+        h.explain()
+    );
+    assert_eq!(h.shard.world.works.w[k].got[1], 500, "{}", h.explain());
+    assert_eq!(units_of(h.me(), fuel.item), 0);
+    // Down again to whatever is next, by the stairs: no fall takes health.
+    h.stage(|p| p.hp = p.hp_max);
+    for _ in 0..60 * TICK_HZ {
+        if where_in(&h, &zig) == (None, false) {
+            break;
+        }
+        h.step();
+    }
+    assert_eq!(
+        where_in(&h, &zig),
+        (None, false),
+        "left up there: {}",
+        h.explain()
+    );
+    assert!(h.me().hp + 10 >= h.me().hp_max, "it fell: {}", h.me().hp);
+    // A handful of what it takes; then a load of it, and the finale asleep.
+    let feeding = |h: &mut Harness, n: u16| {
+        let give = common::stack(&common::content(), "item.lowgrade");
+        h.stage(move |p| {
+            p.inv[HOTBAR_SLOTS] = sim_core::gather::ItemStack { count: n, ..give };
+        });
+        h.until(10 * TICK_HZ, |b| b.goal() == Some(Goal::FeedWork))
+    };
+    assert!(!feeding(&mut h, 30), "up all those stairs for a handful");
+    for core in [&mut h.shard, &mut h.replay] {
+        let hour = core.world.tick + 10_000_000;
+        core.world.works_def.defs[k].set_window(hour, 1);
+        core.world.works.w[k] = sim_core::works::Work::default();
+    }
+    h.until(2 * TICK_HZ, |_| false);
+    let core = h.bot.core().unwrap();
+    assert_eq!(core.arc.works[k].state, sim_core::works::WORK_SEALED);
+    assert!(!feeding(&mut h, 500), "fed asleep");
+    let core = h.bot.core().unwrap();
+    let pick = |f| gate::pick_work(core, core.haven(), zig.x, zig.z, f);
+    assert_eq!(
+        (pick(Feeds::Near), pick(Feeds::CrownFirst(None))),
+        (None, None)
+    );
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// Fed and its hour near, the scripted policy goes up for it: not at once
+/// from close by, but in time to stand there with its health, and it is
+/// still up there at the hour. Sent off it sooner, it goes back.
+#[test]
+fn a_survivor_goes_up_for_the_hour_and_is_there_when_it_comes() {
+    let mind = Mind::inline(Scripted::default(), MindConfig::default()).unwrap();
+    let (mut h, k, zig) = on_the_last_day(mind, 160.0, &[], true, 330);
+    let hour = h.shard.world.works_def.defs[k].fallback_at;
+    let left = |h: &Harness| hour.saturating_sub(h.shard.world.tick) / u64::from(TICK_HZ);
+    let mut up_at = None;
+    while left(&h) > 0 {
+        h.step();
+        if up_at.is_none() && on_the_crown(&h, &zig) {
+            up_at = Some((left(&h), h.me().hp));
+        }
+    }
+    let (up_at, hp) = up_at.unwrap_or_else(|| panic!("never up: {}", h.explain()));
+    let stand = server::agent::crown::STAND_BARE_S as u64;
+    assert!(
+        (stand - 40..=stand + 40).contains(&up_at),
+        "up {up_at} s before the hour, bare"
+    );
+    assert!(on_the_crown(&h, &zig), "gone from it: {}", h.explain());
+    let left = h.me().hp;
+    assert!(
+        left > 0 && hp <= left + 30,
+        "{hp} hp up there, {left} at the hour"
+    );
+    // The crown has it from then on: it does not walk back down the steps.
+    for _ in 0..30 * TICK_HZ {
+        h.step();
+        assert!(on_the_crown(&h, &zig), "off it again: {}", h.explain());
+    }
+    assert!(h.me().hp > 0 && !h.me().dead);
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// Up there bare when the quota is met, minutes before its time: it comes
+/// down out of the green, and goes back for the hour alive.
+#[test]
+fn a_survivor_up_there_too_soon_comes_down_and_goes_back_for_the_hour() {
+    let mind = Mind::inline(Scripted::default(), MindConfig::default()).unwrap();
+    let (mut h, k, zig) = on_the_last_day(mind, 52.0, &[], true, 420);
+    let hour = h.shard.world.works_def.defs[k].fallback_at;
+    let (x, z) = sim_core::kit::to_world(&zig.placed(), 2.0, 2.0);
+    let mut at = sim_core::movement::Body::at(SEED, &h.shard.world.haven, x, z);
+    at.qy = ((zig.floor_y + 25.0) / sim_core::movement::POS_Y_Q) as i32;
+    h.stage(move |p| p.body = at);
+    assert!(on_the_crown(&h, &zig));
+    let mut away = 0.0f32;
+    while h.shard.world.tick < hour {
+        h.step();
+        let q = sim_core::movement::POS_XZ_Q;
+        let me = h.me().body;
+        away = away.max((me.qx as f32 * q - zig.x).hypot(me.qz as f32 * q - zig.z));
+    }
+    assert!(away > sim_core::blight::HOT_ZIGGURAT.0, "only {away} m off");
+    assert!(
+        h.me().hp > 0 && !h.me().dead && on_the_crown(&h, &zig),
+        "{} hp at the hour: {}",
+        h.me().hp,
+        h.explain()
+    );
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// One that raids keeps its powder until it holds its charges; with them,
+/// the rest of it goes up.
+#[test]
+fn a_raider_s_powder_goes_up_once_it_holds_its_charges() {
+    let charges = server::mind::SCRIPTED_SATCHELS as u16;
+    for (satchels, goes) in [(charges - 1, false), (charges, true)] {
+        let mind = Mind::inline(
+            Prefer(&[Goal::FeedWork, Goal::Wait], None),
+            MindConfig::default(),
+        )
+        .unwrap();
+        let give = [("item.satchel_charge", satchels), ("item.gunpowder", 500)];
+        let (mut h, k, _) = on_the_last_day(mind, 52.0, &give, false, 3_000);
+        let powder = h.shard.world.works_def.defs[k].inputs[0].item;
+        assert_eq!(units_of(h.me(), powder), 500);
+        let secs = if goes { 120 } else { 15 };
+        let fed = h.until(secs * TICK_HZ, |b| {
+            b.history.iter().any(|r| r.goal == Goal::FeedWork)
+        });
+        assert_eq!(fed, goes, "{satchels} satchels: {}", h.explain());
+        let got = h.shard.world.works.w[k].got[0];
+        assert_eq!(got, if goes { 500 } else { 0 });
+    }
+}
+
 /// Units of `item` in a player's pack and belt.
 fn units_of(p: &sim_core::world::Player, item: u16) -> u32 {
     p.inv
@@ -4474,6 +5924,57 @@ fn a_survivor_empties_a_crate_through_its_panel() {
     );
 }
 
+/// A landmark's vault stays shut while THE SEVERED GATE does; once the
+/// Gate is lit, a loot run empties it like any crate.
+#[test]
+fn a_survivor_loots_a_vault_once_the_gate_is_open() {
+    use sim_core::terrain::Occupant;
+    let ((cx, cz), at) = common::container(Occupant::Vault);
+    let mind = Mind::inline(LootWhenSeen, MindConfig::default()).unwrap();
+    let mut h = Harness::with_mind(false, at, mind);
+    h.until(5, |_| false);
+    // Opened (`Some`), and whether it is empty now.
+    let vault = |h: &Harness| {
+        h.shard
+            .world
+            .world_conts
+            .entries()
+            .iter()
+            .find(|c| (c.cx, c.cz) == (cx, cz))
+            .map(|c| c.is_empty())
+    };
+    h.until(20 * TICK_HZ, |_| false);
+    assert_eq!(vault(&h), None, "a sealed vault was opened");
+
+    let def = h.shard.world.works_def;
+    let k = (0..usize::from(def.count))
+        .find(|&k| def.defs[k].act == sim_core::works::ACT_GATE)
+        .expect("THE SEVERED GATE");
+    for core in [&mut h.shard, &mut h.replay] {
+        let w = &mut core.world;
+        w.works.w[k].state = sim_core::works::WORK_LIT;
+        let def = w.works_def;
+        w.works.refresh(&def);
+    }
+    for _ in 0..60 {
+        if vault(&h) == Some(true) {
+            break;
+        }
+        h.until(2 * TICK_HZ, |_| false);
+    }
+    assert_eq!(
+        vault(&h),
+        Some(true),
+        "the open vault was not emptied: {:?} {}",
+        h.bot.loot().stats,
+        h.explain()
+    );
+    assert_eq!(
+        h.heap_ops, 0,
+        "the agent's frame loop touched the allocator"
+    );
+}
+
 /// The starter stands, the pack holds what the stations cost: the
 /// workbench goes on a stone foundation behind the core, the furnace is
 /// crafted at it and goes on one of its own behind the stair cell (each put
@@ -4521,11 +6022,10 @@ fn a_survivor_puts_down_its_bench_and_furnace_and_smelts_ore() {
         }
     });
 
-    // 1. The starter, then the bench, then the furnace crafted at it.
+    // 1. The starter, then the furnace, then the bench.
     let stations = h.until(60_000, |b| {
         b.builder().survey().milestone >= Milestone::Done
-            || b.core()
-                .is_some_and(|c| b.builder().stations(c).furnace.is_some())
+            || b.core().is_some_and(|c| b.builder().stations(c).tier > 0)
     });
     assert!(
         stations,
@@ -5108,7 +6608,7 @@ fn a_survivor_learns_makes_and_wears_its_gear() {
 /// checks at every unlock), made, and the vest worn.
 #[test]
 fn a_survivor_builds_its_second_bench_and_learns_the_revolver_and_vest() {
-    use server::agent::build::{Milestone, YARD};
+    use server::agent::build::YARD;
     use sim_core::build::LOC_PLANE;
     use sim_core::deploy::ARCH_WORKBENCH2;
 
@@ -5156,7 +6656,7 @@ fn a_survivor_builds_its_second_bench_and_learns_the_revolver_and_vest() {
     let id = |name: &str| content.item_index(name).unwrap();
     let vest = id("item.armor_roadsign_body");
     let done = h.until(400_000, |b| {
-        b.builder().survey().milestone == Milestone::Done
+        b.builder().survey().milestone.settled()
             && b.core()
                 .is_some_and(|c| c.worn.iter().any(|s| s.count > 0 && s.item == vest))
     });
@@ -5793,6 +7293,98 @@ fn stage_strangers_base(h: &mut Harness, at: (f32, f32), stone: bool) -> (u16, u
     (bx, bz)
 }
 
+/// A stranger leans a ladder on the back wall of a base whose yard is still
+/// bare ground, where its bench goes. The builder walks out behind it, takes
+/// the ladder down and pockets it, and the bench goes in.
+#[test]
+fn a_ladder_leaned_on_the_yard_comes_down_and_the_bench_goes_in() {
+    use server::agent::build::{Milestone, YARD};
+    use sim_core::build::LOC_PLANE;
+    use sim_core::deploy::{ARCH_LADDER, ARCH_WORKBENCH};
+
+    let mut h = Harness::new(false);
+    let content = common::content();
+    let stack = |id: &str, count: u16| sim_core::gather::ItemStack {
+        count,
+        ..common::stack(&content, id)
+    };
+    h.until(5, |_| false);
+    let mut kit = vec![stack("item.wood", 1000); 5];
+    kit.extend(vec![stack("item.stone", 1000); 7]);
+    kit.push(stack("item.cloth", 60));
+    kit.push(stack("item.metal_frags", 100));
+    // The furnace goes in before the bench.
+    kit.push(stack("item.lowgrade", 100));
+    h.stage(|p| {
+        for (i, s) in kit.iter().enumerate() {
+            p.inv[HOTBAR_SLOTS + i] = *s;
+        }
+    });
+    let walled = h.until(20_000, |b| {
+        b.builder().survey().hearth && b.builder().survey().milestone > Milestone::Doors
+    });
+    assert!(walled, "no base: {}", h.explain());
+    let plan = h.bot.builder().plan().expect("a plot");
+    let (cx, cz) = (
+        plan.cx.checked_add_signed(i16::from(YARD.0)).unwrap(),
+        plan.cz.checked_add_signed(i16::from(YARD.1)).unwrap(),
+    );
+    let (x, z) = sim_core::deploy::cell_center(cx, cz);
+    h.with_puppet();
+    h.until(2, |_| false);
+    let ladder = stack("item.ladder_wood", 1);
+    let to = |h: &mut Harness, x: f32, z: f32| {
+        for core in [&mut h.shard, &mut h.replay] {
+            let haven = core.world.haven;
+            let p = core
+                .world
+                .players
+                .iter_mut()
+                .find(|p| p.active && p.id == PUPPET)
+                .unwrap();
+            p.body = sim_core::movement::Body::at(SEED, &haven, x, z);
+            p.inv[0] = ladder;
+        }
+    };
+    to(&mut h, x, z - 1.0);
+    let defs = &h.shard.world.deploy.defs;
+    let row = defs.iter().position(|d| d.arch == ARCH_LADDER).unwrap() as u16;
+    let (dx, dz, ox, oz) = sim_core::footprint::quantize(x, z + 1.2).unwrap();
+    h.puppet_act(ActionMsg::Deploy {
+        row,
+        cx: dx,
+        cz: dz,
+        level: 0,
+        loc: LOC_PLANE,
+        pose: sim_core::footprint::Pose { ox, oz, yaw: 0 },
+    });
+    let stands = |h: &Harness, arch: u8| {
+        let w = &h.shard.world;
+        w.deploys
+            .entries()
+            .iter()
+            .any(|d| (d.cx, d.cz) == (cx, cz) && w.deploy.defs[usize::from(d.row)].arch == arch)
+    };
+    assert!(stands(&h, ARCH_LADDER), "the ladder went up");
+    // Its hand is empty again, and it is nowhere near.
+    to(&mut h, x + 300.0, z - 300.0);
+
+    // Time for a second try at it: one that would not come away is let be for
+    // two minutes.
+    let bench = h.until(45_000, |b| {
+        b.core()
+            .is_some_and(|c| b.builder().stations(c).bench.is_some())
+    });
+    assert!(
+        bench,
+        "no bench: {:?} {:?} {}",
+        h.bot.builder().survey(),
+        h.bot.builder().stats,
+        h.explain()
+    );
+    assert!(stands(&h, ARCH_WORKBENCH) && !stands(&h, ARCH_LADDER));
+}
+
 /// A stranger's base in front of it: two cells in stone, a wooden door on
 /// the face towards it, a box of fragments inside, nobody home. With three
 /// satchels in the pack it sees the door is the weak face (two satchels by
@@ -6187,6 +7779,117 @@ fn where_in(h: &Harness, zig: &sim_core::monument::Ziggurat) -> (Option<u8>, boo
     )
 }
 
+/// Goes home to build, and nothing else.
+struct Homebody;
+
+impl server::mind::DecisionSource for Homebody {
+    fn kind(&self) -> server::mind::SourceKind {
+        server::mind::SourceKind::Scripted
+    }
+
+    fn decide(&mut self, s: &server::mind::Summary) -> Result<server::mind::Choice, String> {
+        // Nowhere to build from here: on.
+        let goal = [Goal::Build, Goal::Explore]
+            .into_iter()
+            .find(|&g| s.offers(g));
+        Ok(server::mind::Choice {
+            goal: goal.unwrap_or(Goal::Wait),
+            confidence: 1.0,
+            reason: server::mind::Reason::EMPTY,
+            input_tokens: 0,
+            output_tokens: 0,
+            say: server::mind::Say::Quiet,
+            code: None,
+        })
+    }
+}
+
+/// Shut in the green room with work to do at home: a founder stood in there
+/// for three quarters of an hour, no way home on the map, until it froze.
+/// The walk home starts with the lever.
+#[test]
+fn a_walk_home_from_a_card_room_starts_with_its_lever() {
+    let haven = sim_core::terrain::haven(SEED);
+    let zig = haven.ziggurat;
+    let (x, z) = sim_core::kit::to_world(&zig.placed(), 0.0, 0.0);
+    let mind = Mind::inline(Homebody, MindConfig::default()).unwrap();
+    let mut h = Harness::with_mind(true, (x, z), mind);
+    h.until(5, |_| false);
+    let at = sim_core::movement::Body::at(SEED, &haven, x, z);
+    let content = common::content();
+    let kit = ["item.building_plan", "item.hammer", "item.wood"].map(|n| {
+        let s = common::stack(&content, n);
+        sim_core::gather::ItemStack {
+            count: if n == "item.wood" { 1000 } else { 1 },
+            ..s
+        }
+    });
+    h.stage(move |p| {
+        p.body = at;
+        p.inv[HOTBAR_SLOTS..HOTBAR_SLOTS + 3].copy_from_slice(&kit);
+    });
+    assert_eq!(where_in(&h, &zig).0, Some(0), "in the green room");
+    for _ in 0..90 * TICK_HZ {
+        if where_in(&h, &zig).0.is_none() {
+            break;
+        }
+        h.step();
+    }
+    assert_eq!(where_in(&h, &zig).0, None, "shut in: {}", h.explain());
+    assert_eq!(h.bot.levers(), 1);
+    // Out of the room is not away: its doorway held them as long.
+    clears_the_ziggurat(&mut h, &zig);
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// Off past the ziggurat's own ground inside a minute and a half.
+fn clears_the_ziggurat(h: &mut Harness, zig: &sim_core::monument::Ziggurat) {
+    let off = |h: &Harness| {
+        let b = &h.me().body;
+        let q = sim_core::movement::POS_XZ_Q;
+        let (x, z) = (b.qx as f32 * q, b.qz as f32 * q);
+        (x - zig.x).hypot(z - zig.z)
+    };
+    for _ in 0..90 * TICK_HZ {
+        if off(h) > 48.0 {
+            return;
+        }
+        h.step();
+    }
+    panic!("{:.0} m from its middle still: {}", off(h), h.explain());
+}
+
+/// Coming down the front stairs with work to do at home, on the first flight
+/// where it runs out past the terraces: the way down lets go of a body on the
+/// ground, not four metres up it.
+#[test]
+fn a_walk_home_down_the_ziggurats_stairs_reaches_the_ground() {
+    let haven = sim_core::terrain::haven(SEED);
+    let zig = haven.ziggurat;
+    let (x, z) = sim_core::kit::to_world(&zig.placed(), 0.0, -32.6);
+    let mind = Mind::inline(Homebody, MindConfig::default()).unwrap();
+    let mut h = Harness::with_mind(true, (x, z), mind);
+    h.until(5, |_| false);
+    let mut at = sim_core::movement::Body::at(SEED, &haven, x, z);
+    let top = sim_core::monument::ground(&zig, 0, x, z, zig.floor_y + 5.0, 0.3);
+    assert!(top > zig.floor_y + 3.0, "on the flight: {top}");
+    at.qy = (top / sim_core::movement::POS_Y_Q).round() as i32;
+    let content = common::content();
+    let kit = ["item.building_plan", "item.hammer", "item.wood"].map(|n| {
+        let s = common::stack(&content, n);
+        sim_core::gather::ItemStack {
+            count: if n == "item.wood" { 1000 } else { 1 },
+            ..s
+        }
+    });
+    h.stage(move |p| {
+        p.body = at;
+        p.inv[HOTBAR_SLOTS..HOTBAR_SLOTS + 3].copy_from_slice(&kit);
+    });
+    clears_the_ziggurat(&mut h, &zig);
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
 /// A blue keycard in the pack, in front of the Black Ziggurat: the route's
 /// grid knows only the ground, so the agent walks the front flight up to
 /// the first ledge and round to the blue door's reader on the east face,
@@ -6536,8 +8239,8 @@ fn an_agent_put_upstairs_comes_down_for_a_ground_goal() {
         !h.bot
             .history
             .iter()
-            .any(|r| r.outcome == server::mind::Outcome::Failed(Why::Stuck)),
-        "a goal failed stuck on the way down"
+            .any(|r| matches!(r.outcome, server::mind::Outcome::Failed(w) if w.unreached())),
+        "a goal failed short of where it was going on the way down (stuck, no way down, wedged)"
     );
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
@@ -6599,26 +8302,13 @@ impl server::mind::DecisionSource for Outing {
     }
 }
 
-/// **Behind its own box, a founder still walks out of its base.** The
-/// door walk goes straight from point to point, and the base's box stands
-/// in the middle of the stair cell: a body south of it walked into the box
-/// head on, came no closer for two seconds, and the goal that wanted it
-/// outside failed "could not reach a target" (#574, a `go` from inside its
-/// own walls, 2 s). It steps round the box now, as the team's door walk
-/// steps round what stands in its way.
-#[test]
-fn a_founder_behind_its_own_box_walks_out_of_its_base() {
-    use server::agent::build::{Milestone, Region};
-    use sim_core::build::{column_floor_y, BUILD_CELL_M};
-    use std::sync::atomic::Ordering;
+/// A founder whose base stands, its bench and furnace with it, built by the
+/// scripted playbook while `mode` is 0; at 1 it goes for `goal` ([`Outing`]).
+fn founded(mode: &std::sync::Arc<std::sync::atomic::AtomicU8>, goal: Goal) -> Harness {
+    use server::agent::build::Milestone;
 
-    let mode = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
-    let walk = Goal::Walk(server::mind::Walk {
-        bearing: 0,
-        metres: 14,
-    });
     let mind = Mind::inline(
-        Outing(mode.clone(), Scripted::default(), walk),
+        Outing(mode.clone(), Scripted::default(), goal),
         MindConfig::default(),
     )
     .unwrap();
@@ -6649,10 +8339,31 @@ fn a_founder_behind_its_own_box_walks_out_of_its_base() {
     });
     let built = h.until(60_000, |b| {
         b.builder().survey().milestone >= Milestone::Done
-            || b.core()
-                .is_some_and(|c| b.builder().stations(c).furnace.is_some())
+            || b.core().is_some_and(|c| b.builder().stations(c).tier > 0)
     });
     assert!(built, "the base never stood: {}", h.explain());
+    h
+}
+
+/// **Behind its own box, a founder still walks out of its base.** The
+/// door walk goes straight from point to point, and the base's box stands
+/// in the middle of the stair cell: a body south of it walked into the box
+/// head on, came no closer for two seconds, and the goal that wanted it
+/// outside failed "could not reach a target" (#574, a `go` from inside its
+/// own walls, 2 s). It steps round the box now, as the team's door walk
+/// steps round what stands in its way.
+#[test]
+fn a_founder_behind_its_own_box_walks_out_of_its_base() {
+    use server::agent::build::Region;
+    use sim_core::build::{column_floor_y, BUILD_CELL_M};
+    use std::sync::atomic::Ordering;
+
+    let mode = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let walk = Goal::Walk(server::mind::Walk {
+        bearing: 0,
+        metres: 14,
+    });
+    let mut h = founded(&mode, walk);
     let plan = h.bot.builder().plan().expect("a plot");
     let haven = h.shard.world.haven;
     // The far corner of the plot's cell, where the core, the stair cell
@@ -6711,6 +8422,77 @@ fn a_founder_behind_its_own_box_walks_out_of_its_base() {
         h.explain()
     );
     assert_eq!(h.bot.stats.goals_failed, failed, "a goal failed on the way");
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// **Beside its own box, a founder still gets to its bench.** The walk to a
+/// station went through the doors by the base's own points and then to the
+/// stand spot over the route's metre grid, which has no way about a room
+/// this full: a craft from the far corner of the stair cell failed in no
+/// time at all (#579).
+#[test]
+fn a_founder_beside_its_box_walks_to_its_bench_and_crafts() {
+    use sim_core::build::{column_floor_y, BUILD_CELL_M};
+    use std::sync::atomic::Ordering;
+
+    let mode = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let arrows = Goal::Craft(server::mind::Name::new(b"High Velocity Arrow").unwrap());
+    let mut h = founded(&mode, arrows);
+    let plan = h.bot.builder().plan().expect("a plot");
+    let haven = h.shard.world.haven;
+    mode.store(2, Ordering::Relaxed);
+    h.until(120 * TICK_HZ, |b| {
+        matches!(b.goal(), None | Some(Goal::Wait))
+    });
+    let plate = h
+        .shard
+        .world
+        .pieces
+        .cols()
+        .plate(plan.cx, plan.cz)
+        .unwrap_or(0);
+    let floor = column_floor_y(SEED, &haven, plan.cx, plan.cz, plate);
+    // The stair cell's far corner, out of the bench's reach.
+    let mut b = sim_core::movement::Body::at(
+        SEED,
+        &haven,
+        (f32::from(plan.cx) + 2.0) * BUILD_CELL_M - 0.5,
+        (f32::from(plan.cz) + 1.0) * BUILD_CELL_M - 0.5,
+    );
+    b.qy = sim_core::movement::quant_y(floor);
+    let content = common::content();
+    let of = |id: &str, count: u16| sim_core::gather::ItemStack {
+        count,
+        ..common::stack(&content, id)
+    };
+    let (wood, frags) = (of("item.wood", 200), of("item.metal_frags", 50));
+    h.stage(move |p| {
+        p.body = b;
+        let mut free = p.inv.iter_mut().skip(HOTBAR_SLOTS).filter(|s| s.count == 0);
+        *free.next().expect("room") = wood;
+        *free.next().expect("room") = frags;
+    });
+    // Out of reach where it stands, and past the last walk's retry clock.
+    h.until(5 * TICK_HZ, |_| false);
+    let at = feet(&h);
+    let there = h.bot.core().is_some_and(|c| {
+        !h.bot
+            .builder()
+            .stations(c)
+            .in_reach(sim_core::craft::STATION_WORKBENCH1, at)
+    });
+    assert!(there, "the corner is in the bench's reach");
+
+    mode.store(1, Ordering::Relaxed);
+    h.until(60 * TICK_HZ, |b| b.history.iter().any(|r| r.goal == arrows));
+    let report = h.bot.history.iter().find(|r| r.goal == arrows);
+    assert_eq!(
+        report.map(|r| r.outcome),
+        Some(Outcome::Done),
+        "{report:?} at {:?}: {}",
+        feet(&h),
+        h.explain()
+    );
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }
 
@@ -6799,5 +8581,817 @@ fn a_teammate_locked_inside_the_team_s_base_says_the_lock_and_not_its_target() {
         h.explain()
     );
     assert!(inside_base(feet(&h), (bx, bz)), "{:?}", feet(&h));
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// What a crew of two makes of the island's announcements: the agent is its
+/// member `role`, on its founder the puppet's team, on `side` of the
+/// convoys, at `at` with a spear and its health.
+fn crewmate(
+    role: server::agent::society::Role,
+    side: Option<server::agent::convoy::Side>,
+    mind: Mind,
+    at: (f32, f32),
+) -> Harness {
+    let mut opts = in_a_crew(1);
+    opts.society.as_mut().unwrap().role = role;
+    opts.temperament = role.temperament();
+    opts.convoy = side;
+    let mut h = Harness::with_opts(true, at, mind, opts);
+    h.with_puppet();
+    for core in [&mut h.shard, &mut h.replay] {
+        core.note_agent(1, true);
+    }
+    h.step();
+    let body = h.me().body;
+    h.stage_puppet(move |p| p.body = body);
+    h.puppet_act(ActionMsg::Team {
+        op: protocol::TEAM_OP_INVITE,
+        target: ID,
+    });
+    for _ in 0..30 * TICK_HZ {
+        if h.shard.teams.team_of(ID).len() == 2 {
+            break;
+        }
+        h.step();
+    }
+    assert_eq!(h.shard.teams.team_of(ID).len(), 2, "{}", h.explain());
+    let spear = h.spear;
+    h.stage(move |p| {
+        p.body = body;
+        p.inv[0] = spear;
+        p.hp = p.hp_max;
+    });
+    // Its founder is off somewhere.
+    let far = sim_core::movement::Body::at(SEED, &h.shard.world.haven, at.0 + 400.0, at.1);
+    h.stage_puppet(move |p| p.body = far);
+    h
+}
+
+/// THE SEVERED GATE takes deposits and a convoy sets out for it in a second.
+/// The road it takes, and the Gate's index among the works.
+fn send_a_convoy(h: &mut Harness) -> (sim_core::terrain::SideRoad, usize) {
+    let mut k = 0;
+    for core in [&mut h.shard, &mut h.replay] {
+        let w = &mut core.world;
+        k = usize::from(w.works_def.convoy_work);
+        w.works_def.defs[k].opens_at = 0;
+        w.works.w[k].state = sim_core::works::WORK_OPEN;
+        w.tick = w.works_def.convoy_every - u64::from(TICK_HZ);
+    }
+    h.may_call = true;
+    let w = &h.shard.world;
+    let road = sim_core::convoy::road_of(SEED, &w.haven, 1).expect("a town road");
+    (w.haven.roads[road], k)
+}
+
+const CARRIERS: std::ops::Range<usize> =
+    sim_core::mob::CARRIER_SLOT0..sim_core::mob::CARRIER_SLOT0 + 3;
+
+fn carriers_at(h: &Harness) -> Vec<[f32; 2]> {
+    let q = sim_core::movement::POS_XZ_Q;
+    let mobs = h.shard.world.mobs.m[CARRIERS].iter();
+    mobs.filter(|m| m.alive)
+        .map(|m| [m.body.qx as f32 * q, m.body.qz as f32 * q])
+        .collect()
+}
+
+/// A guard whose crew walks with the convoys hears the banner, goes out to
+/// meet the column and keeps beside it; somebody who takes a club to one of
+/// the beasts has the guard to deal with; and what it walked in with goes on
+/// the Gate in its name. A farmer of the same crew is never offered it.
+#[test]
+fn a_guard_walks_a_convoy_in_and_fights_for_it() {
+    use server::agent::{convoy::Side, society::Role};
+    let haven = sim_core::terrain::haven(SEED);
+    let road = haven.roads[sim_core::convoy::road_of(SEED, &haven, 1).unwrap()];
+    let mind = |g| Mind::inline(Prefer(g, None), MindConfig::default()).unwrap();
+    let want: &[Goal] = &[Goal::JoinTeam, Goal::Escort];
+
+    let mut h = crewmate(Role::Farmer, Some(Side::Escort), mind(want), road.node(6));
+    send_a_convoy(&mut h);
+    let offered = h.until(20 * TICK_HZ, |b| b.goal() == Some(Goal::Escort));
+    let told = h.bot.memory().news.json(0);
+    assert!(
+        told.to_string().contains(" ROAD TO THE SEVERED GATE"),
+        "{told}"
+    );
+    assert!(!offered, "a farmer left its fields");
+
+    let mut h = crewmate(Role::Guard, Some(Side::Escort), mind(want), road.node(6));
+    let (_, k) = send_a_convoy(&mut h);
+    assert!(
+        h.until(20 * TICK_HZ, |b| b.goal() == Some(Goal::Escort)),
+        "{}",
+        h.explain()
+    );
+    let near = |h: &Harness| {
+        let me = feet(h);
+        let d = |p: &[f32; 2]| (p[0] - me[0]).hypot(p[1] - me[1]);
+        carriers_at(h).iter().map(d).fold(f32::INFINITY, f32::min)
+    };
+    let mut met = false;
+    for _ in 0..150 * TICK_HZ {
+        h.step();
+        met = near(&h) <= 8.0;
+        if met {
+            break;
+        }
+    }
+    assert!(met, "{} m from it: {}", near(&h), h.explain());
+    let called = h.puppet_chat.iter().filter(|c| c.0 == ID && c.1).count();
+    assert_eq!(called, 1, "the island was told once who walks with it");
+    // Beside it down the road.
+    for s in 0..40 {
+        h.until(TICK_HZ, |_| false);
+        assert!(
+            near(&h) <= 20.0,
+            "{} m off after {s} s: {}",
+            near(&h),
+            h.explain()
+        );
+    }
+    // A raider at the beast in front of it.
+    let club = common::stack(&common::content(), "item.hatchet_stone");
+    let hp = |h: &Harness| {
+        let mut all = h.shard.world.players.iter();
+        all.find(|p| p.active && p.id == STRANGER).unwrap().hp
+    };
+    h.with_stranger();
+    let whole = hp(&h);
+    for _ in 0..20 * TICK_HZ {
+        let me = feet(&h);
+        let beast = carriers_at(&h)
+            .into_iter()
+            .min_by(|a, b| {
+                let d = |p: &[f32; 2]| (p[0] - me[0]).hypot(p[1] - me[1]);
+                d(a).total_cmp(&d(b))
+            })
+            .expect("a beast on the road");
+        let (dx, dz) = (beast[0] - me[0], beast[1] - me[1]);
+        let len = dx.hypot(dz).max(0.1);
+        let at = [beast[0] + dz / len * 1.2, beast[1] - dx / len * 1.2];
+        let yaw = server::agent::intent::yaw_toward(beast[0] - at[0], beast[1] - at[1]);
+        h.as_stranger(|h| h.puppet_at(at[0], at[1], yaw, club, true));
+        h.step();
+        if hp(&h) < whole {
+            break;
+        }
+    }
+    assert!(hp(&h) < whole, "it let them: {}", h.explain());
+    // They go, and the rest of the way is walked: the beasts are put on the
+    // last leg, their road behind them.
+    h.as_stranger(|h| h.puppet_at(500.0, 2048.0, 0, club, false));
+    // The agent behind them, facing its way as it was.
+    let (gx, gz) = road.node(1);
+    let (fx, fz) = sim_core::yaw_dir(h.bot.hands().view().0);
+    for core in [&mut h.shard, &mut h.replay] {
+        for (i, m) in core.world.mobs.m[CARRIERS].iter_mut().enumerate() {
+            m.body = sim_core::movement::Body::at(SEED, &haven, gx + i as f32, gz);
+            m.leg = 0;
+            m.path = Default::default();
+        }
+    }
+    h.stage(move |p| {
+        p.body = sim_core::movement::Body::at(SEED, &haven, gx - 9.0 * fx, gz - 9.0 * fz);
+        p.hp = p.hp_max;
+    });
+    let over = h.until(200 * TICK_HZ, |b| {
+        b.history.iter().any(|r| r.goal == Goal::Escort)
+    });
+    assert!(over, "still at it: {}", h.explain());
+    let report = report_of(&h, Goal::Escort).unwrap();
+    assert_eq!(report.outcome, Outcome::Done, "{}", h.explain());
+    assert!(
+        h.shard.world.works.w[k].points_of(ID) > 0,
+        "nothing in its name: {}",
+        h.explain()
+    );
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// A hired hand waits off the road for the same convoy, takes a beast when
+/// it comes by, and has its load.
+#[test]
+fn a_hired_hand_waits_for_a_convoy_and_takes_a_load() {
+    use server::agent::{convoy::Side, society::Role};
+    let haven = sim_core::terrain::haven(SEED);
+    let road = haven.roads[sim_core::convoy::road_of(SEED, &haven, 1).unwrap()];
+    let mind = Mind::inline(
+        Prefer(&[Goal::JoinTeam, Goal::Ambush], None),
+        MindConfig::default(),
+    )
+    .unwrap();
+    let mut h = crewmate(Role::Guard, Some(Side::Ambush), mind, road.node(4));
+    send_a_convoy(&mut h);
+    assert!(
+        h.until(20 * TICK_HZ, |b| b.goal() == Some(Goal::Ambush)),
+        "{}",
+        h.explain()
+    );
+    h.until(60 * TICK_HZ, |_| false);
+    let me = feet(&h);
+    let off = road.dist2(me[0], me[1]).sqrt();
+    assert!(
+        (6.0..=16.0).contains(&off),
+        "{off} m off the road: {}",
+        h.explain()
+    );
+    // The column, brought up the road to within sight of it.
+    let (cx, cz) = {
+        let ((ax, az), (bx, bz)) = (road.node(5), road.node(6));
+        let t = 45.0 / (ax - bx).hypot(az - bz);
+        (ax + t * (bx - ax), az + t * (bz - az))
+    };
+    for core in [&mut h.shard, &mut h.replay] {
+        for (i, m) in core.world.mobs.m[CARRIERS].iter_mut().enumerate() {
+            m.body = sim_core::movement::Body::at(SEED, &haven, cx + 3.0 * i as f32, cz);
+            m.leg = 5;
+            m.path = Default::default();
+        }
+    }
+    let frags = common::content().item_index("item.metal_frags").unwrap();
+    let took = h.until(240 * TICK_HZ, |b| b.held("Metal Fragments") > 0);
+    assert!(took, "it took nothing: {}", h.explain());
+    assert!(units_of(h.me(), frags) >= 60, "a beast's load");
+    assert!(carriers_at(&h).len() < 3);
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// A crate on its way down (or the coffer counting), `d` metres from the
+/// agent or on the summit, to open in `secs`, told of as the shard tells it.
+fn announce(h: &mut Harness, slot: usize, at: (f32, f32), secs: u32) {
+    use sim_core::beacon::{lands_at, Beacon, BEACON_COFFER};
+    let def = server::net::bake_all(&common::content()).unwrap().beacons;
+    for core in [&mut h.shard, &mut h.replay] {
+        let w = &mut core.world;
+        w.beacon_def = def;
+        let open = w.tick + u64::from(secs * TICK_HZ);
+        w.beacons.b[slot] = if slot == BEACON_COFFER {
+            sim_core::beacon::coffer(&w.haven, w.tick, u64::from(secs * TICK_HZ)).unwrap()
+        } else {
+            let body = sim_core::movement::Body::at(SEED, &w.haven, at.0, at.1);
+            let mut b = Beacon {
+                at: w.tick + 1,
+                opens_at: open,
+                qx: body.qx,
+                qy: body.qy,
+                qz: body.qz,
+                ..Default::default()
+            };
+            b.opens_at = open.max(lands_at(slot, &b) + 1);
+            b
+        };
+    }
+}
+
+/// Everybody is told of a crate: a loner near it with a spear goes, waits
+/// off it until it opens and empties it. With a newcomer standing at it, it
+/// is theirs.
+#[test]
+fn a_loner_waits_off_a_crate_and_empties_it_but_for_a_newcomer() {
+    use sim_core::beacon::BEACON_PLANE;
+    for newcomer in [false, true] {
+        let at = common::clearing(3);
+        let mut h = Harness::at(false, at);
+        h.until(5, |_| false);
+        let spear = h.spear;
+        h.stage(move |p| p.inv[0] = spear);
+        let to = (at.0 + 60.0, at.1);
+        if newcomer {
+            h.with_puppet();
+            let there = sim_core::movement::Body::at(SEED, &h.shard.world.haven, to.0 + 2.0, to.1);
+            h.until(2, |_| false);
+            h.stage_puppet(move |p| {
+                p.body = there;
+                p.inv = [Default::default(); sim_core::limits::INV_SLOTS];
+            });
+        }
+        announce(&mut h, BEACON_PLANE, to, 90);
+        let went = h.until(60 * TICK_HZ, |b| matches!(b.goal(), Some(Goal::Claim(_))));
+        assert!(went, "it was told and stayed: {}", h.explain());
+        let open = |h: &Harness| h.shard.world.beacons.b[BEACON_PLANE].bag != 0;
+        let mut nearest = f32::INFINITY;
+        for _ in 0..150 * TICK_HZ {
+            if open(&h) {
+                break;
+            }
+            h.step();
+            let me = feet(&h);
+            nearest = nearest.min((me[0] - to.0).hypot(me[1] - to.1));
+        }
+        assert!(open(&h), "never opened");
+        assert!((8.0..25.0).contains(&nearest), "it waited {nearest} m off");
+        let claimed = |b: &Survivor| b.history.iter().any(|r| r.goal.key() == "claim");
+        assert!(h.until(60 * TICK_HZ, claimed), "{}", h.explain());
+        let report = h
+            .bot
+            .history
+            .iter()
+            .find(|r| r.goal.key() == "claim")
+            .unwrap();
+        let left = h
+            .shard
+            .world
+            .backpacks
+            .entries()
+            .iter()
+            .any(|b| b.owner == sim_core::backpack::SUPPLY_OWNER);
+        assert_eq!(left, newcomer, "{report:?}: {}", h.explain());
+        assert_eq!(report.outcome == Outcome::Done, !newcomer, "{report:?}");
+        // Once is enough for this one.
+        assert!(!h.until(5 * TICK_HZ, |b| matches!(b.goal(), Some(Goal::Claim(_)))));
+        assert_eq!(h.heap_ops, 0, "the frame path allocated");
+    }
+}
+
+/// The coffer counting on the summit is a climb through the green: it waits
+/// below until the count is nearly run, is up there when it opens, and comes
+/// away with what it held.
+#[test]
+fn a_loner_climbs_for_the_coffer_as_it_opens() {
+    use sim_core::beacon::BEACON_COFFER;
+    let zig = sim_core::terrain::haven(SEED).ziggurat;
+    let at = sim_core::kit::to_world(&zig.placed(), 6.0, -160.0);
+    let mut h = Harness::at(false, at);
+    h.until(5, |_| false);
+    let spear = h.spear;
+    h.stage(move |p| p.inv[0] = spear);
+    announce(&mut h, BEACON_COFFER, at, 240);
+    let mut up_at = None;
+    let open = |h: &Harness| h.shard.world.beacons.b[BEACON_COFFER].bag != 0;
+    for s in 0..260 * TICK_HZ {
+        if open(&h) {
+            break;
+        }
+        h.step();
+        if up_at.is_none() && on_the_crown(&h, &zig) {
+            up_at = Some(240 - s / TICK_HZ);
+        }
+    }
+    let up_at = up_at.unwrap_or_else(|| panic!("never up there: {}", h.explain()));
+    assert!((1..=60).contains(&up_at), "up {up_at} s before it opened");
+    let claimed = |b: &Survivor| b.history.iter().any(|r| r.goal.key() == "claim");
+    assert!(h.until(60 * TICK_HZ, claimed), "{}", h.explain());
+    let report = h
+        .bot
+        .history
+        .iter()
+        .find(|r| r.goal.key() == "claim")
+        .unwrap();
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}: {}", h.explain());
+    assert!(report.gained > 0 && h.me().hp > 0);
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// A stray thirty metres from its team's base: whoever is no guard goes in
+/// and stays, the door shut behind it.
+#[test]
+fn a_stray_about_sends_a_body_home_and_the_door_is_shut() {
+    use sim_core::mob::{mob_id, STRAY_SLOT0};
+    let mind = Mind::inline(Scripted::default(), MindConfig::default()).unwrap();
+    let at = common::clearing(3);
+    let mut h = Harness::with_mind(true, at, mind);
+    h.with_puppet();
+    let door = move_in(&mut h, at);
+    let haven = h.shard.world.haven;
+    let (bx, bz) = (f32::from(door.0) * 3.0, f32::from(door.1) * 3.0);
+    let out = sim_core::movement::Body::at(SEED, &haven, bx + 1.5, bz - 9.0);
+    h.stage(move |p| {
+        p.body = out;
+        (p.hp, p.food, p.water) = (p.hp_max, p.food.max(400), p.water.max(200));
+    });
+    let stray = sim_core::movement::Body::at(SEED, &haven, bx + 1.5, bz - 30.0);
+    let mut in_for = 0;
+    for _ in 0..150 * TICK_HZ {
+        for core in [&mut h.shard, &mut h.replay] {
+            let m = &mut core.world.mobs.m[STRAY_SLOT0];
+            (m.alive, m.awake, m.homed) = (true, true, false);
+            (m.body, m.hp) = (stray, 150);
+        }
+        h.step();
+        in_for = if inside_base(feet(&h), door) {
+            in_for + 1
+        } else {
+            0
+        };
+        if in_for > 20 * TICK_HZ {
+            break;
+        }
+    }
+    assert!(
+        h.bot.memory().abroad.stray_home,
+        "it never saw it ({}): {}",
+        mob_id(STRAY_SLOT0),
+        h.explain()
+    );
+    assert!(
+        in_for > 20 * TICK_HZ,
+        "not in for {in_for}: {}",
+        h.explain()
+    );
+    let shut = h.shard.world.deploys.entries().iter().all(|d| !d.open);
+    assert!(shut, "the door stands open: {}", h.explain());
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// The same stray is the crew's guard's to meet: its round takes it to the
+/// beast, and it puts the spear in.
+#[test]
+fn a_guard_goes_out_to_a_stray_at_the_door() {
+    use sim_core::mob::STRAY_SLOT0;
+    let mut opts = in_a_crew(1);
+    let role = server::agent::society::Role::Guard;
+    opts.society.as_mut().unwrap().role = role;
+    opts.temperament = role.temperament();
+    let mind = Mind::inline(
+        Prefer(&[Goal::JoinTeam, Goal::Patrol], None),
+        MindConfig::default(),
+    )
+    .unwrap();
+    let at = common::clearing(3);
+    let mut h = Harness::with_opts(true, at, mind, opts);
+    h.with_puppet();
+    for core in [&mut h.shard, &mut h.replay] {
+        core.note_agent(1, true);
+    }
+    let door = move_in(&mut h, at);
+    let haven = h.shard.world.haven;
+    let (bx, bz) = (f32::from(door.0) * 3.0, f32::from(door.1) * 3.0);
+    let out = sim_core::movement::Body::at(SEED, &haven, bx + 1.5, bz - 9.0);
+    let spear = h.spear;
+    h.stage(move |p| {
+        p.body = out;
+        p.inv[0] = spear;
+        (p.hp, p.food, p.water) = (p.hp_max, p.food.max(400), p.water.max(200));
+    });
+    let stray = sim_core::movement::Body::at(SEED, &haven, bx + 1.5, bz - 30.0);
+    for core in [&mut h.shard, &mut h.replay] {
+        // They are up while THE SEVERED GATE is open.
+        let w = &mut core.world;
+        let def = w.works_def;
+        for w in w.works.w[..usize::from(def.count)].iter_mut() {
+            w.state = sim_core::works::WORK_LIT;
+        }
+        w.works.refresh(&def);
+        let m = &mut w.mobs.m[STRAY_SLOT0];
+        (m.alive, m.awake, m.homed, m.hp, m.body) = (true, true, true, 150, stray);
+        (m.home_qx, m.home_qz) = (stray.qx, stray.qz);
+    }
+    let struck = h.until(90 * TICK_HZ, |b| b.stats.landed > 0);
+    assert!(struck, "it let it be: {}", h.explain());
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// A crew's guard living in the base, armed and talking, and its village's
+/// board. The puppet (its founder) is off somewhere; the stranger is a
+/// person.
+fn a_talking_guard() -> (Harness, [f32; 2], &'static server::agent::society::Board) {
+    let at = common::clearing(3);
+    let mind = Mind::inline(Scripted::default(), MindConfig::default()).unwrap();
+    let mut opts = in_a_crew(1);
+    let role = server::agent::society::Role::Guard;
+    opts.society.as_mut().unwrap().role = role;
+    opts.temperament = role.temperament();
+    opts.neighbour = true;
+    let board = opts.society.unwrap().board.unwrap();
+    let mut h = Harness::with_opts(false, at, mind, opts);
+    let (bx, bz) = move_in_with(&mut h, at, true);
+    let spear = h.spear;
+    h.stage(move |p| {
+        p.inv = [Default::default(); sim_core::limits::INV_SLOTS];
+        p.inv[0] = spear;
+        (p.hp, p.food, p.water) = (p.hp_max, 400, 200);
+    });
+    let cell = sim_core::build::BUILD_CELL_M;
+    (h, [f32::from(bx + 1) * cell, f32::from(bz) * cell], board)
+}
+
+/// What the agent said on local chat, as the stranger heard it.
+fn heard_by_the_stranger(h: &Harness) -> Vec<String> {
+    h.puppet_chat
+        .iter()
+        .filter(|c| c.0 == ID && !c.1)
+        .map(|c| String::from_utf8_lossy(c.2.as_bytes()).into_owned())
+        .collect()
+}
+
+/// The yaw that looks from `from` at the agent.
+fn at_the_agent(h: &Harness, from: [f32; 2]) -> u16 {
+    let to = feet(h);
+    server::agent::intent::yaw_toward(to[0] - from[0], to[1] - from[1])
+}
+
+/// Somebody walks up to the base with a weapon out: the guard comes to them,
+/// says so once and stands facing them, and goes for them only when they
+/// have not put it away, wherever they look meanwhile. One who does put it
+/// away is let be.
+#[test]
+fn a_guard_warns_a_person_before_it_strikes() {
+    let spear = common::stack(&common::content(), "item.spear_wood");
+    // Whether it goes away once they are told, and whether they look at the
+    // guard before and after.
+    for (puts_it_away, before, after) in [
+        (true, true, true),
+        (false, false, false),
+        (false, true, true),
+        (false, false, true),
+    ] {
+        let (mut h, home, _) = a_talking_guard();
+        h.with_stranger();
+        (h.puppet_id, h.puppet_slot) = (STRANGER, STRANGER_SLOT);
+        h.puppet_chat.clear();
+        let by = [home[0] + 10.0, home[1] - 12.0];
+        let mut told = None;
+        for _ in 0..90 * TICK_HZ {
+            let away = puts_it_away && told.is_some();
+            let held = if away { Default::default() } else { spear };
+            let looks = if told.is_some() { after } else { before };
+            let yaw = if looks { at_the_agent(&h, by) } else { 0 };
+            h.puppet_at(by[0], by[1], yaw, held, false);
+            h.step();
+            if told.is_none() && !heard_by_the_stranger(&h).is_empty() {
+                assert_eq!(h.bot.combat().stats.engages, 0, "struck unwarned");
+                told = Some(h.tick);
+            }
+            if h.bot.combat().stats.engages > 0 {
+                break;
+            }
+        }
+        let said = heard_by_the_stranger(&h);
+        let told = told.unwrap_or_else(|| panic!("never warned: {}", h.explain()));
+        assert_eq!(said, ["Put that away or turn round."], "once");
+        let fought = h.bot.combat().stats.engages > 0;
+        assert_eq!(fought, !puts_it_away, "{}", h.explain());
+        if fought {
+            let after = h.tick.wrapping_sub(told);
+            assert!(after + 2 >= server::agent::voices::WARNING_TICKS, "{after}");
+        }
+        assert_eq!(h.heap_ops, 0, "the frame path allocated");
+    }
+}
+
+/// Somebody dressed, with nothing in their hands, stands in the ward and
+/// looks at the guard: they are a visitor.
+#[test]
+fn a_guard_lets_a_visitor_look_at_it() {
+    let tunic = common::stack(&common::content(), "item.armor_burlap_body");
+    let slot = usize::from(sim_core::combat::WEAR_SHIRT) - 1;
+    let (mut h, home, _) = a_talking_guard();
+    h.with_stranger();
+    (h.puppet_id, h.puppet_slot) = (STRANGER, STRANGER_SLOT);
+    let by = [home[0] + 10.0, home[1] - 12.0];
+    let mut looked = false;
+    for _ in 0..60 * TICK_HZ {
+        for core in [&mut h.shard, &mut h.replay] {
+            let mut all = core.world.players.iter_mut();
+            let p = all.find(|p| p.active && p.id == STRANGER).unwrap();
+            p.worn[slot] = tunic;
+        }
+        let yaw = at_the_agent(&h, by);
+        h.puppet_at(by[0], by[1], yaw, Default::default(), false);
+        h.step();
+        let seen = h.bot.tracks().get(STRANGER);
+        looked |= seen.is_some_and(|t| t.visible && t.aiming_at_me && !t.bare);
+        assert_eq!(h.bot.combat().stats.engages, 0, "{}", h.explain());
+    }
+    assert!(looked, "{}", h.explain());
+}
+
+/// A run called while a person stands by: they are asked along once, their
+/// yes makes them the crew's guest, they are waited for on the way, and home
+/// again they are handed half of what the guard brought in, and no more. The
+/// weapon they had out there is nobody's business at the door, until they
+/// strike with it. A crewmate is played by its words on the board.
+#[test]
+fn a_person_goes_along_on_a_run_and_has_a_share_of_it() {
+    use server::agent::company::{Bound, Leg};
+    let (mut h, home, board) = a_talking_guard();
+    let notes = board.notes();
+    h.with_stranger();
+    (h.puppet_id, h.puppet_slot) = (STRANGER, STRANGER_SLOT);
+    h.puppet_chat.clear();
+    let door = [home[0], home[1] - 14.0];
+    let away = [door[0], door[1] - 60.0];
+    let to = Bound {
+        place: 1 + h.shard.world.haven.minor.len() as u16,
+        at: away,
+    };
+    let now = h.tick;
+    notes.call(0, to, door, now);
+    // Something in the hand it is stood there with, and nothing of a weapon.
+    let plan = common::stack(&common::content(), "item.building_plan");
+    let spear = common::stack(&common::content(), "item.spear_wood");
+    let held = std::cell::Cell::new(plan);
+    let legs = |h: &mut Harness, them: [f32; 2], person: [f32; 2], want: Leg, secs: u32| {
+        for s in 0..secs * TICK_HZ {
+            if s % TICK_HZ == 0 {
+                notes.beat(0, Some((3, them)), None, h.tick);
+            }
+            h.puppet_at(person[0], person[1], 0, held.get(), false);
+            h.step();
+            if notes.run(0).leg() == want {
+                return true;
+            }
+        }
+        false
+    };
+    let by = [door[0] + 4.0, door[1]];
+    let count = |h: &Harness, what: &str| {
+        let said = heard_by_the_stranger(h);
+        said.iter().filter(|l| l.contains(what)).count()
+    };
+    for _ in 0..60 {
+        if count(&h, "of us are going to") > 0 {
+            break;
+        }
+        legs(&mut h, door, by, Leg::Over, 1);
+    }
+    h.puppet_says("sure");
+    legs(&mut h, door, by, Leg::Over, 10);
+    for line in ["Two of us are going to ", "You get a share"] {
+        let said = heard_by_the_stranger(&h);
+        assert_eq!(count(&h, line), 1, "{said:?} {}", h.explain());
+    }
+    assert_eq!(notes.run(0).guest().map(|g| g.id), Some(STRANGER));
+    assert!(legs(&mut h, door, by, Leg::Out, 150), "{}", h.explain());
+    held.set(spear);
+    // What it set out with is its own.
+    legs(&mut h, door, by, Leg::Over, 3);
+    let stone = common::stack(&common::content(), "item.stone");
+    h.stage(move |p| {
+        // More than all the place had besides.
+        for i in [8, 9] {
+            p.inv[i] = sim_core::gather::ItemStack {
+                count: 1000,
+                ..stone
+            };
+        }
+    });
+    // The crewmate has it that the place is done with.
+    notes.spent(0, 3);
+    let back = legs(&mut h, away, [away[0] + 4.0, away[1]], Leg::Back, 300);
+    assert!(back, "{:?} {}", notes.run(0), h.explain());
+    legs(&mut h, door, by, Leg::Over, 120);
+    let carries: u32 = {
+        let mut all = h.shard.world.players.iter();
+        let p = all.find(|p| p.active && p.id == STRANGER).unwrap();
+        let of = p.inv.iter().filter(|s| s.item == stone.item);
+        of.map(|s| u32::from(s.count)).sum()
+    };
+    assert_eq!(carries, 1000, "{}", h.explain());
+    // Home, its crewmate too, and stood there armed, looking about.
+    notes.off(0, 3, h.tick);
+    legs(&mut h, door, by, Leg::Rally, 60);
+    assert_eq!(notes.run(0).leg(), Leg::Over);
+    let armed = h.bot.tracks().get(STRANGER);
+    assert!(armed.is_some_and(|t| t.held.is_some()), "{}", h.explain());
+    assert_eq!(h.bot.combat().stats.engages, 0, "{}", h.explain());
+    assert_eq!(count(&h, "Put that away"), 0);
+    // A blow ends it.
+    let key = server::agent::company::who(h.bot.core().unwrap(), STRANGER);
+    for _ in 0..30 * TICK_HZ {
+        h.puppet_step(spear);
+        h.step();
+        if h.bot.combat().stats.engages > 0 {
+            break;
+        }
+    }
+    assert!(notes.recall(key).unwrap().struck > 0, "{}", h.explain());
+    assert!(h.bot.combat().stats.engages > 0, "{}", h.explain());
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// The founder's part of a run: whoever said yes is walked up to and asked
+/// onto the team, has its last place while the run is on, and is seen off it
+/// once it is over; at once, when they take the invite only then. Its own
+/// friend (`--friend`) stays.
+#[test]
+fn a_founder_brings_a_guest_in_and_sees_them_off() {
+    use server::agent::company::Bound;
+    const OFF_SECS: u32 = server::agent::company::RALLY_OFF_TICKS / TICK_HZ;
+    let wallet = protocol::Address([0x11; protocol::ADDRESS_BYTES]);
+    let key = server::store::PlayerKey::new(&wallet.to_hex());
+    for (late, friend) in [(false, false), (true, false), (false, true)] {
+        let at = common::clearing(3);
+        let mind = Mind::inline(Prefer(&[Goal::GroupRun], None), MindConfig::default()).unwrap();
+        let mut opts = in_a_crew(0);
+        opts.friend = friend.then_some(wallet);
+        let notes = opts.society.unwrap().board.unwrap().notes();
+        let mut h = Harness::with_opts(false, at, mind, opts);
+        for core in [&mut h.shard, &mut h.replay] {
+            assert!(core.connect(STRANGER_SLOT, STRANGER));
+            core.tag_join(STRANGER_SLOT, STRANGER, key.as_ref());
+        }
+        h.until(2, |_| false);
+        (h.puppet_id, h.puppet_slot) = (STRANGER, STRANGER_SLOT);
+        let start = feet(&h);
+        let by = [start[0] + 12.0, start[1]];
+        let stand = |h: &mut Harness, secs: u32| {
+            for _ in 0..secs * TICK_HZ {
+                h.puppet_at(by[0], by[1], 0, Default::default(), false);
+                h.step();
+            }
+        };
+        let to = Bound {
+            place: 1,
+            at: [start[0], start[1] - 300.0],
+        };
+        stand(&mut h, 3);
+        notes.call(0, to, start, h.tick);
+        stand(&mut h, 5);
+        let on = |h: &Harness| h.shard.teams.team_of(STRANGER).len();
+        assert!(notes.yes(0, STRANGER, 77, by, h.tick));
+        stand(&mut h, 15);
+        if late {
+            stand(&mut h, OFF_SECS);
+            assert!(!notes.run(0).on());
+        }
+        let ask = ActionMsg::Team {
+            op: protocol::TEAM_OP_ACCEPT,
+            target: ID,
+        };
+        h.puppet_act(ask);
+        for _ in 0..3 * TICK_HZ {
+            if on(&h) == 2 {
+                break;
+            }
+            stand(&mut h, 1);
+        }
+        if !late {
+            stand(&mut h, 60);
+            // The run still on, they stay; nobody else came, and it is
+            // called off.
+            assert_eq!(on(&h), 2, "{:?} {}", notes.run(0), h.explain());
+            stand(&mut h, OFF_SECS - 60);
+        }
+        stand(&mut h, 5);
+        let left = if friend { 2 } else { 0 };
+        assert_eq!(on(&h), left, "{:?} {}", notes.run(0), h.explain());
+        assert_eq!(h.heap_ops, 0, "the frame path allocated");
+    }
+}
+
+/// A buddy (`--friend`) walks up to its friend and asks them onto its team.
+/// Whom it spares is left out of whom it looks for a fight among, and it once
+/// looked for its friend there too: it never asked.
+#[test]
+fn a_buddy_asks_its_friend_onto_its_team() {
+    let wallet = protocol::Address([0x11; protocol::ADDRESS_BYTES]);
+    let key = server::store::PlayerKey::new(&wallet.to_hex());
+    let mind = Mind::inline(Scripted::default(), MindConfig::default()).unwrap();
+    let opts = server::explorer::SurvivorOpts {
+        friend: Some(wallet),
+        ..Default::default()
+    };
+    let mut h = Harness::with_opts(false, common::clearing(3), mind, opts);
+    for core in [&mut h.shard, &mut h.replay] {
+        assert!(core.connect(STRANGER_SLOT, STRANGER));
+        core.tag_join(STRANGER_SLOT, STRANGER, key.as_ref());
+    }
+    h.until(2, |_| false);
+    (h.puppet_id, h.puppet_slot) = (STRANGER, STRANGER_SLOT);
+    let start = feet(&h);
+    let by = [start[0] + 8.0, start[1]];
+    let mates = |h: &Harness| h.shard.teams.team_of(STRANGER).len();
+    for _ in 0..90 {
+        for _ in 0..TICK_HZ {
+            h.puppet_at(by[0], by[1], 0, Default::default(), false);
+            h.step();
+        }
+        h.puppet_act(ActionMsg::Team {
+            op: protocol::TEAM_OP_ACCEPT,
+            target: ID,
+        });
+        if mates(&h) == 2 {
+            break;
+        }
+    }
+    assert_eq!(mates(&h), 2, "{}", h.explain());
+    assert_eq!(h.heap_ops, 0, "the frame path allocated");
+}
+
+/// A person who strikes one of the crew is remembered for it: no run takes
+/// them, whoever they ask.
+#[test]
+fn a_person_who_strikes_a_guard_is_off_its_crews_runs() {
+    let (mut h, home, board) = a_talking_guard();
+    let notes = board.notes();
+    h.with_stranger();
+    (h.puppet_id, h.puppet_slot) = (STRANGER, STRANGER_SLOT);
+    let bat = common::stack(&common::content(), "item.bat");
+    h.puppet_at(home[0], home[1] - 6.0, 0, bat, false);
+    h.step();
+    let key = server::agent::company::who(h.bot.core().unwrap(), STRANGER);
+    assert!(notes.welcome(key, h.tick));
+    // From behind it is nobody's blow until the guard has turned to see.
+    for _ in 0..30 * TICK_HZ {
+        h.puppet_step(bat);
+        h.step();
+        if !notes.welcome(key, h.tick) {
+            break;
+        }
+    }
+    assert!(!notes.welcome(key, h.tick), "{:?}", notes.recall(key));
     assert_eq!(h.heap_ops, 0, "the frame path allocated");
 }

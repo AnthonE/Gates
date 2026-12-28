@@ -115,7 +115,7 @@ fn at(world: &WorldId, spot: &sim_core::spot::Spot) -> Option<Vec3> {
     let (x, _, z) = sim_core::spot::world(&world.haven, spot)?;
     Some(Vec3::new(
         x,
-        sim_core::terrain::ground(world.seed, &world.haven, x, z),
+        sim_core::terrain::ground_lid(world.seed, &world.haven, x, z),
         z,
     ))
 }

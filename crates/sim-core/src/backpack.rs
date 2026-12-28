@@ -105,6 +105,10 @@ pub const MAX_BODY_DROPS: usize = 4;
 /// The tag is what makes it a carcass anyone may cut (`may_loot`), and the
 /// wire draws it as a body (`protocol::BAG_KIND_BODY`).
 pub const CORPSE_OWNER: u32 = crate::limits::MOB_ID_TAG | 0x7FFF_FFFF;
+/// The owner of a crate the island was told about (`beacon.rs`): tagged like
+/// [`CORPSE_OWNER`], so anyone may empty it and nobody may put into it. The
+/// wire draws it as a crate (`protocol::BAG_KIND_CRATE`).
+pub const SUPPLY_OWNER: u32 = crate::limits::MOB_ID_TAG | 0x7FFF_FFFE;
 /// A corpse's swing volume as `melee::carcass_entry` takes it: a body
 /// lying in any direction from its middle, so half its length as the
 /// radius, and twice the lying lift as the height it halves.

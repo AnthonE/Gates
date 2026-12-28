@@ -251,6 +251,7 @@ pub fn stream(
     mut materials: ResMut<Assets<StandardMaterial>>,
     draw_watched: Res<DrawWatched>,
     sea: Option<Res<super::water::Sea>>,
+    crown: Option<Res<super::crown::Crown>>,
 ) {
     // Nothing is drawn until the rig has loaded. A body spawned before it
     // would get no scene and no player, and the bind below only ever runs on
@@ -301,7 +302,10 @@ pub fn stream(
         // A dead body is drawn as its corpse, the `BAG_KIND_BODY` bag the
         // death laid down (`structures::stream`), which falls, is butchered
         // and goes; the player's own record would be a second body on it.
-        if rs.dead {
+        // A body the crown took goes up with it, and out of sight.
+        let taken = crown.as_ref().and_then(|c| c.lift(id));
+        rs.airborne |= taken.is_some();
+        if rs.dead || taken == Some(f32::INFINITY) {
             if let Some(live) = store.live.remove(&id) {
                 commands.entity(live.entity).despawn();
             }
@@ -323,7 +327,7 @@ pub fn stream(
             .as_deref()
             .map_or(0.0, |sea| sea.swimmer_ride(rs.x, rs.y, rs.z));
         let ride = if rs.airborne { ride } else { ride.max(-lift) };
-        let pos = feet + Vec3::Y * (lift + ride);
+        let pos = feet + Vec3::Y * (lift + ride + taken.unwrap_or(0.0));
         // The wire has carried yaw since the first snapshot and nothing ever
         // read it: bodies faced +Z no matter where they were looking or
         // walking. A capsule hid that; a figure with a face cannot.
@@ -340,6 +344,7 @@ pub fn stream(
             Some(yaw) => super::anim::sit_pose(pos, yaw),
             None => super::anim::root_pose(pos, facing, asleep),
         };
+        let climbing = rs.airborne && taken.is_none() && super::anim::at_ladder(core, feet);
         match known {
             Some(entity) => {
                 if let Ok((_, mut t, mut anim)) = q.get_mut(entity) {
@@ -361,6 +366,7 @@ pub fn stream(
                     // its owner leaves the death screen, so without it a
                     // killed player is drawn standing at idle.
                     anim.airborne = rs.airborne;
+                    anim.climbing = climbing;
                     anim.crouched = rs.crouched;
                     anim.seated = seat_yaw.is_some();
                     anim.facing = seat_yaw.unwrap_or(wire_yaw_to_radians(rs.yaw));
@@ -417,6 +423,7 @@ pub fn stream(
             None => {
                 let mut anim = BodyAnim {
                     airborne: rs.airborne,
+                    climbing,
                     crouched: rs.crouched,
                     seated: seat_yaw.is_some(),
                     facing: seat_yaw.unwrap_or(wire_yaw_to_radians(rs.yaw)),

@@ -90,7 +90,7 @@ pub fn cliff_relief(
     if slope <= RELIEF_SLOPE_LO || y < SEA_LEVEL {
         return 0.0;
     }
-    let sweep = terrain::site_sweep(haven, x, z);
+    let sweep = terrain::site_sweep(haven, x, z).max(crate::lab::sweep(&haven.marks, x, z));
     if sweep >= 1.0 {
         return 0.0;
     }
@@ -161,6 +161,25 @@ pub fn stencil_relief(
     (y + r).clamp(lo, hi) - y
 }
 
+/// The ground a mesh of pitch `step` samples. A lattice too coarse to draw a
+/// lab's pit draws the lid it was cut under: one vertex down it pulled the
+/// ground round the host into a crater, seen from everywhere.
+#[inline]
+pub fn mesh_ground(
+    lat: &mut terrain::Lattice,
+    seed: u64,
+    haven: &terrain::Haven,
+    x: f32,
+    z: f32,
+    step: f32,
+) -> f32 {
+    if step > 2.0 {
+        terrain::ground_lid_memo(lat, seed, haven, x, z)
+    } else {
+        terrain::ground_memo(lat, seed, haven, x, z)
+    }
+}
+
 /// The drawn ground at a vertex of a mesh of pitch `step`: the sim's height
 /// plus [`stencil_relief`].
 ///
@@ -176,7 +195,14 @@ pub fn drawn_y(
     step: f32,
 ) -> f32 {
     let mut g = |i: i32, j: i32| {
-        terrain::ground_memo(lat, seed, haven, x + i as f32 * step, z + j as f32 * step)
+        mesh_ground(
+            lat,
+            seed,
+            haven,
+            x + i as f32 * step,
+            z + j as f32 * step,
+            step,
+        )
     };
     let y = g(0, 0);
     if relief_slope(g(1, 0), g(-1, 0), g(0, 1), g(0, -1), step) <= RELIEF_SLOPE_LO {
@@ -375,7 +401,7 @@ fn skin_mask(haven: &terrain::Haven, x: f32, z: f32, gentlest: f32) -> f32 {
     if t <= 0.0 || terrain::in_haven(haven, x, z) {
         return 0.0;
     }
-    let sweep = terrain::site_sweep(haven, x, z);
+    let sweep = terrain::site_sweep(haven, x, z).max(crate::lab::sweep(&haven.marks, x, z));
     if sweep >= 1.0 {
         return 0.0;
     }
@@ -456,6 +482,11 @@ pub fn surface(
 ) -> f32 {
     let c = &mut *occ.cache;
     let (x0, z0) = (floor_i32(x), floor_i32(z));
+    // The test just below, read from the shard's bits where it was made
+    // before.
+    if c.gentle_quad(seed, x0, z0) {
+        return c.ground(seed, haven, x, z);
+    }
     let q = [
         c.coarse(seed, haven, x0, z0),
         c.coarse(seed, haven, x0 + 1, z0),

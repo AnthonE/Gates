@@ -69,9 +69,9 @@ use sim_core::world::{
     EV_WEAK_MARK, EV_WOUNDED, STRUCT_DEPLOY_BIT,
 };
 use sim_core::world::{
-    EV_ARC_DID, EV_ARC_REFUSED, EV_EXTRACTED, EV_GAVE, EV_MECH_SOLVED, EV_NODE_STAGE, EV_PAID,
-    EV_PLANT, EV_PLANT_GONE, EV_SLOTS, EV_SLOTS_REFUSED, EV_WHEEL_BET, EV_WHEEL_PAID,
-    EV_WHEEL_REFUSED, EV_WHEEL_SPIN, EV_WIRE, EV_WORK, PAID_DONE, PAID_SHORT,
+    EV_ARC_DID, EV_ARC_REFUSED, EV_BAG_GIVEN, EV_EXTRACTED, EV_GAVE, EV_HEALED, EV_MECH_SOLVED,
+    EV_NODE_STAGE, EV_PAID, EV_PLANT, EV_PLANT_GONE, EV_SLOTS, EV_SLOTS_REFUSED, EV_WHEEL_BET,
+    EV_WHEEL_PAID, EV_WHEEL_REFUSED, EV_WHEEL_SPIN, EV_WIRE, EV_WORK, PAID_DONE, PAID_SHORT,
 };
 
 /// A piece row's baked maximum hp, or 0 if the row is past the table.
@@ -154,6 +154,13 @@ fn crew_vital_due(tick: u64, slot: usize) -> bool {
     let phase = slot as u64 * sim_core::deploy::CREW_VITAL_TICKS / CREW_VITAL_SLOTS;
     (tick + phase).is_multiple_of(sim_core::deploy::CREW_VITAL_TICKS)
 }
+
+/// How often each connection is asked whose ground it stands on, in ticks
+/// (0.2 s), on a phase of its own.
+const CLAIM_TICKS: u64 = 6;
+
+/// How long after a `/kill` the next one waits: 60 s.
+const KILL_WAIT_TICKS: u64 = 60 * sim_core::limits::TICK_HZ as u64;
 
 /// Priority accumulator v0 weights (NETCODE.md §3): players w=100; the
 /// distance falloff half-scale is 32 m. Other classes land with their
@@ -262,6 +269,11 @@ pub struct ShardCore {
     /// ([`Self::note_pace_backlog`]). Added to each connection's ack age
     /// bound, which quinn's round trip cannot see.
     pace_slack: (u16, u64),
+    /// The tick each world slot's gun may be reported from afar again
+    /// ([`GUN_REPORT_TICKS`]).
+    report_from: [u64; MAX_PLAYERS],
+    /// The tick each world slot's body can `/kill` again ([`KILL_WAIT_TICKS`]).
+    kill_at: [u64; MAX_PLAYERS],
     /// Joins/leaves queued between ticks (accept/cleanup driven). Overflow
     /// policy: refuse — the caller retries next tick.
     ///
@@ -414,6 +426,10 @@ pub struct ShardCore {
     /// leaves, the seat stops receiving anything, and the accept loop closes
     /// it with `REFUSE_WATCH_ENDED` on its next sweep.
     watching: [Option<Seat>; MAX_SPECTATORS],
+    /// Box keys of the shops a deploy walk has sent to a client far from
+    /// them: what a removal has to reach everyone for. At most the vending
+    /// machines standing, since a removal takes its key.
+    shops_told: Vec<u32>,
     /// The trust ledger's sink (`trustlog.rs`), drained once per tick.
     /// `Tap::off()` unless the shard installed a log.
     pub trust: crate::trustlog::Tap,
@@ -478,12 +494,21 @@ pub struct ShardCore {
     cheats: crate::cheat::Checks,
     /// The cheat checks' sight-line memo (`terrain::Lattice`).
     cheat_lat: Box<sim_core::terrain::Lattice>,
+    /// The newest flags, named, for an admin's `/suspects`; the anomaly log
+    /// keeps them all. Not sim state.
+    suspects: crate::cheat::Suspects,
     /// Every team and waiting invite (`team.rs`, wire v108). Not sim state.
     pub teams: crate::team::Teams,
     /// Per slot, the tick from which it is owed the standings' join lines.
     standings_tell: [u64; MAX_PLAYERS],
     /// Lines owed to everyone by the next chat pump.
     standings_say: Vec<String>,
+    /// How much of the wipe's last sky is out: 1 the storm, 2 the night too
+    /// ([`Self::close_sky`]).
+    last_sky: u8,
+    /// `dev_finale` put the finale's hour where it is ([`Self::stage_finale`]),
+    /// so the wipe clock leaves it alone.
+    finale_staged: bool,
     /// The act at the last look, 0 before the first: an act turning over
     /// is told to everyone.
     standings_act: u8,
@@ -527,6 +552,11 @@ const MINUTE_WALK_M: f32 = 5.0;
 /// Every standings board, one bit each (`protocol::STANDING_BOARDS`).
 const STANDINGS_ALL: u8 = (1 << protocol::STANDING_BOARDS) - 1;
 const _: () = assert!(crate::standings::TOP == protocol::STANDING_TOP);
+// A name content accepts is one the arc's rows can carry.
+const _: () = assert!(content::bake::WORK_NAME_BYTES == protocol::WORK_NAME_BYTES);
+const _: () = assert!(content::bake::UNLOCK_NAME_BYTES == protocol::UNLOCK_NAME_BYTES);
+/// The first of the night, per mille of the day (`limits::DAY_PORTION`).
+const NIGHTFALL_PM: u16 = (sim_core::limits::DAY_PORTION * 1000.0) as u16;
 const _: () = assert!(crate::standings::BOARD_LAST + 1 == protocol::STANDING_BOARDS);
 
 /// One spectator seat's sim-side state.
@@ -557,6 +587,9 @@ const _: () = assert!(MAX_PLAYERS < NO_SEAT as usize);
 /// nest: a listener moving between bands cannot narrow the place by
 /// overlapping two grids, and every far report names the coarsest cell.
 const REPORT_FAR_Q_M: [i64; 4] = [32, 64, 128, 256];
+/// Ticks between one shooter's far gun reports: five a second still sounds
+/// like automatic fire, and a rifle's every round would fill the event lane.
+const GUN_REPORT_TICKS: u64 = 6;
 // Inside the class-S radius a report is the metre, whatever its reach.
 const _: () = assert!(
     GUN_REPORT_CM > interest::PIECE_INTEREST_CM && BLAST_REPORT_CM > interest::PIECE_INTEREST_CM
@@ -621,6 +654,7 @@ fn team_only(bytes: &[u8]) -> bool {
     match protocol::decode_event(bytes) {
         Ok(protocol::EventMsg::Chat { channel, .. }) => channel == protocol::Channel::Team,
         Ok(protocol::EventMsg::Caption(c)) => c.channel == protocol::Channel::Team,
+        Ok(protocol::EventMsg::TeamPins { .. }) => true,
         _ => false,
     }
 }
@@ -1086,6 +1120,8 @@ impl ShardCore {
             world: World::with_haven(seed, haven),
             clients: clients.into_boxed_slice(),
             pace_slack: (0, 0),
+            report_from: [0; MAX_PLAYERS],
+            kill_at: [0; MAX_PLAYERS],
             queued: vec![Command::Leave { id: 0 }; MAX_COMMANDS_PER_TICK].into_boxed_slice(),
             queued_len: 0,
             cmd_buf: vec![Command::Leave { id: 0 }; MAX_COMMANDS_PER_TICK].into_boxed_slice(),
@@ -1121,6 +1157,7 @@ impl ShardCore {
             evicted: EvictMemo::new(),
             evict_ids: EvictIds::default(),
             watching: [None; MAX_SPECTATORS],
+            shops_told: Vec::with_capacity(sim_core::limits::MAX_SHOPS),
             trust: crate::trustlog::Tap::off(),
             play: crate::playlog::Tap::off(),
             wipe: crate::wipe::Clock::off(),
@@ -1137,6 +1174,7 @@ impl ShardCore {
             achievements: crate::achievements::Achievements::off(),
             cheats: crate::cheat::Checks::new(),
             cheat_lat: Box::new(sim_core::terrain::Lattice::new()),
+            suspects: crate::cheat::Suspects::new(),
             gifts: crate::gifts::Gifts::off(),
             mints: crate::mints::Mints::off(),
             online: crate::online::Online::off(),
@@ -1148,6 +1186,8 @@ impl ShardCore {
             teams: crate::team::Teams::default(),
             standings_tell: [0; MAX_PLAYERS],
             standings_say: Vec::new(),
+            last_sky: 0,
+            finale_staged: false,
             standings_act: 0,
             standings_freeze_said: false,
             standings_owed: [0; MAX_PLAYERS],
@@ -1193,6 +1233,96 @@ impl ShardCore {
                 self.wipe_fired = Some(blueprints);
             }
         }
+        self.close_sky(now);
+        self.keep_finale(now);
+    }
+
+    /// The world tick the schedule's own wipe falls on, by the wall clock. An
+    /// admin's `/wipe` has no finale, as it has no sky.
+    fn wipe_tick(&self, now: u64) -> Option<u64> {
+        let p = self.wipe.next().filter(|p| !p.by_admin)?;
+        let left = p.at.saturating_sub(now);
+        Some(self.world.tick + left * sim_core::limits::TICK_HZ as u64)
+    }
+
+    /// Give the finale its hour for this wipe, at boot, before the first
+    /// tick. Without a schedule it keeps the hour content wrote.
+    pub fn post_finale(&mut self, now: u64) {
+        if let Some(at) = self.wipe_tick(now) {
+            self.world.works_def.end_at(at);
+        }
+    }
+
+    /// Hold the finale to the wipe: a shard that stalls drops ticks, and a
+    /// week of them would put its hour past the shutdown. Moved only by a
+    /// drift of two sweeps, as a command, and every client told its new hour.
+    /// One that had its hour gets another only for a wipe over an hour off
+    /// (`/wipe` put the old one off, then `cancel`), so a clock that slips in
+    /// the last seconds never wakes it twice.
+    fn keep_finale(&mut self, now: u64) {
+        use sim_core::works::{finale_tick, WORKS_PERIOD_TICKS};
+        let (Some(at), false) = (self.wipe_tick(now), self.finale_staged) else {
+            return;
+        };
+        let Some((_, d)) = self.world.works_def.finale() else {
+            return;
+        };
+        let hour = finale_tick(at);
+        let moved = if self.world.tick < d.fallback_at {
+            hour.abs_diff(d.fallback_at) > WORKS_PERIOD_TICKS
+        } else {
+            hour > self.world.tick + 3_600 * sim_core::limits::TICK_HZ as u64
+        };
+        if moved && self.queue(Command::WipeAt { tick: at }) {
+            for c in self.clients.iter_mut() {
+                c.work_cursor = 0;
+            }
+        }
+    }
+
+    /// `dev_finale` (`config.rs`): the finale opens now, fed or not, and has
+    /// its hour `secs` from now, as if the wipe followed it.
+    pub fn stage_finale(&mut self, fed: bool, secs: u32) {
+        let tick = self.world.tick;
+        let wc = &mut self.world.works_def;
+        let Some((k, _)) = wc.finale() else {
+            return;
+        };
+        let hz = sim_core::limits::TICK_HZ as u64;
+        wc.end_at(tick + secs as u64 * hz + sim_core::works::LAST_LEAD_TICKS);
+        let d = &mut wc.defs[k];
+        d.set_window(d.fallback_at, d.fallback_at.saturating_sub(tick));
+        let mut w = sim_core::works::Work::default();
+        if fed {
+            w.got = d.inputs.map(|i| i.need);
+        }
+        self.world.works.w[k] = w;
+        self.finale_staged = true;
+    }
+
+    /// The last minutes of a scheduled wipe: the sky closes over the island,
+    /// then the light goes. The schedule's own wipe only, since `/wipe
+    /// cancel` could not hand the sky back. A full command buffer is tried
+    /// again next second, and a shard restarted inside the window says it
+    /// again over the same sky.
+    fn close_sky(&mut self, now: u64) {
+        use crate::wipe::{LAST_NIGHT_S, LAST_STORM_S};
+        use sim_core::weather::{KEEP_TIME, KEEP_WEATHER, STORM};
+        let Some(p) = self.wipe.next().filter(|p| !p.by_admin) else {
+            return;
+        };
+        let left = p.at.saturating_sub(now);
+        if left <= LAST_STORM_S && self.last_sky == 0 && self.queue_env(STORM, KEEP_TIME) {
+            self.last_sky = 1;
+            self.standings_say
+                .push("the sky is closing over the island".into());
+        }
+        if left <= LAST_NIGHT_S && self.last_sky == 1 && self.queue_env(KEEP_WEATHER, NIGHTFALL_PM)
+        {
+            self.last_sky = 2;
+            self.standings_say
+                .push("the last night on this island".into());
+        }
     }
 
     /// The wipe that came due, once: `Some(blueprints)`.
@@ -1229,7 +1359,7 @@ impl ShardCore {
     /// their body (`admin::brain_line`), or why there is none.
     fn brain_answer(&self, who: u32) -> String {
         let w = &self.world;
-        let Some(me) = w.players.iter().find(|p| p.active && p.id == who) else {
+        let Some(me) = Self::world_slot_of(w, who).map(|s| &w.players[s]) else {
             return "no body to measure from".to_string();
         };
         let (mx, mz) = (
@@ -1260,20 +1390,17 @@ impl ShardCore {
         crate::admin::brain_line(slot, m, target, d2.sqrt(), w.tick)
     }
 
-    /// An admin verb's answer, said to the asker alone as a `[server]` line.
+    /// The shard's answer to one player, as a `[server]` line. A player's name
+    /// or wallet in any line of its own goes through `client_core::named::mark_name`,
+    /// which is what hides it in streamer mode.
     fn answer(
         &mut self,
         to: usize,
-        mut line: String,
+        line: String,
         stats: &ShardStats,
         send: &mut impl FnMut(Lane, usize, &[u8]) -> bool,
     ) {
-        // On a character boundary: `truncate` mid-character panics.
-        let mut cut = line.len().min(protocol::ChatText::CAP);
-        while !line.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        line.truncate(cut);
+        let line = crate::admin::cut(&line, protocol::ChatText::CAP);
         if let Some(text) = protocol::ChatText::sanitize(line.as_bytes()) {
             let line = crate::admin::server_line(&text);
             self.say_server(Some(to), &line, stats, send);
@@ -1622,6 +1749,7 @@ impl ShardCore {
             .count() as u32;
         self.companion.send(ToWeb::Snap(Snap {
             tick: self.world.tick,
+            day_tick: sim_core::weather::day_tick(self.world.tick, &self.world.env),
             players,
             people,
             bases,
@@ -1835,10 +1963,16 @@ impl ShardCore {
             match ev.code {
                 EV_GAVE => {
                     self.note_played(ev.a);
+                    // What the finale takes scores nothing: the last day
+                    // moves no board.
+                    if self.is_finale(ev.b & 0xffff) {
+                        continue;
+                    }
                     if let Some((k, l)) = self.standing_who(ev.a) {
                         self.standings.gave(&k, &l, (ev.b >> 16) as u16, ev.c);
                     }
                 }
+                EV_WORK if self.is_finale(ev.a) => self.note_crown(ev),
                 // The exchange opening, lighting or going to embers moves
                 // everyone's way out.
                 EV_WORK if Some(ev.a as usize) == self.exchange() => {
@@ -1929,7 +2063,7 @@ impl ShardCore {
         // A craft the sim queued (it took the inputs) plays the minute; a
         // queued craft says nothing, so it is the command a live body sent
         // with no refusal beside it. Its units landing later
-        // (`EV_CRAFT_DONE`) do not: four jobs of slow crafts would play
+        // (`EV_CRAFT_DONE`) do not: a queue of slow crafts would play
         // hours of minutes for a body that walked away.
         for i in 0..n {
             let Command::Craft { id, .. } = self.cmd_buf[i] else {
@@ -1945,7 +2079,8 @@ impl ShardCore {
     }
 
     /// This tick's aims, shots and hits through the cheat checks
-    /// (`cheat.rs`); a flag is a `suspect` line in the anomaly log, named.
+    /// (`cheat.rs`); a flag is a `suspect` line in the anomaly log, named,
+    /// and a row in the ring an admin's `/suspects` reads.
     fn note_cheats(&mut self, ops: &mut Ops<'_>) {
         use crate::anomaly::{Kind, Record};
         let tick = self.world.tick;
@@ -1974,10 +2109,13 @@ impl ShardCore {
         }
         let agents = &agents[..n_agents];
         let exempt = |id: u32| agents.contains(&id);
+        let world = &self.world;
+        let suspects = &mut self.suspects;
         self.cheats.tick(
             tick,
-            &self.world.players,
-            self.world.events.entries(),
+            &world.players,
+            world.events.entries(),
+            |id| world.player_slot(id),
             exempt,
             |a, b| teams.mates(a, b),
             |from, to| ground.hidden(from, to),
@@ -1985,12 +2123,13 @@ impl ShardCore {
                 let name = tags
                     .iter()
                     .find(|t| t.id == f.who)
-                    .map_or("", |t| t.name.as_str());
+                    .map_or(protocol::Name::EMPTY, |t| t.name);
                 ops.log.push(
                     Record::new(tick, Kind::Suspect, f.check as u16, f.who)
                         .with(f.a, f.b, f.c)
-                        .note(name.as_bytes()),
+                        .note(name.as_str().as_bytes()),
                 );
+                suspects.push(tick, f, name);
             },
         );
     }
@@ -2108,7 +2247,8 @@ impl ShardCore {
         let slot = self.achievements.sweep_next();
         if self.clients[slot].connected && self.achievements.tracks(slot) {
             let id = self.clients[slot].id;
-            if let Some(p) = self.world.players.iter().find(|p| p.active && p.id == id) {
+            if let Some(w) = Self::world_slot_of(&self.world, id) {
+                let p = &self.world.players[w];
                 self.achievements.swept(slot, &p.inv, &p.worn, p.glyphs);
             }
         }
@@ -2134,11 +2274,10 @@ impl ShardCore {
 
     /// Where a body stands, in quanta (`(0, 0)` when there is none).
     fn play_at(&self, id: u32) -> (i32, i32) {
-        self.world
-            .players
-            .iter()
-            .find(|p| p.active && p.id == id)
-            .map_or((0, 0), |p| (p.body.qx, p.body.qz))
+        Self::world_slot_of(&self.world, id).map_or((0, 0), |w| {
+            let b = &self.world.players[w].body;
+            (b.qx, b.qz)
+        })
     }
 
     /// This tick's events into the play log (`playlog.rs`): a line for each
@@ -2295,7 +2434,12 @@ impl ShardCore {
                     Some((What::Slots, ev.a, ev.b >> 8, ev.b & 0xff, ev.c >> 12))
                 }
                 EV_PAID => Some((What::Paid, ev.a, ev.b, ev.c, 0)),
-                EV_WORK => Some((What::Work, ev.c, ev.a, ev.b, 0)),
+                // A convoy's `c` is its code and its road, nobody's id.
+                EV_WORK => {
+                    let convoy = ev.b == sim_core::works::WORK_EV_CONVOY;
+                    let who = if convoy { 0 } else { ev.c };
+                    Some((What::Work, who, ev.a, ev.b, 0))
+                }
                 EV_MECH_SOLVED => Some((What::Solved, ev.b, ev.a, 0, 0)),
                 EV_ARC_DID => Some((What::Arc, ev.a, ev.b, ev.c >> 8, 0)),
                 EV_WOUNDED => {
@@ -2568,6 +2712,127 @@ impl ShardCore {
         }
     }
 
+    /// Whether work `k` is the wipe's finale.
+    fn is_finale(&self, k: u32) -> bool {
+        let wc = &self.world.works_def;
+        wc.get(k as usize).is_some_and(|d| d.is_finale())
+    }
+
+    /// The finale: who fed the last of it, worth a deed and no points, and at
+    /// its hour what went. Said to everyone and scored on no board, so
+    /// nothing done on the last day moves a placing or a payout.
+    fn note_crown(&mut self, ev: sim_core::world::SimEvent) {
+        use sim_core::works::{WORK_EV_COUNTDOWN, WORK_EV_EMBERS, WORK_EV_LIT};
+        let k = ev.a as usize;
+        match ev.b {
+            WORK_EV_COUNTDOWN => {
+                if let Some((key, l)) = self.standing_who(ev.c) {
+                    let name = self.work_names.get(k).map_or("the finale", |n| n.as_str());
+                    let what = format!("fed {name}");
+                    self.standings.deed(&key, &l, 0, Some(&what));
+                }
+            }
+            WORK_EV_LIT => {
+                let ends = self.world.works_def.get(k).is_some_and(|d| d.ends);
+                let (mut crown, aboard) = self.crown_record(k);
+                let lines = Self::crown_lines(&crown, ends);
+                self.standings_say.extend(lines);
+                if ends {
+                    for id in aboard {
+                        if let Some(slot) = self.client_slot_of(id) {
+                            self.achievements.took(slot);
+                        }
+                    }
+                } else {
+                    (crown.count, crown.took) = (0, Vec::new());
+                }
+                self.standings.set_crown(crown);
+            }
+            WORK_EV_EMBERS => {
+                self.standings_say
+                    .push("NOTHING WENT. The crown was not fed".into());
+                self.standings.set_crown(Default::default());
+            }
+            _ => {}
+        }
+    }
+
+    /// The crown went: who is on it, people before agents, and who fed it
+    /// most, as chat says it and the hall keeps it; and the ids up there.
+    fn crown_record(&self, k: usize) -> (crate::standings::Crown, Vec<u32>) {
+        use crate::standings::MAX_CROWN;
+        use sim_core::movement::{POS_XZ_Q, POS_Y_Q};
+        let z = &self.world.haven.ziggurat;
+        let mut aboard: Vec<(bool, u32)> = self
+            .world
+            .players
+            .iter()
+            .filter(|p| p.active && !p.sleeping && !p.dead && !p.wounded)
+            .filter(|p| {
+                let (x, wz) = (p.body.qx as f32 * POS_XZ_Q, p.body.qz as f32 * POS_XZ_Q);
+                sim_core::monument::on_crown(z, x, p.body.qy as f32 * POS_Y_Q, wz)
+            })
+            .map(|p| {
+                let slot = self.client_slot_of(p.id);
+                (slot.is_some_and(|s| self.standings_agent[s]), p.id)
+            })
+            .collect();
+        aboard.sort_unstable();
+        let name = |id: u32| {
+            let (key, name) = self.standing_who(id)?;
+            let label = match (name.is_empty(), self.standings.label_of(&key)) {
+                (false, _) => name,
+                (true, Some(l)) if !l.is_empty() => l.to_string(),
+                _ => crate::standings::short_label(&key),
+            };
+            Some((key, label))
+        };
+        let mut fed: Vec<sim_core::works::Credit> = self.world.works.w[k].credits.to_vec();
+        fed.sort_by_key(|c| core::cmp::Reverse(c.points));
+        let crown = crate::standings::Crown {
+            went: true,
+            count: aboard.len() as u32,
+            took: aboard
+                .iter()
+                .filter_map(|&(_, id)| name(id))
+                .take(MAX_CROWN)
+                .collect(),
+            fed: fed
+                .iter()
+                .filter(|c| c.points > 0)
+                .filter_map(|c| name(c.id).map(|(k, l)| (k, u64::from(c.points), l)))
+                .take(MAX_CROWN)
+                .collect(),
+        };
+        (crown, aboard.into_iter().map(|(_, id)| id).collect())
+    }
+
+    /// The crown's hour in chat. On an island that goes on after it (`ends`
+    /// false), nobody is taken.
+    fn crown_lines(crown: &crate::standings::Crown, ends: bool) -> Vec<String> {
+        use client_core::named::mark_name;
+        const FED: usize = 5;
+        let names: Vec<String> = crown.took.iter().map(|(_, l)| mark_name(l)).collect();
+        let more = crown.count as usize - names.len();
+        let mut lines = match (crown.count, ends) {
+            (0, _) => vec!["IT WENT EMPTY".to_string()],
+            (_, true) => crate::wipe::roll("IT WENT. It took", &names, more),
+            (_, false) => crate::wipe::roll("IT WENT. Up there:", &names, more),
+        };
+        let fed = crown.fed.iter().take(FED).map(|(_, _, l)| mark_name(l));
+        let fed: Vec<String> = fed.collect();
+        if !fed.is_empty() {
+            lines.extend(crate::wipe::roll("fed most by", &fed, 0));
+        }
+        lines
+    }
+
+    /// What the stone and THE TRADER say of the last crown, from the hall:
+    /// once at boot, and again when an admin blanks a name.
+    pub fn tell_last_crown(&mut self) {
+        (self.arc_text.last, self.arc_text.last_crown) = self.standings.hall.crown_words();
+    }
+
     /// The exchange's work index: the work whose floor opens extraction.
     fn exchange(&self) -> Option<usize> {
         let wc = &self.world.works_def;
@@ -2687,13 +2952,25 @@ impl ShardCore {
     ) {
         let tick = self.world.tick;
         let act = self.world.works.act(&self.world.works_def);
-        if self.standings_act != 0 && act > self.standings_act {
-            self.standings_say.push(format!(
-                "ACT {}: the works wake",
-                ["I", "II", "III", "IV"][(act as usize).clamp(1, 4) - 1]
-            ));
-            self.standings_say
-                .push("what you give them counts: /top".into());
+        // A finale open under a shut Gate (`dev_finale`) is an act nobody
+        // reached.
+        let gate = self.world.works.gate_open(&self.world.works_def);
+        let told = act < sim_core::works::ACT_FINALE || gate;
+        if self.standings_act != 0 && act > self.standings_act && told {
+            use sim_core::works::{ACT_FINALE, ACT_GATE};
+            self.standings_say.push(
+                match act {
+                    ACT_FINALE.. => "ACT IV: the steel doors are open",
+                    ACT_GATE => "ACT III: the ring's terminal has woken",
+                    _ => "ACT II: the works wake",
+                }
+                .into(),
+            );
+            // The doors take no deposits.
+            if act <= ACT_GATE {
+                self.standings_say
+                    .push("what you give them counts: /top".into());
+            }
         }
         self.standings_act = act;
         let every = 2 * 3_600 * sim_core::limits::TICK_HZ as u64;
@@ -3580,6 +3857,9 @@ impl ShardCore {
         }
         self.keys[slot] = None;
         self.clients[slot].connected = false;
+        // Marks are kept only while their owner plays.
+        self.clients[slot].pins = protocol::PinSet::NONE;
+        self.clients[slot].pending_pins = None;
         self.last_saved[slot] = PlayerSave::EMPTY;
         self.achievements.leave(slot);
         save.map(|s| (id, s))
@@ -4106,6 +4386,29 @@ impl ShardCore {
                         slot,
                         skin,
                     },
+                    ActionMsg::RepairItem { slot } => Command::RepairItem { id: c.id, slot },
+                    // Rust's assign list is the team: a bag goes only to a
+                    // teammate, and teams are the shard's (`team.rs`), so the
+                    // check is here, before the command is minted. The WAL
+                    // records the command, so a replay needs no team. One to
+                    // anybody else is dropped, as a stale button press is.
+                    ActionMsg::BagGive {
+                        cx,
+                        cz,
+                        level,
+                        target,
+                    } => {
+                        if !self.teams.mates(c.id, target) {
+                            continue;
+                        }
+                        Command::GiveBag {
+                            id: c.id,
+                            cx,
+                            cz,
+                            level,
+                            target,
+                        }
+                    }
                     // Answered by the accept loop before it reaches this
                     // ring (`net.rs` `action_reader_task`); one that got
                     // here anyway asks the sim for nothing.
@@ -4117,7 +4420,18 @@ impl ShardCore {
                         c.pending_team = Some((op, target));
                         continue;
                     }
-                    ActionMsg::CraftCancel { index } => Command::CraftCancel { id: c.id, index },
+                    // Map marks for the team (v157), on their own clock
+                    // (`pace::Kind::Pins`): relayed after the tick, on the
+                    // shard, and never seen by the sim, the WAL or the hash.
+                    ActionMsg::Pins(set) => {
+                        c.pending_pins = Some(set);
+                        continue;
+                    }
+                    ActionMsg::CraftCancel { index, recipe } => Command::CraftCancel {
+                        id: c.id,
+                        index,
+                        recipe,
+                    },
                     ActionMsg::CraftFastTrack { index, recipe } => Command::CraftFastTrack {
                         id: c.id,
                         index,
@@ -4544,6 +4858,7 @@ impl ShardCore {
             };
             self.pump_chat(stats, ops, &mut bare, &mut mirrored);
             self.route_events(stats, &mut mirrored);
+            self.close_shops(stats, &mut mirrored);
         }
         // A seat that lost a mirrored copy (its ring was full) or whose
         // target's facts the sim itself dropped re-walks the world and is
@@ -4870,11 +5185,8 @@ impl ShardCore {
                 return;
             }
             if !back {
-                let in_town = self
-                    .world
-                    .players
-                    .iter()
-                    .find(|p| p.active && p.id == who)
+                let in_town = Self::world_slot_of(&self.world, who)
+                    .map(|w| &self.world.players[w])
                     .is_some_and(|p| {
                         sim_core::town::safe(
                             &self.world.haven.town,
@@ -4906,6 +5218,33 @@ impl ShardCore {
             }
             ops.log
                 .push(Record::new(tick, Kind::AdminAct, admin::verb_of(&cmd), who));
+            return;
+        }
+
+        // `/kill` is everybody's: the way out of a body that is stuck. The
+        // wait keeps it from being a teleport between beds, and it is the
+        // body's: a reconnect finds it still running.
+        if let AdminCmd::Kill = cmd {
+            let body = self
+                .live_wslot(from_slot)
+                .filter(|&w| !self.world.players[w].dead);
+            let wait = body.map_or(0, |w| self.kill_at[w].saturating_sub(tick));
+            let no = if body.is_none() {
+                "you are already down for good".into()
+            } else if wait > 0 {
+                format!(
+                    "you can do that again in {} s",
+                    wait.div_ceil(sim_core::limits::TICK_HZ as u64)
+                )
+            } else if !self.queue(Command::Suicide { id: who }) {
+                "not now: try again".into()
+            } else {
+                if let Some(w) = body {
+                    self.kill_at[w] = tick + KILL_WAIT_TICKS;
+                }
+                return;
+            };
+            self.answer(from_slot, no, stats, send);
             return;
         }
 
@@ -4951,16 +5290,16 @@ impl ShardCore {
                     return;
                 };
                 let act = if ban {
-                    // The wallet, not the id: an id is meaningless after a
-                    // reconnect, which is the whole point of a ban.
-                    let Some(key) = self.keys[slot] else {
-                        ops.log.push(
-                            Record::new(tick, Kind::AdminRefused, verb, who).with(id as i64, 0, 0),
-                        );
-                        self.answer(from_slot, admin::no_wallet_line(id), stats, send);
-                        return;
-                    };
-                    AdminAct::Ban { by: who, id, key }
+                    match self.keys[slot] {
+                        // The wallet, not the id: an id is meaningless
+                        // after a reconnect, which is the whole point of a
+                        // ban.
+                        Some(key) => AdminAct::Ban { by: who, id, key },
+                        // A guest has none: the accept loop bans the
+                        // address it joined from, which only it knows
+                        // (`admin::GuestBans`), and answers how it went.
+                        None => AdminAct::BanGuest { by: who, id },
+                    }
                 } else {
                     AdminAct::Kick { by: who, id }
                 };
@@ -4993,6 +5332,18 @@ impl ShardCore {
                 }
                 let _ = self.banned.remove_prefix(&prefix);
                 logged = logged.note(prefix.as_bytes());
+            }
+            AdminCmd::UnbanGuests => {
+                // The address bans are the accept loop's alone; it says
+                // how many it lifted.
+                let act = AdminAct::UnbanGuests { by: who };
+                if !ops.admin_tx.as_mut().is_some_and(|tx| tx.push(act).is_ok()) {
+                    ops.log
+                        .push(Record::new(tick, Kind::AdminRefused, verb, who).note(b"guests"));
+                    self.answer(from_slot, admin::RING_FULL_LINE.into(), stats, send);
+                    return;
+                }
+                logged = logged.note(b"guests");
             }
             AdminCmd::Say { text } => {
                 // The house's line, marked and sent from `from = 0` — an
@@ -5103,6 +5454,16 @@ impl ShardCore {
             AdminCmd::SaveNow => {
                 *ops.save_now = true;
             }
+            AdminCmd::HallBlank { name } => {
+                let name = String::from_utf8_lossy(name.as_bytes()).into_owned();
+                let done = self.standings.hall_blank(&name);
+                self.tell_last_crown();
+                logged = logged
+                    .with(done.as_ref().map_or(-1, |&n| n as i64), 0, 0)
+                    .note(name.as_bytes());
+                let line = admin::hall_blank_line(&name, &done);
+                self.answer(from_slot, line, stats, send);
+            }
             AdminCmd::Brain => {
                 let line = self.brain_answer(who);
                 self.answer(from_slot, line, stats, send);
@@ -5117,11 +5478,29 @@ impl ShardCore {
                 }
                 self.answer(from_slot, format!("{n} on:{line}"), stats, send);
             }
+            AdminCmd::Suspects => {
+                // The window's flags, newest first, a line each, to the
+                // admin alone: evidence to go and watch (`/tp <id>`), and
+                // the log's `suspect` lines hold the rest.
+                let lines: Vec<String> = self
+                    .suspects
+                    .recent(tick)
+                    .map(|s| admin::suspect_line(s, tick))
+                    .collect();
+                logged = logged.with(lines.len() as i64, 0, 0);
+                if lines.is_empty() {
+                    self.answer(from_slot, admin::no_suspects_line(), stats, send);
+                }
+                for line in lines {
+                    self.answer(from_slot, line, stats, send);
+                }
+            }
             // Handled above, before the allowlist.
             AdminCmd::Bug { .. }
             | AdminCmd::WipeWhen
             | AdminCmd::Top
             | AdminCmd::Achievements
+            | AdminCmd::Kill
             | AdminCmd::Team { .. }
             | AdminCmd::Lang { .. }
             | AdminCmd::LangWhat
@@ -5427,6 +5806,7 @@ impl ShardCore {
         send: &mut impl FnMut(Lane, usize, &[u8]) -> bool,
     ) {
         self.route_events(stats, send);
+        self.close_shops(stats, send);
         for slot in 0..MAX_PLAYERS {
             if self.clients[slot].connected {
                 self.drip_client(slot, stats, send);
@@ -6353,12 +6733,8 @@ impl ShardCore {
                     // keeps `born` and `died` (`World::die`), so "alive for"
                     // is the sim's clock and not a guess the client could
                     // make.
-                    let corpse = self
-                        .world
-                        .players
-                        .iter()
-                        .find(|p| p.active && p.id == ev.a)
-                        .copied();
+                    let corpse =
+                        Self::world_slot_of(&self.world, ev.a).map(|w| self.world.players[w]);
                     let (cause, item, range_cm, alive_s) = corpse
                         .map(|p| {
                             (
@@ -6511,6 +6887,62 @@ impl ShardCore {
                         encode_event_recovered(ev.b as u16, ev.c as u16, &mut self.ev_buf)
                     };
                     match enc {
+                        Ok(len) => {
+                            if send(Lane::Event, slot, &self.ev_buf[..len]) {
+                                ShardStats::bump(&stats.ev_sent);
+                            } else {
+                                self.clients[slot].ev_resync();
+                                ShardStats::bump(&stats.ev_resyncs);
+                            }
+                        }
+                        Err(_) => ShardStats::bump(&stats.encode_range_errors),
+                    }
+                }
+                EV_HEALED => {
+                    // To its two players and nobody else: the one healed
+                    // reads who healed them and with what, the healer whom
+                    // (their spend is `EV_CONSUMED`). A lost one is a line
+                    // never drawn — the hp bar still moves — so the resync
+                    // is all it owes.
+                    let len = match protocol::encode_event_healed(
+                        ev.b,
+                        ev.a,
+                        ev.c as u16,
+                        &mut self.ev_buf,
+                    ) {
+                        Ok(len) => len,
+                        Err(_) => {
+                            ShardStats::bump(&stats.encode_range_errors);
+                            continue;
+                        }
+                    };
+                    for who in [ev.a, ev.b] {
+                        let Some(slot) = self.client_slot_of(who) else {
+                            continue; // that player left this tick
+                        };
+                        if send(Lane::Event, slot, &self.ev_buf[..len]) {
+                            ShardStats::bump(&stats.ev_sent);
+                        } else {
+                            self.clients[slot].ev_resync();
+                            ShardStats::bump(&stats.ev_resyncs);
+                        }
+                    }
+                }
+                EV_BAG_GIVEN => {
+                    // A bag changed hands: both owners' lists moved, so the
+                    // drip owes each of them (and their seats) the whole
+                    // list again — the giver's map loses the bed and the
+                    // receiver's death screen gains it.
+                    self.owe_bags(ev.a);
+                    self.owe_bags(ev.b);
+                    // And the receiver is told who gave it, own-fact: the
+                    // list alone shows a bed and not a friend. Asleep or
+                    // away there is no client to tell; the list is theirs
+                    // at the next join either way.
+                    let Some(slot) = self.client_slot_of(ev.b) else {
+                        continue;
+                    };
+                    match protocol::encode_event_bag_given(ev.a, &mut self.ev_buf) {
                         Ok(len) => {
                             if send(Lane::Event, slot, &self.ev_buf[..len]) {
                                 ShardStats::bump(&stats.ev_sent);
@@ -6926,9 +7358,15 @@ impl ShardCore {
                     // A gun is heard past the interest set (v113): out to
                     // `GUN_REPORT_CM` a client that holds no body for the
                     // shooter is told a gun went off, and where (snapped,
-                    // past the class-S radius: `ShardCore::reports`).
+                    // past the class-S radius: `ShardCore::reports`). A
+                    // silenced one is not (`world::SHOT_QUIET`).
                     let report = match sh {
-                        Some(w) if protocol::shot_is_instant(speed) => {
+                        Some(w)
+                            if protocol::shot_is_gun(speed, drop)
+                                && !protocol::shot_is_quiet(speed, drop)
+                                && self.world.tick >= self.report_from[w] =>
+                        {
+                            self.report_from[w] = self.world.tick + GUN_REPORT_TICKS;
                             let b = self.world.players[w].body;
                             Self::reports(REPORT_GUN, b.qx, b.qy, b.qz)
                         }
@@ -7381,6 +7819,14 @@ impl ShardCore {
                             .find(cx, cz, level, loc)
                             .map(|r| (r.cx, r.cz)),
                     };
+                    // A shop told to clients far from it (`shops_told`) goes
+                    // from every map at once.
+                    let key = sim_core::deploy::box_key(cx, cz, level, loc);
+                    let shop = (!piece)
+                        .then(|| self.shops_told.iter().position(|&k| k == key))
+                        .flatten()
+                        .map(|i| self.shops_told.swap_remove(i))
+                        .is_some();
                     match encode_event_removed(piece, cx, cz, level, loc, &mut self.ev_buf) {
                         Ok(len) => {
                             for slot in 0..MAX_PLAYERS {
@@ -7393,6 +7839,7 @@ impl ShardCore {
                                 // `drop_deploy` names the owner in `c`.
                                 let own = !piece && ev.c == self.clients[slot].id;
                                 if !own
+                                    && !shop
                                     && tile
                                         .is_some_and(|(x, z)| !self.clients[slot].holds_tile(x, z))
                                 {
@@ -7920,8 +8367,8 @@ impl ShardCore {
         }
     }
 
-    /// The tick's team verbs (`team.rs`), then, once a second, the bodies
-    /// that left the world leave their teams.
+    /// The tick's team verbs (`team.rs`) and map marks, then, once a
+    /// second, the bodies that left the world leave their teams.
     fn pump_teams(
         &mut self,
         stats: &ShardStats,
@@ -7930,6 +8377,12 @@ impl ShardCore {
         for slot in 0..MAX_PLAYERS {
             if let Some((op, target)) = self.clients[slot].pending_team.take() {
                 self.team_op(slot, op, target, stats, send);
+            }
+        }
+        // After the verbs, so a set goes to the team as it stands now.
+        for slot in 0..MAX_PLAYERS {
+            if let Some(pins) = self.clients[slot].pending_pins.take() {
+                self.relay_pins(slot, &pins, stats, send);
             }
         }
         let tick = self.world.tick;
@@ -7943,6 +8396,124 @@ impl ShardCore {
                     || clients.iter().any(|c| c.connected && c.id == id)
             });
         }
+        // A kept set ends with its owner's team (a leave, a kick, the last
+        // one out, a prune): the client sends nothing while it has no team,
+        // so it could never correct a set kept past that, and the next team
+        // starts from none of theirs.
+        for slot in 0..MAX_PLAYERS {
+            let c = &self.clients[slot];
+            if c.pins.n > 0 && self.teams.team_of(c.id).is_empty() {
+                self.clients[slot].pins = protocol::PinSet::NONE;
+            }
+        }
+    }
+
+    /// Connection `slot`'s map marks to each teammate connected now, and
+    /// nobody else (v157, Rust's team markers): encoded once, on the bare
+    /// `send`, so a spectator watching a mate never sees them (`fan_out`'s
+    /// confidence rule; `team_only` says so too). The set is kept on the
+    /// connection while it has a team, for a mate who joins or comes onto
+    /// the team later (`drip_team_pins`); one sent with no team goes nowhere
+    /// and is not kept (`pump_teams` drops a kept set when the team ends).
+    /// A ring that refuses is owed the set again: the drip sends a kept set
+    /// with marks in it.
+    fn relay_pins(
+        &mut self,
+        slot: usize,
+        pins: &protocol::PinSet,
+        stats: &ShardStats,
+        send: &mut impl FnMut(Lane, usize, &[u8]) -> bool,
+    ) {
+        if !self.clients[slot].connected {
+            return;
+        }
+        self.clients[slot].pins = *pins;
+        let from = self.clients[slot].id;
+        let mates = self.teams.team_of(from);
+        if mates.is_empty() {
+            self.clients[slot].pins = protocol::PinSet::NONE;
+            return;
+        }
+        let len = match protocol::encode_event_team_pins(from, pins, &mut self.ev_buf) {
+            Ok(len) => len,
+            Err(_) => {
+                ShardStats::bump(&stats.encode_range_errors);
+                return;
+            }
+        };
+        for to in 0..MAX_PLAYERS {
+            let c = &self.clients[to];
+            if to == slot || !c.connected || c.id == from || !mates.contains(&c.id) {
+                continue;
+            }
+            let told = &mut self.clients[to].pins_told;
+            if send(Lane::Event, to, &self.ev_buf[..len]) {
+                ShardStats::bump(&stats.ev_sent);
+                if !told.contains(&from) {
+                    let at = told.iter().position(|&id| id == 0).unwrap_or(0);
+                    told[at] = from;
+                }
+            } else {
+                ShardStats::bump(&stats.chat_undelivered);
+                for id in told.iter_mut().filter(|id| **id == from) {
+                    *id = 0;
+                }
+            }
+        }
+    }
+
+    /// The kept marks (`relay_pins`) of each mate connection `slot`'s team
+    /// view shows who it has not been sent yet: a joiner sees its mates'
+    /// marks, and they see its, without anyone changing a mark. Read off
+    /// the view the client holds, so a set never names a mate before the
+    /// view that shows them, and an empty set is not sent (there is nothing
+    /// to show). A mate who left the view is forgotten, so coming back onto
+    /// the team sends their marks again. `false` stops the drip for the
+    /// tick.
+    fn drip_team_pins(
+        &mut self,
+        slot: usize,
+        stats: &ShardStats,
+        send: &mut impl FnMut(Lane, usize, &[u8]) -> bool,
+    ) -> bool {
+        let me = self.clients[slot].id;
+        let Some(view) = self.clients[slot].last_team else {
+            return true;
+        };
+        let members = view.members();
+        for id in self.clients[slot].pins_told.iter_mut() {
+            if *id != 0 && !members.iter().any(|m| m.id == *id) {
+                *id = 0;
+            }
+        }
+        for m in members {
+            if m.id == 0 || m.id == me || self.clients[slot].pins_told.contains(&m.id) {
+                continue;
+            }
+            // A mate asleep keeps no marks here: told, so the search runs
+            // once a member and not every tick. Their next session is a
+            // new id or sends its own set.
+            let pins = (0..MAX_PLAYERS)
+                .find(|&s| self.clients[s].connected && self.clients[s].id == m.id)
+                .map_or(protocol::PinSet::NONE, |s| self.clients[s].pins);
+            if pins.n > 0 {
+                let len = match protocol::encode_event_team_pins(m.id, &pins, &mut self.ev_buf) {
+                    Ok(len) => len,
+                    Err(_) => {
+                        ShardStats::bump(&stats.encode_range_errors);
+                        continue;
+                    }
+                };
+                if !send(Lane::Event, slot, &self.ev_buf[..len]) {
+                    return false;
+                }
+                ShardStats::bump(&stats.ev_sent);
+            }
+            let told = &mut self.clients[slot].pins_told;
+            let at = told.iter().position(|&id| id == 0).unwrap_or(0);
+            told[at] = m.id;
+        }
+        true
     }
 
     /// One team verb from connection `slot`, from the action lane or a
@@ -8044,6 +8615,58 @@ impl ShardCore {
             Err(_) => ShardStats::bump(&stats.encode_range_errors),
         }
         true
+    }
+
+    /// A shop sent to clients far from it (`shops_told`) that has nothing for
+    /// sale any more goes from their maps, as one taken down does. Whoever
+    /// owns it or stands by it holds the machine itself and keeps it.
+    fn close_shops(
+        &mut self,
+        stats: &ShardStats,
+        send: &mut impl FnMut(Lane, usize, &[u8]) -> bool,
+    ) {
+        let mut i = 0;
+        while let Some(&key) = self.shops_told.get(i) {
+            let (cx, cz, level, loc) = sim_core::deploy::box_addr(key);
+            let rec = self.world.deploys.find(cx, cz, level, loc).copied();
+            if rec.is_some_and(|r| self.for_sale(&r).is_some()) {
+                i += 1;
+                continue;
+            }
+            self.shops_told.swap_remove(i);
+            // One taken down has said so already.
+            let Some(rec) = rec else { continue };
+            let Ok(len) = encode_event_removed(false, cx, cz, level, loc, &mut self.ev_buf) else {
+                ShardStats::bump(&stats.encode_range_errors);
+                continue;
+            };
+            for slot in 0..MAX_PLAYERS {
+                let c = &self.clients[slot];
+                let near =
+                    interest::deploy_in_interest(c.piece_anchor_cm, c.id, &rec, &self.world.pieces);
+                if !c.connected || !c.piece_anchor_valid || near {
+                    continue;
+                }
+                if send(Lane::Event, slot, &self.ev_buf[..len]) {
+                    ShardStats::bump(&stats.ev_sent);
+                } else {
+                    self.clients[slot].ev_resync();
+                    ShardStats::bump(&stats.ev_resyncs);
+                }
+            }
+        }
+    }
+
+    /// The box key of a vending machine with something for sale, `None` for
+    /// anything else.
+    fn for_sale(&self, rec: &DeployRec) -> Option<u32> {
+        let arch = self.world.deploy.defs.get(rec.row as usize)?.arch;
+        if arch != sim_core::deploy::ARCH_VENDING {
+            return None;
+        }
+        let key = sim_core::deploy::box_key(rec.cx, rec.cz, rec.level, rec.loc);
+        let offers = self.world.deploys.shops().offers(key);
+        offers.iter().any(|o| o.live()).then_some(key)
     }
 
     /// A piece or deployable at build cell `(cx, cz)` went to connection
@@ -8165,7 +8788,9 @@ impl ShardCore {
         if !self.drip_standing(slot, stats, send) || !self.drip_bank(slot, stats, send) {
             return;
         }
-        if slot < MAX_PLAYERS && !self.drip_team(slot, stats, send) {
+        if slot < MAX_PLAYERS
+            && (!self.drip_team(slot, stats, send) || !self.drip_team_pins(slot, stats, send))
+        {
             return;
         }
         let assist = self.live_wslot(slot).map_or((0, 0, 0), |wslot| {
@@ -8246,6 +8871,63 @@ impl ShardCore {
             }
         }
 
+        // Whose ground the body stands on (wire v159), when it moves: what
+        // the BUILDING BLOCKED chip says. A dead body keeps its last answer.
+        if (self.world.tick + slot as u64).is_multiple_of(CLAIM_TICKS) {
+            let here = self
+                .live_wslot(slot)
+                .filter(|&w| !self.world.players[w].dead)
+                .map(|w| {
+                    let b = self.world.players[w].body;
+                    self.world.deploys.claim_at(
+                        b.qx as f32 * sim_core::movement::POS_XZ_Q,
+                        b.qz as f32 * sim_core::movement::POS_XZ_Q,
+                        self.clients[slot].id,
+                    )
+                });
+            if let Some((yours, blocked)) = here {
+                if self.clients[slot].last_claim != here {
+                    match protocol::encode_event_claim(yours, blocked, &mut self.ev_buf) {
+                        Ok(len) => {
+                            if send(Lane::Event, slot, &self.ev_buf[..len]) {
+                                self.clients[slot].last_claim = here;
+                                ShardStats::bump(&stats.ev_sent);
+                            } else {
+                                return;
+                            }
+                        }
+                        Err(_) => ShardStats::bump(&stats.encode_range_errors),
+                    }
+                }
+            }
+            // The hearth this client holds a reading of is no longer its
+            // own: the crew was cleared by another hand, or it came down.
+            // An empty `Stock` takes the reading back, and the mark the map
+            // draws off it; the crew vital may then name another.
+            let c = &self.clients[slot];
+            let lost = c.stock_hearth.filter(|&at| {
+                !self
+                    .world
+                    .deploys
+                    .hearths()
+                    .iter()
+                    .any(|h| (h.cx, h.cz, h.level) == at && h.crew.contains(c.id))
+            });
+            if let Some((cx, cz, level)) = lost {
+                match encode_event_stock(cx, cz, level, &[], &mut self.ev_buf) {
+                    Ok(len) => {
+                        if send(Lane::Event, slot, &self.ev_buf[..len]) {
+                            self.clients[slot].stock_hearth = None;
+                            ShardStats::bump(&stats.ev_sent);
+                        } else {
+                            return;
+                        }
+                    }
+                    Err(_) => ShardStats::bump(&stats.encode_range_errors),
+                }
+            }
+        }
+
         // THE GATE's respawn point (wire v92), for the death screen: 0 while
         // locked, else the tick it is next free (1 when it never rested).
         if let Some(wslot) = self.live_wslot(slot) {
@@ -8279,6 +8961,31 @@ impl ShardCore {
                 Ok(len) => {
                     if send(Lane::Event, slot, &self.ev_buf[..len]) {
                         self.clients[slot].last_env = Some(env);
+                        ShardStats::bump(&stats.ev_sent);
+                    } else {
+                        return;
+                    }
+                }
+                Err(_) => ShardStats::bump(&stats.encode_range_errors),
+            }
+        }
+
+        // What the island has been told of (`sim_core::beacon`), a slot when
+        // it differs: a joiner hears of a crate already down.
+        for index in 0..sim_core::limits::MAX_BEACONS {
+            let b = protocol::WireBeacon::of(&self.world.beacons.b[index]);
+            let cold = match b {
+                None if index == sim_core::beacon::BEACON_COFFER => self.world.coffer_cold(),
+                _ => 0,
+            };
+            let now = (b, cold);
+            if self.clients[slot].last_beacons[index] == Some(now) {
+                continue;
+            }
+            match protocol::encode_event_beacon(index as u8, b.as_ref(), cold, &mut self.ev_buf) {
+                Ok(len) => {
+                    if send(Lane::Event, slot, &self.ev_buf[..len]) {
+                        self.clients[slot].last_beacons[index] = Some(now);
                         ShardStats::bump(&stats.ev_sent);
                     } else {
                         return;
@@ -8395,8 +9102,11 @@ impl ShardCore {
         // Phased by slot, so a full shard pays at most one bill a tick. A
         // full ring skips one push; the next is ten seconds off. A seat runs
         // it against its target's body and id, as it runs every drip.
+        //
+        // A client that holds no hearth's reading is told one of its own
+        // from anywhere, once: the map marks it.
         if crew_vital_due(self.world.tick, slot) {
-            let hi = self.live_wslot(slot).and_then(|w| {
+            let here = self.live_wslot(slot).and_then(|w| {
                 let b = self.world.players[w].body;
                 let (x, z) = (
                     b.qx as f32 * sim_core::movement::POS_XZ_Q,
@@ -8408,6 +9118,11 @@ impl ShardCore {
                 self.world
                     .deploys
                     .crew_hearth_at(x, z, c.id, c.stock_hearth)
+            });
+            let c = &self.clients[slot];
+            let hi = here.or_else(|| {
+                let mut all = self.world.deploys.hearths().iter();
+                all.position(|h| c.stock_hearth.is_none() && h.crew.contains(c.id))
             });
             let stock = hi.and_then(|hi| self.encode_stock(hi, stats).map(|len| (hi, len)));
             if let Some((hi, len)) = stock {
@@ -8550,6 +9265,11 @@ impl ShardCore {
                     got: w.got,
                     mine: w.points_of(id),
                     unlocks: self.world.works.unlocks,
+                    lights_at: if w.state == sim_core::works::WORK_COUNTDOWN {
+                        w.lit_at
+                    } else {
+                        0
+                    },
                 };
                 if self.clients[slot].last_works[k] == Some(seen) {
                     continue;
@@ -8717,8 +9437,13 @@ impl ShardCore {
                 Err(_) => ShardStats::bump(&stats.encode_range_errors),
             }
         }
+        // This connection's own body: the slot `interest_for` settled, else
+        // the lookup.
+        let own = self
+            .live_wslot(slot)
+            .or_else(|| Self::world_slot_of(&self.world, self.clients[slot].id));
         // The glyphs this player reads, whenever the mask moves.
-        if let Some(wslot) = Self::world_slot_of(&self.world, self.clients[slot].id) {
+        if let Some(wslot) = own {
             let mask = self.world.players[wslot].glyphs;
             if self.clients[slot].last_glyphs != Some(mask) {
                 match protocol::encode_event_glyphs(mask, &mut self.ev_buf) {
@@ -8753,7 +9478,7 @@ impl ShardCore {
 
         // What this player owns, whenever the sim's copy moves (a join's
         // first read, a refresh, a new session's reset to none).
-        if let Some(wslot) = Self::world_slot_of(&self.world, self.clients[slot].id) {
+        if let Some(wslot) = own {
             let owned = self.world.players[wslot].skins;
             if self.clients[slot].last_skins != Some(owned) {
                 match protocol::encode_event_skins_owned(&owned, &mut self.ev_buf) {
@@ -9257,8 +9982,8 @@ impl ShardCore {
         // the cursor only needs clamping; aimed from the same anchor, so a
         // joiner pays for the deployables it landed beside. The one
         // difference is the owner's exemption (`interest::
-        // owned_in_interest`): a client's own beds and hearths are always
-        // owed, because its map draws them wherever it stands.
+        // owned_in_interest`): a client's own deployables are always owed,
+        // because its map draws its beds wherever it stands.
         let c = &self.clients[slot];
         let deploys = self.world.deploys.entries();
         let anchor = c.piece_anchor_cm;
@@ -9286,7 +10011,14 @@ impl ShardCore {
             for src in deploys[owed - window..owed].iter().rev() {
                 scanned += 1;
                 if !interest::deploy_in_interest(anchor, viewer, src, &self.world.pieces) {
-                    continue;
+                    // A shop is on everybody's map (`ui::map`), from
+                    // anywhere: at most `MAX_SHOPS` extra records.
+                    let Some(key) = self.for_sale(src) else {
+                        continue;
+                    };
+                    if !self.shops_told.contains(&key) {
+                        self.shops_told.push(key);
+                    }
                 }
                 let dst = &mut wire[n];
                 *dst = *src;
@@ -9325,8 +10057,8 @@ impl ShardCore {
             // a record the anchor sent. The owner's exemption walks its own
             // from anywhere, and marking those tiles would hand it every
             // removal around them: a cheap bed beside a base would be a raid
-            // radar on it. Its own removals reach it by id instead
-            // (`route_events`).
+            // radar on it. Its own removals reach it by id instead, and a
+            // far shop's by `shops_told` (`route_events`).
             for d in &wire[..n] {
                 let (x, z) = interest::deploy_cell(d, &self.world.pieces);
                 if interest::point_in_interest(anchor, interest::cell_cm(x, z)) {
@@ -10155,9 +10887,12 @@ impl ShardCore {
     }
 
     /// Resolve the world slot player `id` landed in (join order is
-    /// deterministic but not slot-aligned with connections).
+    /// deterministic but not slot-aligned with connections). Asked per
+    /// client, per swing, shot and heard deed every tick, so it goes through
+    /// the sim's id → slot hint (`World::player_slot`) instead of a scan of
+    /// all `MAX_PLAYERS` bodies, one cache line each.
     fn world_slot_of(world: &World, id: u32) -> Option<usize> {
-        world.players.iter().position(|p| p.active && p.id == id)
+        world.player_slot(id)
     }
 
     /// Does connection `slot`'s class-D interest array describe this tick?
@@ -10402,6 +11137,12 @@ impl ShardCore {
         level: u8,
         loc: u8,
     ) -> Option<(u32, (i64, i64))> {
+        // A lab's seal stands nowhere near its address (`lab::seal_addr`).
+        if let Some(at) = sim_core::lab::seal_of(deploy, (cx, cz, level, loc))
+            .and_then(|k| sim_core::lab::seal_at(&self.world.haven.marks, k))
+        {
+            return Some((0, ((at.x * 100.0) as i64, (at.z * 100.0) as i64)));
+        }
         if deploy {
             if let Some(d) = self.world.deploys.find(cx, cz, level, loc) {
                 let (x, z) = interest::deploy_cell(d, &self.world.pieces);
@@ -10458,6 +11199,30 @@ impl ShardCore {
     /// at 512 clustered bodies this pass was 63 % of a tick on one core.
     fn update_all_interest(&mut self, live: &[bool; MAX_SPECTATORS], stats: &ShardStats) {
         let world = &self.world;
+        // Which side of the rock each body is on (`lab::layer`), once for
+        // every connection.
+        let mut layers = [sim_core::lab::OPEN; MAX_PLAYERS + MAX_MOBS];
+        let marks = &world.haven.marks;
+        let layer = |b: &sim_core::movement::Body| {
+            use sim_core::movement::{POS_XZ_Q, POS_Y_Q};
+            sim_core::lab::layer(
+                marks,
+                b.qx as f32 * POS_XZ_Q,
+                b.qy as f32 * POS_Y_Q,
+                b.qz as f32 * POS_XZ_Q,
+            )
+        };
+        for (l, p) in layers.iter_mut().zip(world.players.iter()) {
+            if p.active {
+                *l = layer(&p.body);
+            }
+        }
+        for (l, m) in layers[MAX_PLAYERS..].iter_mut().zip(world.mobs.m.iter()) {
+            if m.alive {
+                *l = layer(&m.body);
+            }
+        }
+        let layers = &layers;
         let connected = self.clients[..MAX_PLAYERS]
             .iter()
             .filter(|c| c.connected)
@@ -10472,7 +11237,7 @@ impl ShardCore {
         let (players, seats) = self.clients.split_at_mut(MAX_PLAYERS);
         if threads <= 1 {
             for c in players.iter_mut().filter(|c| c.connected) {
-                Self::interest_for(world, c, stats);
+                Self::interest_for(world, layers, c, stats);
             }
         } else {
             let chunk = MAX_PLAYERS.div_ceil(threads);
@@ -10482,12 +11247,12 @@ impl ShardCore {
                 for part in parts {
                     sc.spawn(move || {
                         for c in part.iter_mut().filter(|c| c.connected) {
-                            Self::interest_for(world, c, stats);
+                            Self::interest_for(world, layers, c, stats);
                         }
                     });
                 }
                 for c in mine.into_iter().flatten().filter(|c| c.connected) {
-                    Self::interest_for(world, c, stats);
+                    Self::interest_for(world, layers, c, stats);
                 }
             });
         }
@@ -10496,12 +11261,17 @@ impl ShardCore {
         // does — `clients[seat].id` IS the target's id.
         for (i, &l) in live.iter().enumerate() {
             if l {
-                Self::interest_for(world, &mut seats[i], stats);
+                Self::interest_for(world, layers, &mut seats[i], stats);
             }
         }
     }
 
-    fn interest_for(world: &World, c: &mut ClientNetState, stats: &ShardStats) {
+    fn interest_for(
+        world: &World,
+        layers: &[u8; MAX_PLAYERS + MAX_MOBS],
+        c: &mut ClientNetState,
+        stats: &ShardStats,
+    ) {
         /// Packed candidate index: `< MAX_PLAYERS` is a world slot, above
         /// it a roster slot — `encode_snapshot`'s packing, for the reason
         /// it has one. Players and animals are ranked in **one** field
@@ -10512,6 +11282,10 @@ impl ShardCore {
         /// sparse shard's thresholds come out unbounded and every band
         /// decision falls through to distance — no special case needed.
         const ABSENT: i64 = i64::MAX;
+        /// The rank key of a body with a lab's rock between it and this one:
+        /// past every band, so one already shown leaves through the removals
+        /// (an absent candidate would never be), and before `ABSENT`.
+        const BURIED: i64 = ABSENT - 1;
 
         let settled = c.own_wslot != usize::MAX
             && world.players[c.own_wslot].active
@@ -10523,6 +11297,7 @@ impl ShardCore {
             }
         }
         let own = world.players[c.own_wslot].body;
+        let own_layer = layers[c.own_wslot];
         let mut overflow = false;
 
         // --- pass 1: measure, and settle what the rank has no say in.
@@ -10559,7 +11334,11 @@ impl ShardCore {
             }
             let dx = (p.body.qx - own.qx) as i64 * 3;
             let dz = (p.body.qz - own.qz) as i64 * 3;
-            *d2_out = dx * dx + dz * dz;
+            *d2_out = if sim_core::lab::apart(own_layer, layers[w]) {
+                BURIED
+            } else {
+                dx * dx + dz * dz
+            };
             ranked[n_ranked] = (*d2_out, w as u16);
             n_ranked += 1;
             n_near += usize::from(*d2_out <= AOI_EXIT_CM * AOI_EXIT_CM);
@@ -10593,6 +11372,8 @@ impl ShardCore {
             if s == sim_core::heli::HELI_SLOT {
                 d2 = (d2 / (sim_core::heli::HELI_AOI_SCALE * sim_core::heli::HELI_AOI_SCALE))
                     .min(AOI_ENTER_CM * AOI_ENTER_CM);
+            } else if sim_core::lab::apart(own_layer, layers[MAX_PLAYERS + s]) {
+                d2 = BURIED;
             }
             d2_of[MAX_PLAYERS + s] = d2;
             ranked[n_ranked] = (rank_d2(s, d2), (MAX_PLAYERS + s) as u16);
@@ -11278,8 +12059,9 @@ mod tests {
         core.world
             .events
             .push(EV_IMPACT, blast, me.qz as u32, me.qy as u32);
-        // A revolver: instantaneous (speed 0), its 50 m reach in decimetres.
-        core.world.events.push(EV_SHOT, PLAYER, 0, 500);
+        // A rifle round as shipped: it flies.
+        let round = |quiet| sim_core::world::shot_bullet_c(12_500, 10, 170_000, quiet);
+        core.world.events.push(EV_SHOT, PLAYER, 0, round(false));
         let mut sent: Vec<(usize, EventMsg)> = Vec::new();
         core.pump_events(&stats, &mut |lane, slot, bytes: &[u8]| {
             if lane == Lane::Event {
@@ -11325,6 +12107,20 @@ mod tests {
             [protocol::REPORT_BLAST],
             "a gun stops at 400 m"
         );
+
+        // Held down, one report a `GUN_REPORT_TICKS`; silenced, none.
+        let told = |core: &mut ShardCore, quiet: bool| {
+            core.world.tick(&[]);
+            core.world.events.push(EV_SHOT, PLAYER, 0, round(quiet));
+            pumped(core, &stats)
+                .iter()
+                .filter(|b| matches!(decode_event(b), Ok(EventMsg::Report { .. })))
+                .count()
+        };
+        let auto: Vec<usize> = (0..13).map(|_| told(&mut core, false)).collect();
+        assert_eq!(auto, [0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0]);
+        let quiet: usize = (0..13).map(|_| told(&mut core, true)).sum();
+        assert_eq!(quiet, 0, "a silenced gun is not reported");
     }
 
     /// A far report's band is no range ring on the source (`send_report`):
@@ -11368,6 +12164,55 @@ mod tests {
         assert_eq!(got, want, "a band edge sits on the source");
     }
 
+    /// A fuse on a lab's seal is told to whoever is by the seal, not to the
+    /// corner of the map its address names (`lab::seal_addr`).
+    #[test]
+    fn a_fuse_on_a_seal_is_heard_at_the_seal() {
+        use sim_core::lab;
+        const SHIPPED: u64 = 20_260_731;
+        let told = |far: bool| {
+            let stats = ShardStats::default();
+            let mut core = Box::new(ShardCore::new(SHIPPED));
+            assert!(core.connect(0, PLAYER));
+            core.tick_bare(&stats, |_, _, _| true);
+            let w = core.live_wslot(0).expect("joined");
+            let marks = core.world.haven.marks;
+            let k = (0..sim_core::limits::MAX_LABS)
+                .find(|&k| lab::seal_at(&marks, k).is_some())
+                .expect("a seal");
+            let (x, y, z) = lab::seal_at(&marks, k).unwrap().off(4.0, 0.0);
+            let (x, y, z) = if far { (6.0, 0.0, 6.0) } else { (x, y, z) };
+            core.world.players[w].body = sim_core::movement::Body {
+                qx: sim_core::movement::quant_xz(x),
+                qy: sim_core::movement::quant_y(y),
+                qz: sim_core::movement::quant_xz(z),
+                qvy: 0,
+                grounded: true,
+            };
+            for _ in 0..3 {
+                core.tick_bare(&stats, |_, _, _| true);
+            }
+            let (cx, cz, level, loc) = lab::seal_addr(k);
+            core.world.tick(&[]);
+            core.world.events.push(
+                EV_CHARGE_PLACED,
+                sim_core::gather::cell_key(cx, cz),
+                STRUCT_DEPLOY_BIT | u32::from(level) << 16 | u32::from(loc) << 8,
+                300,
+            );
+            let mut heard = false;
+            core.pump_events(&stats, &mut |lane, slot, bytes: &[u8]| {
+                heard |= lane == Lane::Event
+                    && slot == 0
+                    && matches!(decode_event(bytes), Ok(EventMsg::ChargePlaced { .. }));
+                true
+            });
+            heard
+        };
+        assert!(told(false), "the hall never heard the fuse");
+        assert!(!told(true), "told in the corner of the map");
+    }
+
     /// A core with one connected client, its join landed, and the event
     /// ring drained to empty so a test's injected event is the only sim
     /// event the next pump sees.
@@ -11380,6 +12225,288 @@ mod tests {
         core.world.tick(&[]);
         assert!(core.world.events.is_empty(), "ring quiet after setup");
         core
+    }
+
+    /// `/hall blank` through the chat lane: a stranger's changes nothing, and
+    /// an admin's takes the name off the stone at once.
+    #[test]
+    fn an_admin_blanks_a_name_on_the_stone() {
+        const ADMIN: &str = "0x00112233445566778899aabbccddeeff00112233";
+        const OTHER: &str = "0xffeeddccbbaa99887766554433221100ffeeddcc";
+        let dir = std::env::temp_dir().join(format!("gates-blank-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = dir.join("world.bin");
+        let hall = format!("crown\t1\t1\t2\ntook\t1\t{OTHER}\tRude Bob\ntook\t1\t{ADMIN}\tHAZEL\n");
+        std::fs::write(crate::standings::hall_path(&base), hall).unwrap();
+        let stats = std::sync::Arc::new(ShardStats::default());
+        let mut core = ShardCore::new(SEED);
+        core.standings = crate::standings::Standings::open(
+            Default::default(),
+            Default::default(),
+            Some(&base),
+            2,
+        );
+        core.tell_last_crown();
+        assert_eq!(core.arc_text.last_crown, "RUDEBOB HAZEL");
+        core.install_admins(crate::admin::Admins::parse(ADMIN).unwrap());
+        for (slot, key) in [ADMIN, OTHER].into_iter().enumerate() {
+            let id = protocol::player_id(1, slot);
+            let key = PlayerKey::new(key.as_bytes());
+            assert!(core.connect_as(slot, id, key, None).is_some());
+        }
+        core.tick_bare(&stats, |_, _, _| true);
+        let (tx, _rx) = rtrb::RingBuffer::new(64);
+        let mut log = crate::anomaly::Sink::new(tx, stats.clone());
+        for (slot, after) in [(1, "RUDEBOB HAZEL"), (0, "HAZEL AND 1 MORE")] {
+            core.push_chat(
+                slot,
+                ChatMsg {
+                    channel: protocol::Channel::Global,
+                    text: protocol::ChatText::sanitize(b"/hall blank rude bob").unwrap(),
+                },
+            );
+            let mut save_now = false;
+            let mut ops = Ops {
+                log: &mut log,
+                admin_tx: None,
+                admin_answers: None,
+                save_now: &mut save_now,
+            };
+            let mut said = String::new();
+            core.tick(&stats, &mut ops, |lane, _, bytes| {
+                if let (Lane::Event, Ok(EventMsg::Chat { text, .. })) = (lane, decode_event(bytes))
+                {
+                    said.push_str(&String::from_utf8_lossy(text.unmarked().as_bytes()));
+                }
+                true
+            });
+            assert_eq!(core.arc_text.last_crown, after);
+            assert_eq!(said.contains("rude bob blanked in 1 place"), slot == 0);
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Every line of the shard's own with a player in it marks the name, so
+    /// one that hides what is marked (streamer mode) shows none, and still
+    /// says the rest: the join lines, `/top`, the leaders, the crown's hour,
+    /// the wipe's last word and an admin's answers, off the wire.
+    #[test]
+    fn the_shards_lines_mark_every_name_in_them() {
+        use client_core::named::{unmark, with_names};
+        const ADMIN: &str = "0x00112233445566778899aabbccddeeff00112233";
+        const OTHER: &str = "0xffeeddccbbaa99887766554433221100ffeeddcc";
+        const NAMELESS: &str = "0xabcdef0123456789abcdef0123456789abcdef01";
+        let dir = std::env::temp_dir().join(format!("gates-marks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = dir.join("world.bin");
+        let hall = format!(
+            "podium\t1\t0\t1\t900\t{NAMELESS}\t\ncrown\t1\t1\t9\n\
+             took\t1\t{OTHER}\tQUILL\ntook\t1\t{NAMELESS}\tMARROW\n"
+        );
+        std::fs::write(crate::standings::hall_path(&base), hall).unwrap();
+        std::fs::write(crate::standings::last_path(&base), "wipe\t1\t10\n").unwrap();
+        let stats = std::sync::Arc::new(ShardStats::default());
+        let mut core = ShardCore::new(SEED);
+        core.standings = crate::standings::Standings::open(
+            Default::default(),
+            Default::default(),
+            Some(&base),
+            2,
+        );
+        core.install_admins(crate::admin::Admins::parse(ADMIN).unwrap());
+        let id = protocol::player_id(1, 0);
+        let key = PlayerKey::new(ADMIN.as_bytes());
+        assert!(core.connect_as(0, id, key, None).is_some());
+        core.tick_bare(&stats, |_, _, _| true);
+
+        core.standings.deed(OTHER, "QUILL", 1_200, None);
+        core.standings.rebuild();
+        core.standings_tell[0] = 1;
+        let long = |i| (format!("0x{i:040x}"), format!("TALLOW OF THE {i:02}"));
+        let crown = crate::standings::Crown {
+            went: true,
+            count: 20,
+            took: (0..16).map(long).collect(),
+            fed: vec![(OTHER.into(), 4, "QUILL".into())],
+        };
+        for ends in [true, false] {
+            core.standings_say
+                .extend(ShardCore::crown_lines(&crown, ends));
+        }
+        let last = core.standings.final_lines();
+        let leads = core.standings.leader_line(crate::standings::BOARD_ISLAND);
+        core.standings_say.extend(last);
+        core.standings_say.push(format!("leads: {leads}"));
+        let flag = crate::cheat::Flag {
+            who: 259,
+            check: crate::cheat::Check::Snap,
+            a: 5,
+            b: 12,
+            c: 41,
+        };
+        let name = protocol::Name::new("QUILL").unwrap();
+        core.suspects.push(core.world.tick, flag, name);
+
+        let (tx, _rx) = rtrb::RingBuffer::new(64);
+        let mut log = crate::anomaly::Sink::new(tx, stats.clone());
+        let mut lines: Vec<String> = Vec::new();
+        for typed in ["/top", "/suspects", "/hall blank marrow"] {
+            core.push_chat(
+                0,
+                ChatMsg {
+                    channel: protocol::Channel::Global,
+                    text: protocol::ChatText::sanitize(typed.as_bytes()).unwrap(),
+                },
+            );
+            let mut save_now = false;
+            let mut ops = Ops {
+                log: &mut log,
+                admin_tx: None,
+                admin_answers: None,
+                save_now: &mut save_now,
+            };
+            core.tick(&stats, &mut ops, |lane, _, bytes| {
+                if let (Lane::Event, Ok(EventMsg::Chat { from, text, .. })) =
+                    (lane, decode_event(bytes))
+                {
+                    assert_eq!(from, 0);
+                    lines.push(String::from_utf8(text.as_bytes().to_vec()).unwrap());
+                }
+                true
+            });
+        }
+        let prefix = &OTHER[..14];
+        let key = PlayerKey::new(OTHER.as_bytes()).unwrap();
+        let typed = protocol::admin::WalletPrefix::parse(prefix).unwrap();
+        lines.push(crate::admin::banned_line(259, &key));
+        lines.push(crate::admin::unban_line(&typed, &Ok(key)));
+        lines.push(crate::admin::unban_line(
+            &typed,
+            &Err(crate::admin::UnbanMiss::None),
+        ));
+
+        let hidden: Vec<String> = lines
+            .iter()
+            .map(|l| with_names(l, |_| "SOMEBODY".into()))
+            .collect();
+        let real = ["QUILL", "MARROW", "marrow", "TALLOW", "0xabcd", "ffeedd"];
+        for l in &hidden {
+            assert!(!real.iter().any(|n| l.contains(n)), "{l:?} names a player");
+        }
+        for want in [
+            "[server] wipe 1 went to SOMEBODY",
+            "[server] the crown took SOMEBODY, SOMEBODY and 7 more",
+            "[server] ISLAND SOMEBODY 1,200",
+            "[server] leads: ISLAND SOMEBODY 1,200",
+            "[server] island goes to SOMEBODY 1,200",
+            "[server] fed most by SOMEBODY",
+            "[server] #259 SOMEBODY snap 5/12 41deg 0s ago",
+            "[server] SOMEBODY blanked in 1 place",
+            "banned 259 (SOMEBODY)",
+        ] {
+            assert!(hidden.iter().any(|l| l == want), "{want:?} in {hidden:#?}");
+        }
+        // Nothing is lost to who may read them.
+        let plain = lines.iter().map(|l| unmark(l)).collect::<Vec<_>>();
+        for want in real {
+            assert!(
+                plain.iter().any(|l| l.contains(want)),
+                "{want} in {plain:?}"
+            );
+        }
+        for i in 0..16 {
+            let name = long(i).1;
+            assert_eq!(plain.iter().filter(|l| l.contains(&name)).count(), 2);
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `/suspects`: an admin hears the window's flags a line each, newest
+    /// first, or that there are none, and the act is logged; a stranger hears
+    /// nothing and the refusal is logged, as for `/kick`.
+    #[test]
+    fn suspects_answers_the_admin_alone_newest_first() {
+        use crate::anomaly::{Kind, Record};
+        use crate::cheat::{Check, Flag};
+        const ADMIN: &str = "0x00112233445566778899aabbccddeeff00112233";
+        const OTHER: &str = "0xffeeddccbbaa99887766554433221100ffeeddcc";
+        let stats = std::sync::Arc::new(ShardStats::default());
+        let mut core = ShardCore::new(SEED);
+        core.install_admins(crate::admin::Admins::parse(ADMIN).unwrap());
+        let key = |s: &str| PlayerKey::new(s.as_bytes()).unwrap();
+        let (me, them) = (protocol::player_id(1, 0), protocol::player_id(1, 1));
+        assert!(core.connect_as(0, me, Some(key(ADMIN)), None).is_some());
+        assert!(core.connect_as(1, them, Some(key(OTHER)), None).is_some());
+        core.tick_bare(&stats, |_, _, _| true);
+
+        let (tx, mut rx) = rtrb::RingBuffer::<Record>::new(64);
+        let mut log = crate::anomaly::Sink::new(tx, stats.clone());
+        let mut ask = |core: &mut ShardCore, slot: usize| -> Vec<(usize, String)> {
+            core.push_chat(
+                slot,
+                ChatMsg {
+                    channel: protocol::Channel::Global,
+                    text: protocol::ChatText::sanitize(b"/suspects").unwrap(),
+                },
+            );
+            let mut save_now = false;
+            let mut ops = Ops {
+                log: &mut log,
+                admin_tx: None,
+                admin_answers: None,
+                save_now: &mut save_now,
+            };
+            let mut heard = Vec::new();
+            core.tick(&stats, &mut ops, |lane, to, bytes| {
+                if let (Lane::Event, Ok(EventMsg::Chat { text, .. })) = (lane, decode_event(bytes))
+                {
+                    let text = String::from_utf8_lossy(text.unmarked().as_bytes()).into_owned();
+                    heard.push((to, text));
+                }
+                true
+            });
+            heard
+        };
+        let logged = |rx: &mut rtrb::Consumer<Record>| {
+            std::iter::from_fn(|| rx.pop().ok())
+                .filter(|r| matches!(r.kind, Kind::AdminAct | Kind::AdminRefused))
+                .map(|r| (r.kind, r.what, r.who, r.a))
+                .collect::<Vec<_>>()
+        };
+        let verb = crate::admin::VERB_SUSPECTS;
+
+        assert_eq!(
+            ask(&mut core, 0),
+            [(0, "[server] no suspects in the last 5 min".to_string())]
+        );
+        assert_eq!(logged(&mut rx), [(Kind::AdminAct, verb, me, 0)]);
+
+        let flag = |check, a, b, c| Flag {
+            who: them,
+            check,
+            a,
+            b,
+            c,
+        };
+        let bob = protocol::Name::new("Bob").unwrap();
+        core.suspects.push(0, flag(Check::Snap, 5, 12, 41), bob);
+        core.suspects
+            .push(1, flag(Check::Wall, 3, me as i64, 42), bob);
+        assert_eq!(
+            ask(&mut core, 0),
+            [
+                (
+                    0,
+                    format!("[server] #{them} Bob wall_track 3 on #{me} 42m 0s ago")
+                ),
+                (0, format!("[server] #{them} Bob snap 5/12 41deg 0s ago")),
+            ]
+        );
+        assert_eq!(logged(&mut rx), [(Kind::AdminAct, verb, me, 2)]);
+
+        let heard = ask(&mut core, 1);
+        assert!(heard.is_empty(), "a stranger hears nothing: {heard:?}");
+        assert_eq!(logged(&mut rx), [(Kind::AdminRefused, verb, them, 0)]);
     }
 
     /// The standings are tallied per wallet off the sim's own events: a
@@ -12007,6 +13134,318 @@ mod tests {
             (b.work, b.open, b.fee_pct, b.cap, b.taken, b.credited),
             (0, true, 10, 300, 300, 270)
         );
+    }
+
+    /// The end of a scheduled wipe, second by second: the storm at twelve
+    /// minutes, the night at ten and still night at the wipe, each asked for
+    /// once; a full command buffer asked again; an admin's wipe never.
+    #[test]
+    fn the_last_sky_closes_once_before_the_schedules_own_wipe() {
+        use crate::wipe::{Clock, Schedule, LAST_NIGHT_S, LAST_STORM_S};
+        use sim_core::limits::TICK_HZ;
+        use sim_core::weather::{day_tick, KEEP_TIME, KEEP_WEATHER, STORM};
+        let at = 7 * 86_400;
+        let week = Some(Schedule::days(7, 0));
+        let seed = |core: &mut ShardCore| {
+            core.wipe = Clock::new(week, 2, 1, at - 3_000);
+            core.world.tick = 1_234_567;
+        };
+        let skies = |core: &ShardCore| -> Vec<(u8, u16)> {
+            core.queued[..core.queued_len]
+                .iter()
+                .filter_map(|c| match c {
+                    Command::AdminEnv { weather, time_pm } => Some((*weather, *time_pm)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let stats = ShardStats::default();
+        let mut core = Box::new(ShardCore::new(SEED));
+        seed(&mut core);
+        let mut asked = Vec::new();
+        for left in (0..=LAST_STORM_S + 5).rev() {
+            core.wipe_poll(at - left);
+            asked.extend(skies(&core).into_iter().map(|s| (left, s)));
+            core.tick_bare(&stats, |_, _, _| true);
+            if left == LAST_NIGHT_S {
+                // Dark at once, and dark until the hour: no dawn breaks.
+                for t in [0, LAST_NIGHT_S * TICK_HZ as u64] {
+                    let day = day_tick(core.world.tick + t, &core.world.env);
+                    assert!(sim_core::world::is_night(day), "{t} ticks in");
+                }
+            }
+        }
+        assert_eq!(
+            asked,
+            [
+                (LAST_STORM_S, (STORM, KEEP_TIME)),
+                (LAST_NIGHT_S, (KEEP_WEATHER, 875)),
+            ]
+        );
+        assert_eq!(core.world.env.mode, STORM, "the storm holds to the end");
+
+        // A full buffer drops nothing: the next second asks again.
+        let mut core = Box::new(ShardCore::new(SEED));
+        seed(&mut core);
+        while core.queue_env(KEEP_WEATHER, KEEP_TIME) {}
+        core.wipe_poll(at - LAST_STORM_S);
+        assert!(!skies(&core).contains(&(STORM, KEEP_TIME)));
+        core.tick_bare(&stats, |_, _, _| true);
+        core.wipe_poll(at - LAST_STORM_S + 1);
+        assert_eq!(skies(&core), [(STORM, KEEP_TIME)]);
+
+        // An admin's wipe has no sky of its own.
+        let mut core = Box::new(ShardCore::new(SEED));
+        seed(&mut core);
+        core.wipe.admin(at - 3_000, 20, false);
+        for left in (0..=1_200).rev() {
+            core.wipe_poll(at - 1_800 - left);
+        }
+        assert!(skies(&core).is_empty());
+    }
+
+    /// How a wipe ends, on a posted schedule: the finale has its hour 75 to
+    /// 85 s before the wipe whenever it is fed, follows the wipe when the
+    /// shard's ticks fall behind, takes who is standing on it, and moves
+    /// nothing: not the wipe, not a board, not a point.
+    #[test]
+    fn the_finale_goes_on_the_wipes_hour_and_moves_nothing() {
+        use crate::wipe::{Clock, Schedule};
+        use sim_core::gather::{GatherContent, ItemStack};
+        use sim_core::limits::TICK_HZ;
+        use sim_core::movement::{POS_XZ_Q, POS_Y_Q};
+        use sim_core::works::{self, WorksContent, ARG_ALL, OP_DEPOSIT};
+        const HZ: u64 = TICK_HZ as u64;
+        let stats = ShardStats::default();
+        let wipe_at = 7 * 86_400u64;
+        let week = Some(Schedule::days(7, 0));
+        // The last minutes of a week; `fed` says when, if ever, the
+        // last of the quota goes in, `lost` how many seconds of ticks the
+        // shard drops on the way.
+        let run = |fed: Option<u64>, lost: u64, schedule: bool| {
+            let mut core = Box::new(ShardCore::new(SEED));
+            core.world.gather = GatherContent::probe_fixture();
+            let mut wc = WorksContent::probe_fixture();
+            let d = &mut wc.defs[0];
+            d.act = works::ACT_FINALE;
+            d.spot.site = sim_core::spot::SITE_ZIGGURAT;
+            d.spot.y_cm = 2_500;
+            (d.floor, d.ceiling, d.fuel_max, d.burn_per_hour) = (0, 0, 0, 0);
+            let hour = 3_600 * HZ;
+            (d.opens_at, d.fallback_at, d.countdown) = (144 * hour, 168 * hour, 24 * hour);
+            core.world.works_def = wc;
+            core.work_names = vec!["THE BROKEN CROWN".into()];
+            core.standings.rules = crate::standings::Rules {
+                given_pct: 200,
+                lit_points: 300,
+                worth: vec![100, 250],
+                ..crate::standings::Rules::default()
+            };
+            let from = 420;
+            // A sweep's phase late, so the authored hour falls inside the run.
+            core.world.tick = 168 * hour - from * HZ + works::WORKS_PERIOD_TICKS / 10;
+            let mut now = wipe_at - from;
+            core.wipe = Clock::new(week.filter(|_| schedule), 2, 1, now);
+            core.post_finale(now);
+            let posted = core.wipe.next();
+            // Four bodies: one on the crown awake, one asleep there, one on
+            // the stairs under it, one guest on it.
+            let z = core.world.haven.ziggurat;
+            for (slot, name) in ["HAZEL", "ROOK", "FLINT", ""].into_iter().enumerate() {
+                let id = 256 + slot as u32;
+                let key = PlayerKey::new(format!("0x{id:040x}").as_bytes()).unwrap();
+                let key = (slot < 3).then_some(key);
+                assert!(core.connect_as(slot, id, key, None).is_some());
+                core.tag_join(slot, id, key.as_ref());
+                core.tick_bare(&stats, |_, _, _| true);
+                if let Some(n) = protocol::Name::new(name).filter(|_| slot < 3) {
+                    core.set_face(slot, id, n, 0, protocol::Guild::NONE);
+                }
+                let w = ShardCore::world_slot_of(&core.world, id).expect("seated");
+                let p = &mut core.world.players[w];
+                let (lz, up) = [(2.0, 25.0), (2.0, 25.0), (-10.0, 22.5), (2.0, 25.0)][slot];
+                let (x, wz) = sim_core::kit::to_world(&z.placed(), slot as f32, lz);
+                p.body.qx = (x / POS_XZ_Q) as i32;
+                p.body.qz = (wz / POS_XZ_Q) as i32;
+                p.body.qy = ((z.floor_y + up) / POS_Y_Q) as i32 + 1;
+            }
+            let giver = ShardCore::world_slot_of(&core.world, 256).unwrap();
+            for (i, n) in [(0usize, 50u16), (1, 50)] {
+                core.world.players[giver].inv[i] = ItemStack {
+                    item: i as u16,
+                    count: n,
+                    ..ItemStack::EMPTY
+                };
+            }
+            let (mut said, mut went, mut rows) = (Vec::new(), None, 0);
+            while now < wipe_at {
+                now += 1;
+                core.wipe_poll(now);
+                assert_eq!(core.wipe.next(), posted, "nothing moves the wipe");
+                if fed.is_some_and(|left| wipe_at - now == left) {
+                    assert!(core.queue(Command::Arc {
+                        id: 256,
+                        op: OP_DEPOSIT,
+                        target: 0,
+                        arg: ARG_ALL,
+                    }));
+                }
+                if wipe_at - now == 90 {
+                    // Asleep where it stands, the sim's own way.
+                    assert!(core.queue(Command::Leave { id: 257 }));
+                }
+                // A stall drops ticks, the wall clock does not wait.
+                let ticks = if wipe_at - now > 200 && wipe_at - now <= 200 + lost {
+                    0
+                } else {
+                    HZ
+                };
+                for _ in 0..ticks {
+                    core.tick_bare(&stats, |lane, slot, bytes| {
+                        if lane == Lane::Event && slot == 0 {
+                            match decode_event(bytes) {
+                                Ok(EventMsg::Chat { text, .. }) => {
+                                    let text = text.unmarked();
+                                    said.push(String::from_utf8(text.as_bytes().into()).unwrap())
+                                }
+                                Ok(EventMsg::WorkDef { def, .. }) => {
+                                    rows += 1;
+                                    assert_eq!(def.ends, schedule);
+                                }
+                                _ => {}
+                            }
+                        }
+                        true
+                    });
+                    let state = core.world.works.w[0].state;
+                    let over = fed.map_or(works::WORK_SEALED, |_| works::WORK_LIT);
+                    if went.is_none() && core.world.works.w[0].lit_at > 0 && state == over {
+                        went = Some(wipe_at - now);
+                    }
+                }
+            }
+            (core, said, went, rows)
+        };
+        let has = |said: &[String], what: &str| said.iter().any(|l| l.contains(what));
+        for (fed, lost) in [(Some(100), 0), (Some(400), 120)] {
+            let (mut core, said, went, rows) = run(fed, lost, true);
+            let left = went.expect("it went");
+            assert!((50..=86).contains(&left), "{left} s before the wipe");
+            assert_eq!(
+                rows,
+                usize::from(lost > 0),
+                "every client told its new hour"
+            );
+            assert!(has(&said, "IT WENT. It took HAZEL, and 1 more"), "{said:?}");
+            assert!(has(&said, "fed most by HAZEL"), "{said:?}");
+            assert!(!has(&said, "FLINT") && !has(&said, "ROOK"), "{said:?}");
+            // Eight things given and the last of a quota: no score.
+            let row = core.standings.row_of(&format!("0x{:040x}", 256)).unwrap();
+            assert_eq!((row.given, row.deeds), (0, 0));
+            assert_eq!(core.standings.deeds()[0].1, "fed THE BROKEN CROWN");
+            // What the hall will keep: the guest counted, not named.
+            let file = core.standings.text();
+            let hazel = format!("0x{:040x}", 256);
+            assert!(
+                file.contains(&format!(
+                    "crown\t1\t2\ntook\t{hazel}\tHAZEL\nfed\t{hazel}\t"
+                )),
+                "{file}"
+            );
+            assert_eq!(file.matches("took\t").count(), 1, "{file}");
+            core.standings.rebuild();
+            for b in 0..4 {
+                assert!(core.standings.board(b).top.is_empty(), "board {b}");
+            }
+        }
+        let (core, said, went, _) = run(None, 0, true);
+        assert!(core.standings.text().contains("crown\t0\t0\n"));
+        assert!((50..=86).contains(&went.expect("it went dark")));
+        assert!(
+            has(&said, "NOTHING WENT") && !has(&said, "IT WENT"),
+            "{said:?}"
+        );
+        // No wipe posted: the hour content wrote, and nobody is taken.
+        let (core, said, went, _) = run(Some(300), 0, false);
+        assert_eq!(went, Some(0), "its own hour");
+        assert!(has(&said, "IT WENT. Up there: HAZEL"), "{said:?}");
+        let file = core.standings.text();
+        assert!(file.contains("crown\t1\t0\n") && !file.contains("took\t"));
+        assert!(!core.world.works_def.defs[0].ends);
+    }
+
+    /// An admin puts the posted wipe off, the crown has its hour anyway, and
+    /// a cancel hands the wipe back to the schedule: it wakes for that one.
+    #[test]
+    fn a_finale_that_had_its_hour_wakes_for_the_next_posted_wipe() {
+        use crate::wipe::{Clock, Schedule};
+        use sim_core::works::{self, WorksContent};
+        const HZ: u64 = sim_core::limits::TICK_HZ as u64;
+        let stats = ShardStats::default();
+        let week = 7 * 86_400u64;
+        let mut core = Box::new(ShardCore::new(SEED));
+        let mut wc = WorksContent::probe_fixture();
+        let d = &mut wc.defs[0];
+        d.act = works::ACT_FINALE;
+        d.set_window(168 * 3_600 * HZ, 24 * 3_600 * HZ);
+        core.world.works_def = wc;
+        core.world.tick = (week - 120) * HZ;
+        core.wipe = Clock::new(Some(Schedule::days(7, 0)), 2, 1, week - 120);
+        core.post_finale(week - 120);
+        let first = core.world.works_def.defs[0].fallback_at;
+        let run = |core: &mut ShardCore, from: u64, to: u64| {
+            for now in from..to {
+                core.wipe_poll(now);
+                for _ in 0..HZ {
+                    core.tick_bare(&stats, |_, _, _| true);
+                }
+            }
+        };
+        core.wipe.admin(week - 120, 120, false);
+        run(&mut core, week - 120, week + 60);
+        assert_eq!(core.world.works_def.defs[0].fallback_at, first);
+        assert!(core.world.works.w[0].lit_at >= first, "it had its hour");
+
+        assert!(core.wipe.cancel(week + 60));
+        run(&mut core, week + 60, week + 80);
+        let d = core.world.works_def.defs[0];
+        let left = d.fallback_at - core.world.tick;
+        let lead = (week - 80) * HZ - left;
+        assert!((70 * HZ..=90 * HZ).contains(&lead), "{lead} ticks before");
+        assert_eq!(d.fallback_at - d.opens_at, 24 * 3_600 * HZ);
+        assert_eq!(core.world.works.w[0], works::Work::default(), "asleep");
+    }
+
+    /// `dev_finale`: the crown wakes at boot, fed or not, its hour where the
+    /// key put it, and the posted wipe does not pull it back.
+    #[test]
+    fn a_staged_finale_keeps_the_hour_it_was_given() {
+        use crate::wipe::{Clock, Schedule};
+        use sim_core::works::{self, WorksContent};
+        let stats = ShardStats::default();
+        for (fed, over) in [(true, works::WORK_LIT), (false, works::WORK_SEALED)] {
+            let mut core = Box::new(ShardCore::new(SEED));
+            let mut wc = WorksContent::probe_fixture();
+            wc.defs[0].act = works::ACT_FINALE;
+            core.world.works_def = wc;
+            core.wipe = Clock::new(Some(Schedule::days(7, 0)), 2, 1, 1_000);
+            core.stage_finale(fed, 60);
+            let waking = if fed {
+                works::WORK_COUNTDOWN
+            } else {
+                works::WORK_OPEN
+            };
+            for s in 0..=60 {
+                core.wipe_poll(1_000 + s);
+                for _ in 0..sim_core::limits::TICK_HZ {
+                    core.tick_bare(&stats, |_, _, _| true);
+                }
+                if s == 40 {
+                    assert_eq!(core.world.works.w[0].state, waking);
+                }
+            }
+            assert_eq!(core.world.works.w[0].state, over, "fed {fed}");
+        }
     }
 
     /// A standings minute is played only by a wallet that moved or acted in
@@ -13368,5 +14807,97 @@ mod tests {
         assert!(back.entries.iter().flatten().any(|r| r.1 == 0x0201 && r.3));
         let _ = std::fs::remove_file(&file);
         assert_eq!(EvictIds::open(Some(file)).load(|_| true).unwrap(), 0);
+    }
+
+    /// `world_slot_of` reads the sim's id → slot hint, which is only a
+    /// hint: through joins, leaves into sleep, a death written straight
+    /// into `players` and its respawn, a takeover that hands a sleeper the
+    /// new connection's id, an eviction, and a return that rekeys the
+    /// evicted id's things, it names the slot the scan it replaced named,
+    /// for every id the shard ever minted and for ids no player wears.
+    #[test]
+    fn world_slot_of_answers_as_the_scan_through_churn() {
+        let stats = ShardStats::default();
+        let mut core = Box::new(ShardCore::new(SEED));
+        let key = |n: u8| PlayerKey::new(format!("0x{:040x}", n).as_bytes()).unwrap();
+        let id = |gen: u32, s: usize| protocol::player_id(gen, s);
+        let mut minted: Vec<u32> = Vec::new();
+        let check = |core: &ShardCore, minted: &[u32], when: &str| {
+            let mob = sim_core::limits::MOB_ID_TAG;
+            let strays = [0, 1, mob, mob | 3, sim_core::world::STRUCT_VICTIM];
+            for &who in minted.iter().chain(strays.iter()) {
+                let scan = core
+                    .world
+                    .players
+                    .iter()
+                    .position(|p| p.active && p.id == who);
+                assert_eq!(
+                    ShardCore::world_slot_of(&core.world, who),
+                    scan,
+                    "{when}: id {who:#x}"
+                );
+            }
+        };
+        let tick = |core: &mut ShardCore| core.tick_bare(&stats, |_, _, _| true);
+
+        for s in 0..4 {
+            assert!(core
+                .connect_as(s, id(1, s), Some(key(s as u8 + 1)), None)
+                .is_some());
+            minted.push(id(1, s));
+        }
+        check(&core, &minted, "joins queued");
+        tick(&mut core);
+        check(&core, &minted, "joined");
+
+        core.disconnect(1);
+        core.disconnect(2);
+        tick(&mut core);
+        assert_eq!(core.world.sleepers(), 2);
+        check(&core, &minted, "two asleep");
+
+        let w = ShardCore::world_slot_of(&core.world, id(1, 0)).expect("seated");
+        core.world.players[w].dead = true;
+        core.world.players[w].hp = 0;
+        check(&core, &minted, "a corpse");
+        core.push_action(0, ActionMsg::Respawn { on_bag: false });
+        tick(&mut core);
+        assert!(!core.world.players[w].dead, "respawned");
+        check(&core, &minted, "respawned");
+
+        // Wallet 2 comes back to its sleeper: the body takes the new id.
+        assert!(core.connect_as(1, id(2, 1), Some(key(2)), None).is_some());
+        minted.push(id(2, 1));
+        tick(&mut core);
+        assert_eq!(ShardCore::world_slot_of(&core.world, id(1, 1)), None);
+        check(&core, &minted, "taken over");
+
+        for s in 4..MAX_PLAYERS {
+            assert!(core.connect(s, id(1, s)), "filler {s}");
+            minted.push(id(1, s));
+        }
+        tick(&mut core);
+        check(&core, &minted, "full");
+
+        // A stranger on a full shard evicts wallet 3's sleeper.
+        let (_, gone) = core
+            .connect_as(2, id(2, 2), Some(key(0xee)), None)
+            .expect("admitted");
+        assert_eq!(gone.expect("keyed victim").0, key(3));
+        minted.push(id(2, 2));
+        tick(&mut core);
+        assert_eq!(core.world.evictions, 1);
+        check(&core, &minted, "evicted");
+
+        // Wallet 3 returns through a filler's freed connection, evicting the
+        // filler's sleeper and rekeying its old id's things to the new one.
+        core.disconnect(5);
+        tick(&mut core);
+        assert!(core.connect_as(5, id(2, 5), Some(key(3)), None).is_some());
+        minted.push(id(2, 5));
+        tick(&mut core);
+        assert_eq!(core.world.evictions, 2);
+        assert!(ShardCore::world_slot_of(&core.world, id(2, 5)).is_some());
+        check(&core, &minted, "back after eviction");
     }
 }

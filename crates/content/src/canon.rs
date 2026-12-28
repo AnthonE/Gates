@@ -226,6 +226,16 @@ pub fn hash(c: &Content) -> u64 {
                 }
             }
         }
+        // The throw reaches `HurlDef` and decides how a spear flies.
+        match &w.throw {
+            None => h.u(0),
+            Some(t) => {
+                h.u(1);
+                for v in [t.speed_mps, t.drop_mps2, t.damage, t.windup_ms] {
+                    h.u(v);
+                }
+            }
+        }
     }
 
     // The ballistics, on the object they belong to. These reach
@@ -414,7 +424,7 @@ pub fn hash(c: &Content) -> u64 {
 
     // **The heli is not hashed either**, for the skins' reason below: no
     // saved stack or record indexes through it, so tuning it must not
-    // refuse a save the way a moved item row has to.
+    // refuse a save the way a moved item row has to. Nor is the supply drop.
 
     // **Skins are not hashed.** This digest is what a save file is refused
     // on (`server::store`, `server::worldfile`), because item and recipe
@@ -439,6 +449,7 @@ pub fn hash(c: &Content) -> u64 {
     }
     h.u(g.upkeep_pct_per_day);
     h.u(g.repair_cost_pct);
+    h.u(g.item_repair_cost_pct);
     h.u(g.arrow_break_pct);
     h.u(g.arrow_lodge_s);
     if let Some(f) = &g.fist {
@@ -715,6 +726,7 @@ pub fn hash(c: &Content) -> u64 {
     // work's index is its row, and the world save files progress under that
     // index, so a reorder must read as different content.
     h.s("arc");
+    h.u(c.arc.wipe_hours);
     h.u(c.arc.quiet_players as u32);
     h.u(c.arc.busy_players as u32);
     h.u(c.arc.quiet_burn_pct as u32);
@@ -730,12 +742,15 @@ pub fn hash(c: &Content) -> u64 {
         h.u(w.act as u32);
         h.u(w.opens_hour);
         h.u(w.fallback_hour);
+        h.u(w.countdown_hours);
         h.s(w.floor_unlock.as_deref().unwrap_or(""));
         h.s(w.ceiling_unlock.as_deref().unwrap_or(""));
         h.s(&w.fuel);
         h.u(w.fuel_max);
         h.u(w.burn_per_hour);
         h.stacks(&w.inputs);
+        h.u(w.convoy_carriers as u32);
+        h.u(w.convoy_minutes);
     }
     h.u(c.arc_effects.len() as u32);
     for e in &c.arc_effects {

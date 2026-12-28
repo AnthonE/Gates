@@ -2,6 +2,7 @@
 //! by hand — three keys don't earn a serde dependency; unknown keys are
 //! refused so a typo can't silently run defaults.
 
+use sim_core::beacon::{BEACON_COFFER, BEACON_SIGNAL, BEACON_STAR};
 use std::net::SocketAddr;
 
 /// How often the world is written, in ticks — 60 s at 30 Hz.
@@ -131,6 +132,27 @@ pub struct ShardConfig {
     /// the blight (`sim_core::blight`) find the island as it would stand
     /// then. A loaded world keeps its own clock. Default `None`, hour 0.
     pub dev_arc_hour: Option<u32>,
+    /// Dev-only: `dev_panic = "sim"` (or `"store"`) panics that thread once
+    /// the shard is up, for `tests/crash_exit.rs`. Default `None`.
+    pub dev_panic: Option<String>,
+    /// Dev-only: `dev_finale = "fed,120"` (or `"dark,120"`) opens the wipe's
+    /// finale at boot with its quota full (or empty) and its hour that many
+    /// seconds out, whatever the schedule says: the one way to look at how a
+    /// wipe ends without waiting a week. Default `None`.
+    pub dev_finale: Option<(bool, u32)>,
+    /// Dev-only: `dev_airdrop_s = 60` sends the first supply plane
+    /// (`content/mobs.toml` `[airdrop]`) this many seconds after boot, and
+    /// with `dev_spawn` set drops it [`DEV_AIRDROP_AHEAD_M`] north of there,
+    /// in front of the capture probe's first view. The flight itself takes up
+    /// to a minute to arrive and another to fall. Default `None`.
+    pub dev_airdrop_s: Option<u32>,
+    /// Dev-only, a slot of `sim_core::beacon` each: `dev_coffer_s = 60`
+    /// boots the shard with the ziggurat's coffer forced and that many
+    /// seconds from opening, whatever the act or the day; `dev_signal_s`
+    /// with a called plane that lets go that long after, where
+    /// `dev_airdrop_s` drops its own; `dev_star_s` with a star that lands
+    /// there then, whatever the hour. Default none.
+    pub dev_beacons_s: [Option<u32>; sim_core::limits::MAX_BEACONS],
     /// Where `content/*.toml` lives (CLAUDE.md wall 7). Default `content`
     /// resolves against the CWD, which the repo commands make the repo
     /// root. The shard binary refuses to boot on invalid content.
@@ -315,7 +337,9 @@ pub struct ShardConfig {
     /// one-build-two-populations posture applied to privilege.
     pub admins: crate::admin::Admins,
     /// Where the anomaly log is appended (`anomaly_file`). `None` ⇒ no log
-    /// and every push is a no-op, which is what a test shard runs.
+    /// and every push is a no-op, which is what a test shard runs. Required
+    /// where the shard pays out or sells tickets: the cheat checks' flags
+    /// are written nowhere else.
     pub anomaly_file: Option<String>,
     /// Where admin bans last (`ban_file`, `admin::Bans`). `None` ⇒ a ban
     /// holds for the uptime only.
@@ -477,6 +501,10 @@ impl ShardConfig {
             dev_heli: true,
             dev_works_lit: false,
             dev_arc_hour: None,
+            dev_panic: None,
+            dev_finale: None,
+            dev_airdrop_s: None,
+            dev_beacons_s: [None; sim_core::limits::MAX_BEACONS],
             content_dir: "content".into(),
             save_file: None,
             world_file: None,
@@ -670,6 +698,25 @@ pub fn parse_min_client(s: &str) -> Result<u32, String> {
 /// wipe, far past anything the arc or the blight still changes.
 pub const DEV_ARC_HOUR_MAX: u32 = 24 * 90;
 
+/// The seconds `dev_finale` may put the finale's hour out: past the first
+/// sweeps, within its shipped day.
+const DEV_FINALE_S: std::ops::RangeInclusive<u32> = 20..=86_400;
+
+/// `dev_finale`'s value: `fed` or `dark`, then the seconds.
+fn parse_dev_finale(value: &str) -> Option<(bool, u32)> {
+    let (how, secs) = value.split_once(',')?;
+    let fed = match how.trim() {
+        "fed" => true,
+        "dark" => false,
+        _ => return None,
+    };
+    let secs = secs.trim().parse().ok()?;
+    DEV_FINALE_S.contains(&secs).then_some((fed, secs))
+}
+/// How far north (+z, the way a fresh view looks) of `dev_spawn` a dev supply
+/// drop comes down.
+pub const DEV_AIRDROP_AHEAD_M: f32 = 26.0;
+
 /// `dev_env`'s value: comma parts, each a `/weather` or a `/time` word, read
 /// by the admin lane's own parser so the two cannot spell a sky twice.
 fn parse_dev_env(value: &str) -> Option<(u8, u16)> {
@@ -723,6 +770,10 @@ pub fn parse_shard_toml(text: &str) -> Result<ShardConfig, String> {
     let mut dev_heli: Option<bool> = None;
     let mut dev_works_lit: Option<bool> = None;
     let mut dev_arc_hour: Option<u32> = None;
+    let mut dev_panic: Option<String> = None;
+    let mut dev_finale: Option<(bool, u32)> = None;
+    let mut dev_airdrop_s: Option<u32> = None;
+    let mut dev_beacons_s = [None; sim_core::limits::MAX_BEACONS];
     let mut cert_pem: Option<String> = None;
     let mut key_pem: Option<String> = None;
     let mut save_file: Option<String> = None;
@@ -973,6 +1024,17 @@ pub fn parse_shard_toml(text: &str) -> Result<ShardConfig, String> {
                     ))
                 }
             },
+            "dev_finale" => {
+                dev_finale = Some(parse_dev_finale(value).ok_or_else(|| {
+                    format!(
+                        "shard.toml line {}: dev_finale wants \"fed,<seconds>\" or \
+                         \"dark,<seconds>\", {} to {} of them",
+                        n + 1,
+                        DEV_FINALE_S.start(),
+                        DEV_FINALE_S.end()
+                    )
+                })?);
+            }
             "dev_arc_hour" => {
                 dev_arc_hour = Some(
                     value
@@ -987,6 +1049,30 @@ pub fn parse_shard_toml(text: &str) -> Result<ShardConfig, String> {
                             )
                         })?,
                 );
+            }
+            "dev_panic" => match value {
+                "sim" | "store" => dev_panic = Some(value.to_string()),
+                other => {
+                    return Err(format!(
+                        "shard.toml line {}: dev_panic must be sim or store, got `{other}`",
+                        n + 1
+                    ))
+                }
+            },
+            "dev_airdrop_s" | "dev_signal_s" | "dev_coffer_s" | "dev_star_s" => {
+                let s = value.parse::<u32>().ok().filter(|s| *s <= 86_400);
+                let s = s.ok_or_else(|| {
+                    format!(
+                        "shard.toml line {}: {key} must be whole seconds, a day at most",
+                        n + 1
+                    )
+                })?;
+                match key {
+                    "dev_signal_s" => dev_beacons_s[BEACON_SIGNAL] = Some(s),
+                    "dev_coffer_s" => dev_beacons_s[BEACON_COFFER] = Some(s),
+                    "dev_star_s" => dev_beacons_s[BEACON_STAR] = Some(s),
+                    _ => dev_airdrop_s = Some(s),
+                }
             }
             "require_auth" => match value {
                 "true" => require_auth = Some(true),
@@ -1691,6 +1777,25 @@ pub fn parse_shard_toml(text: &str) -> Result<ShardConfig, String> {
     if prizes.places.iter().any(|p| !p.is_empty()) && prizes.ticker.is_empty() {
         return Err("shard.toml: prize places without prize_ticker — paid in what?".into());
     }
+    // A shard that pays out or sells tickets is the one a cheat is worth
+    // something on, and the cheat checks write their flags only to the
+    // anomaly log: with none, they run and every flag is lost. Refused with
+    // the key that armed it, after the pairings above have named theirs.
+    let armed_by = if exits.cap > 0 {
+        Some("extract_cap")
+    } else if prizes.armed() {
+        Some("prize_ticker")
+    } else if entitle.armed() {
+        Some("entitle_origin")
+    } else {
+        None
+    };
+    if let (Some(key), None) = (armed_by, &anomaly_file) {
+        return Err(format!(
+            "shard.toml: {key} needs anomaly_file — a shard that pays out or sells \
+             tickets runs the cheat checks, and they write their flags only there"
+        ));
+    }
     if wipe_anchor.is_some() && wipe_days.is_none() {
         return Err("shard.toml: wipe_anchor without wipe_days — the anchor of no schedule".into());
     }
@@ -1779,6 +1884,10 @@ pub fn parse_shard_toml(text: &str) -> Result<ShardConfig, String> {
         dev_heli: dev_heli.unwrap_or(true),
         dev_works_lit: dev_works_lit.unwrap_or(false),
         dev_arc_hour,
+        dev_panic,
+        dev_finale,
+        dev_airdrop_s,
+        dev_beacons_s,
         content_dir: content_dir.unwrap_or_else(|| "content".into()),
         save_file,
         world_file,
@@ -1963,8 +2072,10 @@ mod tests {
         assert_eq!(cfg.prizes.min_minutes, DEFAULT_PRIZE_MIN_MINUTES);
         assert_eq!(cfg.exits.cap, 0, "and lets nothing leave by default");
         assert_eq!(cfg.exits.min_minutes, 0, "and pays every wallet that does");
+        // A paying shard keeps the cheat checks' flags (`armed_needs_…`).
+        let logged = format!("{base}anomaly_file = \"anomaly.jsonl\"\n");
         let cfg = parse_shard_toml(&format!(
-            "{base}extract_cap = 1000\nextract_fee_pct = 5\nextract_min_minutes = 120\n"
+            "{logged}extract_cap = 1000\nextract_fee_pct = 5\nextract_min_minutes = 120\n"
         ))
         .unwrap();
         assert_eq!(
@@ -1973,7 +2084,7 @@ mod tests {
         );
         assert!(parse_shard_toml(&format!("{base}extract_fee_pct = 101\n")).is_err());
         let cfg = parse_shard_toml(&format!(
-            "{base}prize_ticker = \"JUNK\"\nprize_island = \"500, 300,200\"\n\
+            "{logged}prize_ticker = \"JUNK\"\nprize_island = \"500, 300,200\"\n\
              prize_fight = 50\nprize_min_minutes = 60\nprize_agents = true\n\
              discord_webhook = \"https://discord.com/api/webhooks/1/x\"\n"
         ))
@@ -1993,6 +2104,70 @@ mod tests {
         ] {
             assert!(parse_shard_toml(&format!("{base}{bad}")).is_err(), "{bad}");
         }
+    }
+
+    /// A shard that pays out (`extract_cap`, prizes) or sells tickets
+    /// (`entitle_origin`) refuses to boot without `anomaly_file`, the only
+    /// place the cheat checks write a flag; with one, or paying nothing, it
+    /// boots.
+    #[test]
+    fn armed_needs_an_anomaly_file() {
+        let base = "bind = \"127.0.0.1:0\"\nseed = 1\n";
+        let log = "anomaly_file = \"anomaly.jsonl\"\n";
+        for (key, armed) in [
+            ("extract_cap", "extract_cap = 1000\n"),
+            (
+                "prize_ticker",
+                "prize_ticker = \"JUNK\"\nprize_island = \"500,300\"\n",
+            ),
+            (
+                "entitle_origin",
+                "entitle_origin = \"https://elo.example\"\nrequire_auth = true\n",
+            ),
+        ] {
+            let err = parse_shard_toml(&format!("{base}{armed}")).unwrap_err();
+            assert!(
+                err.contains(key) && err.contains("anomaly_file"),
+                "{key}: {err}"
+            );
+            parse_shard_toml(&format!("{base}{armed}{log}"))
+                .unwrap_or_else(|e| panic!("{key} with a log boots: {e}"));
+        }
+        // Paying nothing needs no log: a zero cap, zero purses.
+        for unarmed in [
+            "extract_cap = 0\n",
+            "prize_ticker = \"JUNK\"\nprize_island = \"0\"\n",
+            "prize_ticker = \"JUNK\"\n",
+        ] {
+            parse_shard_toml(&format!("{base}{unarmed}"))
+                .unwrap_or_else(|e| panic!("{unarmed:?} pays nothing: {e}"));
+        }
+        // The ticket door's own pairing still names its own key first.
+        let err = parse_shard_toml(&format!("{base}entitle_origin = \"https://elo.example\"\n"))
+            .unwrap_err();
+        assert!(err.contains("require_auth"), "{err}");
+    }
+
+    /// Every shard config the repo ships (`shards.toml` is the shard list,
+    /// not a shard's config) boots under that rule, and the public one is a
+    /// paying shard that names its log, so the rule is exercised, not skipped.
+    #[test]
+    fn the_tracked_configs_boot_under_the_anomaly_rule() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut public = None;
+        for name in [
+            "shard.toml.example",
+            "shard-public.toml",
+            "shard-agents.toml",
+        ] {
+            let text = std::fs::read_to_string(root.join(name)).unwrap();
+            let cfg = parse_shard_toml(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+            if name == "shard-public.toml" {
+                public = Some(cfg);
+            }
+        }
+        let public = public.unwrap();
+        assert!(public.exits.cap > 0 && public.anomaly_file.is_some());
     }
 
     /// `siwe_domains`: absent is `domain` alone, set is the whole list and
@@ -2334,6 +2509,21 @@ mod auth_cfg_tests {
     /// The spectator door is shut unless the operator opens it, and opening
     /// it takes every default at once (`NETCODE.md` §2.3).
     #[test]
+    fn dev_airdrop_is_off_by_default_and_refuses_a_bad_wait() {
+        let base = "bind = \"127.0.0.1:0\"\nseed = 1\n";
+        assert_eq!(parse_shard_toml(base).unwrap().dev_airdrop_s, None);
+        let soon = parse_shard_toml(&format!("{base}dev_airdrop_s = 60\n")).unwrap();
+        assert_eq!(soon.dev_airdrop_s, Some(60));
+        let coffer = parse_shard_toml(&format!("{base}dev_coffer_s = 90\n")).unwrap();
+        assert_eq!(coffer.dev_beacons_s[BEACON_COFFER], Some(90));
+        assert_eq!(coffer.dev_airdrop_s, None);
+        for bad in ["-1", "86401", "soon"] {
+            let err = parse_shard_toml(&format!("{base}dev_airdrop_s = {bad}\n")).unwrap_err();
+            assert!(err.contains("dev_airdrop_s"), "{err}");
+        }
+    }
+
+    #[test]
     fn dev_arc_hour_is_off_by_default_and_refuses_a_bad_hour() {
         let base = "bind = \"127.0.0.1:1\"\nseed = 7\n";
         assert_eq!(parse_shard_toml(base).unwrap().dev_arc_hour, None);
@@ -2346,6 +2536,20 @@ mod auth_cfg_tests {
         ] {
             let err = parse_shard_toml(&format!("{base}{bad}")).unwrap_err();
             assert!(err.contains("dev_arc_hour"), "{err}");
+        }
+    }
+
+    #[test]
+    fn dev_finale_is_off_by_default_and_refuses_a_bad_one() {
+        let base = "bind = \"127.0.0.1:1\"\nseed = 7\n";
+        assert_eq!(parse_shard_toml(base).unwrap().dev_finale, None);
+        for (line, want) in [("fed,120", (true, 120)), ("dark, 600", (false, 600))] {
+            let c = parse_shard_toml(&format!("{base}dev_finale = \"{line}\"\n")).unwrap();
+            assert_eq!(c.dev_finale, Some(want));
+        }
+        for bad in ["fed", "120", "lit,120", "fed,-1", "dark,5", "fed,90000"] {
+            let err = parse_shard_toml(&format!("{base}dev_finale = \"{bad}\"\n")).unwrap_err();
+            assert!(err.contains("dev_finale"), "{err}");
         }
     }
 

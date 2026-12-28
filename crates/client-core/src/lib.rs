@@ -28,7 +28,9 @@
 pub mod arc;
 pub mod clock;
 pub mod core;
+pub mod crew;
 pub mod interp;
+pub mod named;
 pub mod predict;
 pub mod view;
 

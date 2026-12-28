@@ -165,3 +165,38 @@ async fn a_rejoin_inside_the_cooldown_is_told_its_skins_without_a_second_read() 
     assert_eq!(ShardStats::get(&h.stats.skins_replayed), 1);
     h.shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
 }
+
+/// **A shard going down says which kind of down it is**: a restart unless
+/// the wipe is what stopped it. It closed with 0, which the desktop read as
+/// `REFUSE_VERSION`: "update the game".
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shutdown_tells_every_session_whether_it_is_a_wipe() {
+    for (wipe, want) in [
+        (false, protocol::REFUSE_RESTART),
+        (true, protocol::REFUSE_WIPE),
+    ] {
+        let h = spawn_shard(
+            ShardConfig::ephemeral(20_261_017),
+            baked_content(),
+            Saves::off(),
+            server::worldfile::WorldBoot::off(),
+        )
+        .await
+        .expect("boots");
+        let ep = client::client_endpoint(&h.local_addr.to_string(), Some(&h.cert_hash))
+            .expect("endpoint");
+        let mut s = join(&ep, &h, &key(9)).await;
+        if wipe {
+            ShardStats::raise(&h.stats.wipe_due);
+        }
+        h.shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !s.closed() {
+                frame(&mut [&mut s]).await;
+            }
+        })
+        .await
+        .expect("the session is closed");
+        assert_eq!(s.close_code(), Some(want as u64));
+    }
+}

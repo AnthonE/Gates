@@ -449,8 +449,8 @@ pub struct ClientNetState {
     pub open_cont_reset: bool,
     /// The open container's slots as last successfully queued to this
     /// client — the `last_inv` shadow, one container over. Sized to the
-    /// widest container (`INV_SLOTS`); a box uses the first `BOX_SLOTS`
-    /// and the tail stays zero on both sides, so it never manufactures a
+    /// widest container (`INV_SLOTS`); a box uses the first
+    /// `deploy::box_slots` and the tail stays zero on both sides, so it never manufactures a
     /// change.
     pub last_cont: [ItemStack; INV_SLOTS],
     /// Whether this client was last *told* a ground container is open: set
@@ -508,6 +508,11 @@ pub struct ClientNetState {
     /// The sky/clock record as last sent (weather v0). `None` owes the
     /// client the whole of it: a fresh join and a resync both start here.
     pub last_env: Option<sim_core::weather::Env>,
+    /// Each announced slot as last sent (`sim_core::beacon`, wire v159),
+    /// with how long an empty one is cold: a fresh join starts with it empty
+    /// and warm. `None` owes the slot whatever it holds, which a resync
+    /// starts from.
+    pub last_beacons: [Option<(Option<protocol::WireBeacon>, u32)>; sim_core::limits::MAX_BEACONS],
     /// The fires burning are owed (wire v94): a fresh join and a resync both
     /// start owing them, since each fire is broadcast once, when it is lit.
     pub fires_owed: bool,
@@ -519,7 +524,7 @@ pub struct ClientNetState {
     /// connection was sent — what its client's `stock_addr` holds. The crew
     /// vital's push keeps to it while it still covers the body, so a push
     /// never re-latches the client away from a panel open at it (NOW §0up
-    /// 3). `None` at a fresh join.
+    /// 3). `None` at a fresh join, and once the client is off its crew.
     pub stock_hearth: Option<(u16, u16, u8)>,
     /// Next skin-catalog row the drip sends (skins v0).
     pub skins_cursor: usize,
@@ -577,6 +582,9 @@ pub struct ClientNetState {
     /// Until when the owner is hostile, as last sent (`EventMsg::Hostile`).
     /// `None` owes the client the reading.
     pub last_hostile: Option<u32>,
+    /// Whose ground the owner stands on, as last sent (`EventMsg::Claim`).
+    /// `None` owes the client the reading.
+    pub last_claim: Option<(bool, bool)>,
     /// THE GATE's respawn point as last sent (`EventMsg::GateSpawn`).
     /// `None` owes the client the reading.
     pub last_gate_spawn: Option<u32>,
@@ -595,6 +603,20 @@ pub struct ClientNetState {
     /// A team verb that left the action hand this tick, run after the sim
     /// step (`ShardCore::pump_teams`); never a `Command`.
     pub pending_team: Option<(u8, u32)>,
+    /// A set of map marks that left the action hand this tick, relayed to
+    /// the team after the sim step (`ShardCore::pump_teams`, v157); never a
+    /// `Command`.
+    pub pending_pins: Option<protocol::PinSet>,
+    /// This player's map marks as they last sent them, kept in memory while
+    /// they are connected and on a team (never saved; `reset`,
+    /// `ShardCore::disconnect` and the team's end drop it) so a mate who
+    /// joins later, or comes onto the team, is sent them without waiting on
+    /// this player's next change.
+    pub pins: protocol::PinSet,
+    /// The mates whose kept marks this connection has been sent since it
+    /// joined or they came onto its team (`ShardCore::drip_team_pins`); 0
+    /// is an empty seat.
+    pub pins_told: [u32; protocol::TEAM_MAX],
     /// One decoded C→S chat line awaiting its fan-out. Unlike the action
     /// hand this is never deferred: chat is not a transaction, so a line
     /// that can't be said this tick is dropped rather than held (the
@@ -689,6 +711,7 @@ impl ClientNetState {
             pace: crate::pace::Pace::default(),
             last_assist: (0, 0, 0),
             last_env: None,
+            last_beacons: [Some((None, 0)); sim_core::limits::MAX_BEACONS],
             fires_owed: true,
             bags_owed: true,
             stock_hearth: None,
@@ -712,12 +735,16 @@ impl ClientNetState {
             paying: false,
             last_expo: None,
             last_hostile: None,
+            last_claim: None,
             last_gate_spawn: None,
             last_death_mark: None,
             dead_owed: true,
             last_team: None,
             team_sent_at: 0,
             pending_team: None,
+            pending_pins: None,
+            pins: protocol::PinSet::NONE,
+            pins_told: [0; protocol::TEAM_MAX],
             pending_chat: None,
             last_jobs: [CraftJob::default(); CRAFT_QUEUE],
             last_done_at: 0,
@@ -731,6 +758,8 @@ impl ClientNetState {
     /// resend. The inventory shadow stays — it re-diffs against the world
     /// by itself.
     pub fn ev_resync(&mut self) {
+        // A ring that overflowed may have lost a mate's marks: owe them all.
+        self.pins_told = [0; protocol::TEAM_MAX];
         self.sync_cursor = 0;
         self.sync_reset = true;
         self.catalog_cursor = 0;
@@ -792,10 +821,12 @@ impl ClientNetState {
         self.resync_wear();
         self.last_done_at = u64::MAX;
         self.last_env = None;
+        self.last_beacons = [None; sim_core::limits::MAX_BEACONS];
         self.fires_owed = true;
         self.bags_owed = true;
         self.last_expo = None;
         self.last_hostile = None;
+        self.last_claim = None;
         self.last_gate_spawn = None;
         self.last_death_mark = None;
         self.dead_owed = true;
@@ -1926,4 +1957,6 @@ pub struct WorkSeen {
     pub got: [u32; sim_core::limits::MAX_WORK_INPUTS],
     pub mine: u32,
     pub unlocks: u32,
+    /// The tick a countdown ends, 0 for none: a finale's can move.
+    pub lights_at: u64,
 }

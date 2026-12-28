@@ -12,6 +12,7 @@
 //! - **Streaks**: rain stains (rust, on steel) running down vertical faces,
 //!   banded along the face.
 //! - **Moss**: patches on upward faces, and lichen crusts on the sides.
+//! - **Worn leaf**: gilding gone through to the stone under it.
 //!
 //! `StandardMaterial` plus a fragment stage (`weathering.wgsl`); the prepass
 //! and shadows are the base material's, since nothing moves.
@@ -42,6 +43,11 @@ pub struct WeatherParams {
     pub moss: Vec4,
     /// rgb the moss's linear albedo.
     pub moss_tint: Vec4,
+    /// Gold leaf: x how much of it has worn through, y the wear's frequency
+    /// /m, z the bare stone's roughness.
+    pub leaf: Vec4,
+    /// rgb the stone under the leaf, linear albedo.
+    pub leaf_under: Vec4,
 }
 
 /// The extension. **Not `#[bindless]`**, for `ground_splat.rs`'s reason.
@@ -69,8 +75,10 @@ const GRIME: [f32; 3] = [0.5, 0.47, 0.42];
 const RUST: [f32; 3] = [0.78, 0.45, 0.24];
 /// Lime washed out of black stone: its stains run pale. **(knob)**
 const BLOOM: [f32; 3] = [1.45, 1.45, 1.4];
+/// The stone under worn gold leaf: a dark warm grey. **(knob)**
+const LEAF_UNDER: [f32; 3] = [0.075, 0.062, 0.05];
 
-/// How a surface weathers, or `None` for one that does not (gilt, the glow).
+/// How a surface weathers, or `None` for one that does not (the glow).
 pub fn params(surface: Surface) -> Option<WeatherParams> {
     // (mottle, streak, streak tint, moss on tops, lichen)
     let (mottle, streak, tint, moss, lichen) = match surface {
@@ -86,8 +94,10 @@ pub fn params(surface: Surface) -> Option<WeatherParams> {
         }
         Surface::Canvas => (0.1, 0.3, GRIME, 0.0, 0.0),
         Surface::Leaf => (0.12, 0.0, GRIME, 0.0, 0.0),
+        // Gold does not stain; it wears through (`leaf`).
+        Surface::Gilt => (0.16, 0.35, GRIME, 0.0, 0.0),
         // Cut out on its alpha, which the weathering pass does not carry.
-        Surface::Gilt | Surface::Lapis | Surface::Bulb | Surface::Ivy => return None,
+        Surface::Lapis | Surface::Bulb | Surface::Ivy => return None,
     };
     Some(WeatherParams {
         mottle: Vec4::new(mottle, 0.65, 0.17, 0.0),
@@ -95,6 +105,12 @@ pub fn params(surface: Surface) -> Option<WeatherParams> {
         streak_tint: Vec4::new(tint[0], tint[1], tint[2], 0.0),
         moss: Vec4::new(moss, lichen, 0.0, 0.0),
         moss_tint: Vec4::new(MOSS[0], MOSS[1], MOSS[2], 0.0),
+        leaf: if surface == Surface::Gilt {
+            Vec4::new(0.9, 1.7, 0.8, 0.0)
+        } else {
+            Vec4::ZERO
+        },
+        leaf_under: Vec4::new(LEAF_UNDER[0], LEAF_UNDER[1], LEAF_UNDER[2], 0.0),
     })
 }
 
@@ -149,7 +165,8 @@ mod tests {
     use super::*;
     use crate::render::depot::SURFACES;
 
-    /// Every surface answers, the glowing and gilded ones stay plain, and no
+    /// Every surface answers, the glowing ones stay plain, only gilt wears
+    /// through, and no
     /// stain or moss can push a surface out of `ART.md` §5's albedo band on
     /// its own (a multiply of a value already in the band, by at most 1 —
     /// except the pale bloom on black stone, which only black stone wears).
@@ -158,7 +175,7 @@ mod tests {
         for s in SURFACES {
             let p = params(s);
             match s {
-                Surface::Gilt | Surface::Lapis | Surface::Bulb | Surface::Ivy => {
+                Surface::Lapis | Surface::Bulb | Surface::Ivy => {
                     assert!(p.is_none(), "{s:?}")
                 }
                 _ => {
@@ -168,6 +185,7 @@ mod tests {
                         assert!(p.streak_tint.truncate().max_element() <= 1.0, "{s:?}");
                     }
                     assert!(p.moss_tint.truncate().max_element() <= 0.55, "{s:?}");
+                    assert_eq!(p.leaf.x > 0.0, s == Surface::Gilt, "{s:?}");
                 }
             }
         }

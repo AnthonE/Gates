@@ -215,8 +215,8 @@ fn the_body_part_ladder_is_the_band_on_every_row() {
     }
     assert!(banded >= 10, "only {banded} banded rows: the file shrank");
     assert_eq!(
-        opted_out, 3,
-        "three throwables ship: the satchel, the beancan and C4"
+        opted_out, 4,
+        "four throwables ship: the satchel, the beancan, the F1 and C4"
     );
 }
 
@@ -376,7 +376,7 @@ fn layout_holds_through_a_balance_edit_and_moves_with_a_row() {
         tuned.layout_hash(),
         "a class is presentation"
     );
-    let tuned = edit("arc.toml", "count = 60000", "count = 40000");
+    let tuned = edit("arc.toml", "count = 30000", "count = 40000");
     assert_ne!(base.hash(), tuned.hash());
     assert_eq!(
         base.layout_hash(),
@@ -397,8 +397,8 @@ fn layout_holds_through_a_balance_edit_and_moves_with_a_row() {
     );
     let swapped = edit(
         "arc.toml",
-        "    { item = \"item.stone\", count = 60000 },\n    { item = \"item.metal_ore\", count = 15000 },",
-        "    { item = \"item.metal_ore\", count = 15000 },\n    { item = \"item.stone\", count = 60000 },",
+        "    { item = \"item.stone\", count = 30000 },\n    { item = \"item.metal_ore\", count = 7500 },",
+        "    { item = \"item.metal_ore\", count = 7500 },\n    { item = \"item.stone\", count = 30000 },",
     );
     assert_ne!(
         base.layout_hash(),
@@ -714,6 +714,15 @@ fn repair_price_bands_refused() {
     let b = srcs.iter_mut().find(|(n, _)| *n == "balance.toml").unwrap();
     b.1 = b.1.replace("repair_cost_pct = 100", "repair_cost_pct = 1");
     build(&srcs).expect("1% is legal — cheap is the operator's call to make");
+    // An item's bench repair: free and dearer than a new one are refused.
+    for bad in ["0", "101"] {
+        refuses(
+            "balance.toml",
+            "item_repair_cost_pct = 20",
+            &format!("item_repair_cost_pct = {bad}"),
+            "item_repair_cost_pct",
+        );
+    }
 }
 
 #[test]
@@ -852,8 +861,8 @@ fn orphan_refs_refused() {
     );
     refuses(
         "loot.toml",
-        "{ item = \"item.rope\", weight = 200",
-        "{ item = \"item.ghost\", weight = 200",
+        "{ item = \"item.rope\", weight = 189",
+        "{ item = \"item.ghost\", weight = 189",
         "not an item",
     );
     refuses(
@@ -1187,6 +1196,10 @@ fn bake_craft_carries_the_shipped_numbers() {
     let c = Content::load_dir(&content_dir()).expect("shipped content must load");
     let cc = c.bake_craft().expect("shipped recipes must bake");
     assert_eq!(cc.recipe_count as usize, c.recipes.len());
+    assert_eq!(
+        cc.repair_pct as u32, c.balance.globals.item_repair_cost_pct,
+        "the bench repair's share rides the table"
+    );
 
     // recipes.toml recipe.hatchet_stone: 100 wood + 50 stone → 1 hatchet,
     // 15 s at station none — read back from the baked row.
@@ -2535,8 +2548,9 @@ fn the_shipped_loot_tables_bake() {
         .expect("the barrel table is armed");
     // 19 → 12 when the barrel became Rust's: its twelve parts and nothing
     // else, one a barrel (2026-10-17); 16 with their tree's tank top and
-    // three deployables (2026-10-18); 23 with clothing v1's seven pieces.
-    assert_eq!(t.len, 23, "the barrel table lost or gained a row");
+    // three deployables (2026-10-18); 23 with clothing v1's seven pieces;
+    // 24 with the ladder.
+    assert_eq!(t.len, 24, "the barrel table lost or gained a row");
     assert_eq!((t.rolls_min, t.rolls_max), (1, 1));
     assert_eq!(t.hits, 3, "the barrel's hits came from content");
 
@@ -2586,8 +2600,8 @@ fn the_shipped_loot_tables_bake() {
         .expect("the crate table is armed");
     // 10 → 11: Rust's military crate components replaced gears, rope and
     // tarp (2026-10-13); still 11 once its raw materials went (2026-10-17);
-    // 17 with their tree's armour and blades (2026-10-18).
-    assert_eq!(k.len, 17);
+    // 17 with their tree's armour and blades (2026-10-18), 18 with the F1.
+    assert_eq!(k.len, 18);
     assert_eq!(k.hits, 5);
 }
 
@@ -3653,7 +3667,9 @@ fn the_shipped_wolf_hunts_a_narrower_circle_after_dusk() {
 /// fixture with it.
 #[test]
 fn the_brain_numbers_bake_to_what_the_code_had() {
-    use sim_core::mob::{MobContent, MOB_PIG, MOB_STAG, MOB_WOLF};
+    use sim_core::mob::{
+        MobContent, MOB_CARRIER, MOB_LURCHER, MOB_PIG, MOB_STAG, MOB_STRAY, MOB_WARDEN, MOB_WOLF,
+    };
     let c = Content::load_dir(&content_dir()).expect("shipped content must load");
     let mc = c.bake_mobs().expect("shipped animals must bake");
     let fx = MobContent::probe_fixture();
@@ -3666,6 +3682,7 @@ fn the_brain_numbers_bake_to_what_the_code_had() {
             d.howl_ticks,
             d.orbit_cm,
             d.sleep_pct,
+            d.ear,
             d.hear,
         )
     };
@@ -3674,6 +3691,10 @@ fn the_brain_numbers_bake_to_what_the_code_had() {
         (MOB_PIG, MOB_PIG),
         (MOB_WOLF, MOB_WOLF),
         (MOB_STAG, MOB_PIG),
+        (MOB_STRAY, MOB_STRAY),
+        (MOB_CARRIER, MOB_CARRIER),
+        (MOB_LURCHER, MOB_LURCHER),
+        (MOB_WARDEN, MOB_WARDEN),
     ] {
         assert_eq!(
             brain(mc.def(kind)),
@@ -3692,6 +3713,39 @@ fn the_brain_numbers_bake_to_what_the_code_had() {
         (pig.orbit_cm, pig.hear.gun_cm, pig.hear.blast_cm),
         (700, 10_000, 20_000)
     );
+}
+
+/// **The war effort's convoy** (`sim_core::convoy`): it feeds THE SEVERED
+/// GATE, a column fits the roster's block, the carrier is a real species
+/// nobody enrols, and every stack it carries is one the Gate's quota takes,
+/// so a load that gets in is never thrown away.
+#[test]
+fn the_convoy_feeds_the_gate_with_what_its_quota_takes() {
+    use sim_core::mob::MOB_CARRIER;
+    let c = Content::load_dir(&content_dir()).expect("shipped content must load");
+    let wc = c.bake_arc().expect("shipped arc must bake");
+    let mc = c.bake_mobs().expect("shipped animals must bake");
+    let k = wc.convoy_work as usize;
+    assert_eq!(c.works[k].id, "work.gate", "convoys feed the Gate");
+    assert!(wc.defs[k].act > 2);
+    assert!((1..=sim_core::limits::MAX_CONVOY).contains(&(wc.convoy_carriers as usize)));
+    assert!(wc.convoy_every > 0);
+    let carrier = mc.def(MOB_CARRIER);
+    assert!(carrier.hp > 0 && carrier.attack == 0 && carrier.per_km2_milli == 0);
+    let wants = &wc.defs[k].inputs[..wc.defs[k].n_inputs as usize];
+    let load: Vec<_> = carrier
+        .loot
+        .iter()
+        .filter(|s| s.item != sim_core::gather::NO_ITEM && s.count > 0)
+        .collect();
+    assert!(!load.is_empty(), "a carrier with nothing on its back");
+    for s in load {
+        assert!(
+            wants.iter().any(|i| i.item == s.item),
+            "a carrier hauls item {} the Gate does not take",
+            s.item
+        );
+    }
 }
 
 /// **The loop, across three content files that cannot see each other.**
@@ -4251,7 +4305,7 @@ fn the_shipped_research_tree_bakes_with_its_edge_intact() {
 #[test]
 fn the_shipped_split_is_rusts() {
     let c = Content::load_dir(&content_dir()).expect("shipped content loads");
-    let want: [(&str, u32); 57] = [
+    let want: [(&str, u32); 59] = [
         ("item.gun_flashlight", 15),
         ("item.muzzle_brake", 30),
         ("item.muzzle_boost", 30),
@@ -4283,6 +4337,7 @@ fn the_shipped_split_is_rusts() {
         ("item.armor_hazmat_suit", 60),
         ("item.armor_boots_feet", 30),
         ("item.hammer_salvaged", 30),
+        ("item.ladder_wood", 15),
         ("item.barricade_wood", 15),
         ("item.barricade_barbed", 30),
         ("item.floor_spikes", 15),
@@ -4291,6 +4346,7 @@ fn the_shipped_split_is_rusts() {
         ("item.cleaver_salvaged", 30),
         ("item.armor_tanktop_body", 15),
         ("item.beancan", 30),
+        ("item.grenade_f1", 60),
         ("item.longsword", 30),
         ("item.axe_salvaged", 60),
         ("item.icepick_salvaged", 60),
@@ -5041,6 +5097,39 @@ fn the_card_loop_is_whole() {
     );
 }
 
+/// Every shipped work wakes inside the wipe the arc is written for, whatever
+/// anybody does: a fallback past it is a floor nobody was promised, and the
+/// act after it never comes. The Gate leaves the act it opens a day at least.
+#[test]
+fn the_shipped_arc_fits_the_wipe_it_is_written_for() {
+    let c = build(&sources()).expect("shipped content loads");
+    let wipe = c.arc.wipe_hours;
+    for w in &c.works {
+        assert!(w.fallback_hour <= wipe, "{}", w.id);
+        if w.act < sim_core::works::ACT_FINALE {
+            assert!(w.fallback_hour + 24 <= wipe, "{}", w.id);
+        }
+    }
+}
+
+/// Every hour the arc runs on is in the hash: two sets that differ in one
+/// are not the same content.
+#[test]
+fn the_hash_moves_with_the_arcs_hours() {
+    let base = build(&sources()).expect("shipped content loads").hash();
+    for (from, to) in [
+        ("wipe_hours = 168", "wipe_hours = 169"),
+        ("countdown_hours = 6", "countdown_hours = 7"),
+    ] {
+        let mut srcs = sources();
+        let arc = srcs.iter_mut().find(|(n, _)| *n == "arc.toml").unwrap();
+        assert!(arc.1.contains(from), "test fixture rot: `{from}`");
+        arc.1 = arc.1.replace(from, to);
+        let moved = build(&srcs).expect("still a legal arc").hash();
+        assert_ne!(base, moved, "`{to}` hashes as `{from}`");
+    }
+}
+
 /// Every shipped work stands somewhere on the public shard's island
 /// (`shard-public.toml`'s seed): a work whose site the seed lacks can only
 /// light itself at its fallback hour, and nobody could ever pay for it
@@ -5090,6 +5179,257 @@ fn every_shipped_work_stands_on_the_public_island() {
     }
 }
 
+/// **The steel doors are spoken of in their act** (`ARC.md` §5 M2): THE
+/// GATEKEEPER, THE TRADER and THE LISTENER hint at the sealed doors through
+/// acts I to III, warn while the Gate counts, and say what walks out once it
+/// opens. Each phase is the works as `works::sweep` leaves them, and each
+/// line is picked by the server's own `ArcText::line`.
+#[test]
+fn the_steel_doors_are_spoken_of_in_their_act() {
+    use sim_core::works::{Works, WORK_COUNTDOWN, WORK_LIT, WORK_OPEN};
+    let c = build(&sources()).expect("shipped content loads");
+    let wc = c.bake_arc().expect("the arc bakes");
+    let text = c.bake_arc_text().expect("the words bake");
+    let work = |id: &str| c.works.iter().position(|w| w.id == id).expect(id);
+    let (crucible, gate) = (work("work.crucible"), work("work.gate"));
+    // (phase, what the works hold, the act, the Gate open)
+    let mut phases = Vec::new();
+    let mut w = Works::default();
+    w.refresh(&wc);
+    phases.push(("act I", w, 1, false));
+    w.w[crucible].state = WORK_OPEN;
+    w.refresh(&wc);
+    phases.push(("act II", w, 2, false));
+    w.w[gate].state = WORK_OPEN;
+    w.refresh(&wc);
+    phases.push(("act III, the Gate fed", w, 3, false));
+    w.w[gate].state = WORK_COUNTDOWN;
+    w.refresh(&wc);
+    phases.push(("act III, counting", w, 3, false));
+    w.w[gate].state = WORK_LIT;
+    w.refresh(&wc);
+    phases.push(("act IV, the Gate open", w, 4, true));
+    // Each topic's `when`, phase by phase (`None`: the line with none).
+    let expect: [(&str, &str, [Option<&str>; 5]); 3] = [
+        (
+            "speaker.gatekeeper",
+            "THE STEEL DOORS",
+            [
+                None,
+                None,
+                None,
+                Some("counting:work.gate"),
+                Some("lit:work.gate"),
+            ],
+        ),
+        (
+            "speaker.trader",
+            "THE STEEL DOORS",
+            [
+                Some("lacks:unlock.gate_open"),
+                Some("lacks:unlock.gate_open"),
+                Some("lacks:unlock.gate_open"),
+                Some("lacks:unlock.gate_open"),
+                None,
+            ],
+        ),
+        (
+            "speaker.listener",
+            "THE DOOR",
+            [
+                None,
+                None,
+                Some("open:work.gate"),
+                Some("counting:work.gate"),
+                Some("lit:work.gate"),
+            ],
+        ),
+    ];
+    for (phase, (name, works, act, open)) in phases.iter().enumerate() {
+        assert_eq!(works.act(&wc), *act, "{name}: the act");
+        assert_eq!(works.gate_open(&wc), *open, "{name}: the doors");
+        for (speaker, topic, whens) in &expect {
+            let k = c.speakers.iter().position(|s| s.id == *speaker).unwrap();
+            let t = c.speakers[k]
+                .topic
+                .iter()
+                .position(|t| t.title == *topic)
+                .unwrap_or_else(|| panic!("{speaker} has no `{topic}`"));
+            let said = text.line(k, t, works).expect("a line holds");
+            let line = c.speakers[k].topic[t]
+                .lines
+                .iter()
+                .find(|l| l.text == said)
+                .unwrap();
+            assert_eq!(
+                line.when.as_deref(),
+                whens[phase],
+                "{name}: {speaker} on {topic} said `{said}`"
+            );
+            // `WORLD.md` §11.3: places and behaviours, never what is past
+            // the door.
+            let low = said.to_lowercase();
+            for word in ["machine", "beneath", "below", "underground", "inside"] {
+                assert!(!low.contains(word), "{speaker}: `{word}` in `{said}`");
+            }
+        }
+    }
+    // THE LISTENER stands at the yard's door on the public island, a few
+    // metres off it: past a word's reach of the door, so `E` there is the
+    // door and never her.
+    let haven = sim_core::terrain::haven(20260731);
+    let lc = c.bake_lore().expect("the lore bakes");
+    let k = c
+        .speakers
+        .iter()
+        .position(|s| s.id == "speaker.listener")
+        .unwrap();
+    let (sx, _, sz) = sim_core::spot::world(&haven, &lc.speakers[k].spot).expect("she stands");
+    let yard =
+        sim_core::spot::landmark_nth(&haven, sim_core::landmark::LandmarkKind::Yard as u8, 0)
+            .expect("the public island has a yard");
+    let (vx, vz) = (0..)
+        .map_while(|i| sim_core::landmark::anchor(yard, i))
+        .find(|a| a.3 == sim_core::terrain::Occupant::Vault)
+        .map(|(x, z, _, _)| (x, z))
+        .expect("the yard keeps a vault");
+    let d = ((sx - vx) * (sx - vx) + (sz - vz) * (sz - vz)).sqrt();
+    let reach = sim_core::lore::LORE_REACH_M;
+    assert!(
+        (reach + 0.5..=8.0).contains(&d),
+        "THE LISTENER is {d} m from the door"
+    );
+}
+
+/// THE TRADER on the finale, phase by phase, by the sim's own sweep: the last
+/// line covers both ends, since a crown that went dark is sealed again. While
+/// it sleeps he says what the last island's did, if there was one. And
+/// nothing it is called or said of it names what it is (`WORLD.md` §11.3).
+#[test]
+fn the_crown_is_spoken_of_until_its_hour_and_never_named() {
+    use sim_core::works::{sweep, Works, ACT_FINALE};
+    let c = build(&sources()).expect("shipped content loads");
+    let mut wc = c.bake_arc().expect("the arc bakes");
+    let mut text = c.bake_arc_text().expect("the words bake");
+    wc.end_at(168 * 108_000);
+    let (k, d) = wc.finale().map(|(k, d)| (k, *d)).expect("a finale");
+    assert_eq!((c.works[k].id.as_str(), d.act), ("work.crown", ACT_FINALE));
+    let s = c.speakers.iter().position(|s| s.id == "speaker.trader");
+    let s = s.expect("a trader");
+    let topics = &c.speakers[s].topic;
+    let t = topics.iter().position(|t| t.title == "THE CROWN").unwrap();
+    let said = |text: &content::bake::ArcText, fed: bool, tick: u64| {
+        let mut w = Works::default();
+        let mut ev = sim_core::world::EventQueue::default();
+        let at = |t: u64| t - t % 300 + 7;
+        sweep(&wc, &mut w, at(tick.min(d.opens_at + 600)), 1, &mut ev);
+        if fed {
+            for (g, i) in w.w[k].got.iter_mut().zip(d.inputs) {
+                *g = i.need;
+            }
+        }
+        sweep(&wc, &mut w, at(tick), 1, &mut ev);
+        let line = text.line(s, t, &w).expect("a line holds");
+        let at = topics[t].lines.iter().find(|l| l.text == line);
+        at.unwrap().when.clone().unwrap_or_default()
+    };
+    let hour = d.fallback_at;
+    use content::bake::LastCrown;
+    for (last, asleep) in [
+        (LastCrown::None, "sealed:work.crown"),
+        (LastCrown::Took, "took:work.crown"),
+        (LastCrown::Empty, "empty:work.crown"),
+        (LastCrown::Dark, "dark:work.crown"),
+    ] {
+        text.last = last;
+        assert_eq!(said(&text, false, 1_000), asleep);
+        assert_eq!(said(&text, false, hour - 600), "open:work.crown");
+        assert_eq!(said(&text, true, hour - 600), "counting:work.crown");
+        assert_eq!(said(&text, true, hour), "", "it went");
+        assert_eq!(said(&text, false, hour), "", "it went dark");
+    }
+    for line in topics[t].lines.iter().map(|l| l.text.as_str()) {
+        for text in [line, &c.works[k].name, &topics[t].title] {
+            let low = text.to_lowercase();
+            for word in [
+                "machine",
+                "beneath",
+                "below",
+                "underground",
+                "launch",
+                "rocket",
+                "space",
+                "ship",
+                "engine",
+                "core",
+            ] {
+                assert!(!low.contains(word), "`{word}` in `{text}`");
+            }
+        }
+    }
+}
+
+/// The stone in THE GATE's street: the last crown's names in its text, the
+/// longest of them inside one event, and it stands clear of the town's boxes,
+/// of a word's reach of everything else there, and of where a body wakes.
+#[test]
+fn the_crown_stone_has_the_last_crowns_names() {
+    use sim_core::town;
+    let c = build(&sources()).expect("shipped content loads");
+    let mut text = c.bake_arc_text().expect("the words bake");
+    let mc = c.bake_mechs().expect("the mechanisms bake");
+    let k = c
+        .inscriptions
+        .iter()
+        .position(|i| i.id == "inscription.crown_stone")
+        .expect("the stone");
+    let read = |t: &content::bake::ArcText| t.inscription(k, &mc, 1, 2).unwrap();
+    assert_eq!(read(&text), "IT TOOK NOBODY YET");
+    text.last_crown = format!("{} AND 99 MORE", vec!["W".repeat(16); 10].join(" "));
+    assert!(read(&text).starts_with("IT TOOK WWW"));
+    assert!(read(&text).len() <= content::bake::ARC_TEXT_BYTES);
+
+    let [x, _, z] = c.inscriptions[k].at;
+    let off = |ox: f32, oz: f32| ((x - ox) * (x - ox) + (z - oz) * (z - oz)).sqrt();
+    for p in town::PARTS.iter().filter(|p| p.b[1] < 3.0 && p.b[4] > 0.1) {
+        let (dx, dz) = (x - x.clamp(p.b[0], p.b[3]), z - z.clamp(p.b[2], p.b[5]));
+        assert!(dx.hypot(dz) > 1.5, "it stands in {:?}", p.b);
+    }
+    let (sx, sz) = town::SPAWN_STREET;
+    for i in 0..7 {
+        assert!(off(sx - 3.0 + i as f32, sz) > 2.0, "a body wakes in it");
+    }
+    for &(kx, kz) in &town::KIOSKS {
+        assert!(off(kx, kz) > 2.0 * sim_core::lore::LORE_REACH_M);
+    }
+    let speakers = c.speakers.iter().map(|s| (&s.id, &s.site, s.at));
+    let stones = c.inscriptions.iter().map(|i| (&i.id, &i.site, i.at));
+    for (id, site, at) in speakers.chain(stones) {
+        if site == "town" && id != "inscription.crown_stone" {
+            assert!(off(at[0], at[2]) > sim_core::lore::LORE_REACH_M, "{id}");
+        }
+    }
+}
+
+/// A finale that could be hurried, burned or fed by a convoy is refused, and
+/// so is a second one.
+#[test]
+fn a_finale_is_only_a_finale() {
+    for (from, to) in [
+        ("countdown_hours = 24", "countdown_hours = 6"),
+        (
+            "countdown_hours = 24\nfuel = \"item.lowgrade\"\nfuel_max = 0",
+            "countdown_hours = 24\nfuel = \"item.lowgrade\"\nfuel_max = 5",
+        ),
+        (
+            "countdown_hours = 24",
+            "countdown_hours = 24\nfloor_unlock = \"unlock.sky\"",
+        ),
+    ] {
+        refuses("arc.toml", from, to, "act 4 is the finale");
+    }
+}
+
 /// The arc's references refuse when they dangle: a recipe waiting on an
 /// unlock no work grants, and a work naming a site that does not exist.
 #[test]
@@ -5101,6 +5441,31 @@ fn the_arc_refuses_what_it_cannot_resolve() {
         "no work unlocks",
     );
     refuses("arc.toml", "site = \"anvil\"", "site = \"moon\"", "no site");
+    refuses(
+        "arc.toml",
+        "fallback_hour = 96",
+        "fallback_hour = 169",
+        "after the 168-hour wipe",
+    );
+    refuses(
+        "arc.toml",
+        "wipe_hours = 168",
+        "wipe_hours = 23",
+        "24..=2160",
+    );
+    // A name the wire refuses is a work no client ever hears of.
+    refuses(
+        "arc.toml",
+        "name = \"THE CRUCIBLE\"",
+        "name = \"THE CRUCIBLE OF ASHES\"",
+        "1..=20 bytes",
+    );
+    refuses(
+        "arc.toml",
+        "unlock.springs",
+        "unlock.springs_of_plenty",
+        "over 16 bytes",
+    );
     refuses(
         "arc.toml",
         "{mech.ring_lock}",
@@ -5536,4 +5901,493 @@ fn genes_live_on_crop_seeds_alone_and_nothing_eats_them_blind() {
         "w_pct = 101",
         "past 100 per cent",
     );
+}
+
+/// A spear's throw (`[weapon.throw]`) reaches the sim in its units, and the
+/// validator refuses the throws the sim cannot fly — on a row that is not
+/// melee, too fast for the arrow's sampler, with no gravity, with a windup
+/// past the catalog's byte, or one that kills a naked head outright.
+#[test]
+fn a_spears_throw_bakes_and_the_bad_ones_are_refused() {
+    let c = Content::load_dir(&content_dir()).expect("shipped content loads");
+    let cc = c.bake_combat().expect("shipped combat bakes");
+    let idx = c.item_index("item.spear_wood").expect("the wooden spear") as usize;
+    let (hurl, melee) = cc.held_hurl(idx as u16).expect("the wooden spear throws");
+    let hz = sim_core::limits::TICK_HZ;
+    assert_eq!(hurl.speed_mmpt as u32, 20 * 1000 / hz);
+    assert_eq!(hurl.damage, 30);
+    assert_eq!(hurl.windup_ticks as u32, 500 * hz / 1000);
+    assert!(hurl.drop_mmpt2 > 0);
+    assert_eq!(melee.damage, 20, "the swing is the row's own");
+    // A hatchet throws nothing.
+    let hatchet = c.item_index("item.hatchet_stone").unwrap();
+    assert!(cc.held_hurl(hatchet).is_none());
+
+    let throw = "[weapon.throw]\nspeed_mps = 20\ndrop_mps2 = 10\ndamage = 30\nwindup_ms = 500";
+    refuses(
+        "weapons.toml",
+        throw,
+        "[weapon.throw]\nspeed_mps = 2000\ndrop_mps2 = 10\ndamage = 30\nwindup_ms = 500",
+        "the arrow's sampler can trace",
+    );
+    refuses(
+        "weapons.toml",
+        throw,
+        "[weapon.throw]\nspeed_mps = 0\ndrop_mps2 = 10\ndamage = 30\nwindup_ms = 500",
+        "the arrow's sampler can trace",
+    );
+    refuses(
+        "weapons.toml",
+        throw,
+        "[weapon.throw]\nspeed_mps = 20\ndrop_mps2 = 0\ndamage = 30\nwindup_ms = 500",
+        "drop_mps2 0 must be nonzero",
+    );
+    refuses(
+        "weapons.toml",
+        throw,
+        "[weapon.throw]\nspeed_mps = 20\ndrop_mps2 = 10\ndamage = 30\nwindup_ms = 10000",
+        "outside 1..=255",
+    );
+    refuses(
+        "weapons.toml",
+        throw,
+        "[weapon.throw]\nspeed_mps = 20\ndrop_mps2 = 10\ndamage = 50\nwindup_ms = 500",
+        "kills a naked",
+    );
+    // A bow's throw is refused.
+    refuses(
+        "weapons.toml",
+        "draw_ms = 1000",
+        &format!("draw_ms = 1000\n\n{throw}"),
+        "neither a melee weapon nor a throwable",
+    );
+}
+
+/// The grenades: both rows bake a throw and a blast, only the beancan can be
+/// planted, and one with a condition is refused, since a stack's condition
+/// is how a lit one is told from one lying about (`ranged::lob`).
+#[test]
+fn the_grenades_bake_a_throw_and_only_the_beancan_is_planted() {
+    let c = Content::load_dir(&content_dir()).expect("shipped content loads");
+    let cc = c.bake_combat().expect("shipped combat bakes");
+    let lob = |id: &str| cc.held_lob(c.item_index(id).unwrap());
+    let (_, can) = lob("item.beancan").expect("the beancan flies");
+    let (_, f1) = lob("item.grenade_f1").expect("the F1 flies");
+    assert!(can.reach_cm > 0, "the beancan still plants");
+    assert_eq!(f1.reach_cm, 0, "the F1 is only thrown");
+    assert!(cc
+        .held_hurl(c.item_index("item.beancan").unwrap())
+        .is_none());
+    for id in ["item.satchel_charge", "item.c4", "item.spear_wood"] {
+        assert!(lob(id).is_none(), "{id}");
+    }
+    // The numbers a fuse is known by stay one row's (`planted_throw`).
+    for id in ["item.beancan", "item.grenade_f1"] {
+        let (_, d) = lob(id).unwrap();
+        let (item, _) = cc
+            .planted_throw(d.structure, d.damage, d.blast_cm)
+            .expect("one row");
+        assert_eq!(Some(item), c.item_index(id), "{id}");
+    }
+    refuses(
+        "items.toml",
+        "id = \"item.grenade_f1\"\nname = \"F1 Grenade\"\nstack = 5",
+        "id = \"item.grenade_f1\"\nname = \"F1 Grenade\"\nstack = 1\ncondition_max = 100",
+        "on a grenade with a condition_max",
+    );
+}
+
+/// Strange gear (`ARC.md` act III, "strange gear starts dropping"): only a
+/// sealed vault pays it, so none exists before THE SEVERED GATE opens.
+/// Structurally (no other loot table names it) and textually (no recipe,
+/// offer, kit, drop, reward or research row anywhere in `content/` names
+/// it), so a new source of any kind trips this rather than slipping past a
+/// list of the kinds we know today.
+const STRANGE: [&str; 3] = [
+    "item.strange_blade",
+    "item.strange_helm",
+    "item.strange_draught",
+];
+
+#[test]
+fn strange_gear_comes_only_out_of_the_vaults() {
+    let c = Content::load_dir(&content_dir()).expect("shipped content loads");
+    let vault = c
+        .loot_tables
+        .iter()
+        .find(|t| t.container == "vault")
+        .expect("a vault table");
+    for id in STRANGE {
+        assert!(c.item(id).is_some(), "`{id}` is not an item");
+        assert!(
+            vault.entries.iter().any(|e| e.item == id && e.weight > 0),
+            "`{id}` is not in the vault's table"
+        );
+        for t in c.loot_tables.iter().filter(|t| t.container != "vault") {
+            assert!(
+                !t.entries.iter().any(|e| e.item == id)
+                    && !t.guaranteed.iter().any(|g| g.item == id),
+                "`{}` pays `{id}`: strange gear is the vaults' alone",
+                t.id
+            );
+        }
+        assert!(
+            !c.recipes.iter().any(|r| r.output == id),
+            "a recipe makes `{id}`: then a bench could mend it, and it could be made before the Gate"
+        );
+    }
+    // Every file but the rows that define the gear, and the vault's own table.
+    for (file, text) in sources() {
+        if matches!(
+            file,
+            "items.toml" | "weapons.toml" | "armor.toml" | "consumables.toml"
+        ) {
+            continue;
+        }
+        // The finale takes them: they go in and nothing comes out.
+        let text = if file == "arc.toml" {
+            let start = text.find("id = \"work.crown\"").expect("work.crown");
+            let end = start + text[start..].find("\n]\n").expect("its inputs end");
+            format!("{}{}", &text[..start], &text[end..])
+        } else if file == "loot.toml" {
+            let start = text.find("id = \"loot.vault\"").expect("loot.vault");
+            let end = text[start..]
+                .find("[[loot_table]]")
+                .map_or(text.len(), |e| start + e);
+            format!("{}{}", &text[..start], &text[end..])
+        } else {
+            text
+        };
+        for id in STRANGE {
+            assert!(
+                !text.contains(&format!("\"{id}\"")),
+                "{file} names `{id}`: strange gear comes only out of a vault"
+            );
+        }
+    }
+}
+
+/// **Strange gear runs on what lives in the labs, and on nothing else.** The
+/// Warm Cell drops from exactly the species `lab::dweller` names that live
+/// nowhere else, and no recipe, loot table, offer or second species touches
+/// it; the blade and the helm bake to half a charge a cell.
+#[test]
+fn a_warm_cell_comes_only_out_of_a_lab() {
+    use sim_core::mob;
+    const CELL: &str = "item.strange_cell";
+    let c = Content::load_dir(&content_dir()).expect("shipped content loads");
+    let cell = c.item_index(CELL).expect("the cell is an item");
+    let mc = c.bake_mobs().expect("shipped animals bake");
+    for kind in 0..mob::MOB_KINDS as u8 {
+        let homes: Vec<usize> = (0..sim_core::limits::MAX_MOBS)
+            .filter(|&s| mob::kind_of(s) == kind)
+            .collect();
+        let below = homes.iter().all(|&s| mob::is_lab_slot(s));
+        let drops = mc
+            .def(kind)
+            .loot
+            .iter()
+            .any(|s| s.item == cell && s.count > 0);
+        assert_eq!(drops, below, "species {kind}");
+        assert!(!below || mc.def(kind).per_km2_milli == 0);
+    }
+    for (file, text) in sources() {
+        if matches!(file, "items.toml" | "mobs.toml") {
+            continue;
+        }
+        assert!(!text.contains(&format!("\"{CELL}\"")), "{file} names it");
+    }
+    let cc = c.bake_craft().expect("recipes bake");
+    for id in ["item.strange_blade", "item.strange_helm"] {
+        let gear = c.item_index(id).unwrap();
+        let row = cc.charge_of(gear).expect("it takes a charge");
+        assert_eq!(row.cell, cell);
+        assert_eq!(
+            u32::from(row.points) * 2,
+            c.item(id).unwrap().condition_max,
+            "`{id}`"
+        );
+    }
+    assert_eq!(cc.charges.iter().filter(|r| r.points > 0).count(), 2);
+    refuses(
+        "items.toml",
+        "charge_pct = 50",
+        "charge_pct = 0",
+        "a charge puts back 1–100",
+    );
+}
+
+/// The same, through the sim's own roll: every baked table opened a few
+/// thousand times pays strange gear from the vault and from nothing else,
+/// and a wearing piece comes out whole.
+#[test]
+fn only_a_vault_rolls_strange_gear() {
+    use sim_core::gather::ItemStack;
+    use sim_core::limits::{INV_SLOTS, MAX_LOOT_TABLES};
+    let c = build(&sources()).unwrap();
+    let lc = c.bake_loot().expect("loot bakes");
+    let gc = c.bake_gather().expect("gather bakes");
+    let strange: Vec<u16> = STRANGE
+        .iter()
+        .map(|id| c.item_index(id).expect("shipped item"))
+        .collect();
+    let mut seen = [0u32; 3];
+    for which in 0..MAX_LOOT_TABLES {
+        if lc.table(which).is_none() {
+            continue;
+        }
+        for tick in 0..4000u64 {
+            let mut out = [ItemStack::EMPTY; INV_SLOTS];
+            lc.roll_into(which, &gc, 20260731, 0x0012_0034, tick * 7919, &mut out);
+            for s in out.iter().filter(|s| s.count > 0) {
+                let Some(k) = strange.iter().position(|&i| i == s.item) else {
+                    continue;
+                };
+                assert_eq!(
+                    which,
+                    sim_core::loot::LOOT_VAULT,
+                    "table {which} rolled `{}`",
+                    STRANGE[k]
+                );
+                assert_eq!(
+                    s.cond,
+                    gc.cond_max_of(s.item),
+                    "`{}` came out worn",
+                    STRANGE[k]
+                );
+                seen[k] += 1;
+            }
+        }
+    }
+    // 4,000 vaults at 3.5 rolls: the blade and helm ~350 each, the draught ~700.
+    for (k, n) in seen.iter().enumerate() {
+        assert!(*n > 100, "`{}` rolled only {n} times", STRANGE[k]);
+    }
+}
+
+/// Each piece tops what the island can make of its kind, and pays for it in
+/// wear it cannot mend: it wears (`condition_max`) and no recipe makes it,
+/// so `craft::repair_item` has nothing to price a repair against.
+#[test]
+fn strange_gear_beats_the_craftable_tier_and_wears_out() {
+    use content::schema::ArmorSlot;
+    let c = Content::load_dir(&content_dir()).expect("shipped content loads");
+    let made = |id: &str| c.recipes.iter().any(|r| r.output == id);
+    let anchors = content::balance::check(&c).expect("the bands hold");
+
+    let blade = c.weapons.iter().find(|w| w.id == STRANGE[0]).unwrap();
+    assert_eq!(blade.kind, WeaponKind::Melee);
+    assert!(
+        anchors.ttk.iter().any(|(id, _)| id == STRANGE[0]),
+        "the balance anchor did not band the blade"
+    );
+    let mut forged = 0;
+    for w in c
+        .weapons
+        .iter()
+        .filter(|w| w.kind == WeaponKind::Melee && made(&w.id))
+    {
+        assert!(
+            blade.damage >= w.damage,
+            "`{}` hits harder than the blade",
+            w.id
+        );
+        // A spear is a pole, not a blade: its reach is what it is for.
+        if !w.id.starts_with("item.spear") {
+            assert!(blade.reach_cm > w.reach_cm, "`{}` reaches as far", w.id);
+        }
+        forged += 1;
+    }
+    assert!(forged >= 6, "only {forged} craftable melee rows compared");
+
+    let helm = c.armors.iter().find(|a| a.id == STRANGE[1]).unwrap();
+    assert_eq!(helm.slot, ArmorSlot::Head);
+    for a in c
+        .armors
+        .iter()
+        .filter(|a| a.slot == ArmorSlot::Head && made(&a.id))
+    {
+        assert!(
+            helm.reduction_pct > a.reduction_pct,
+            "`{}` turns a blow as well as the helm",
+            a.id
+        );
+    }
+
+    let draught = c.consumables.iter().find(|k| k.id == STRANGE[2]).unwrap();
+    for k in c.consumables.iter().filter(|k| made(&k.id)) {
+        assert!(
+            draught.health > k.health,
+            "`{}` heals as much as the draught",
+            k.id
+        );
+    }
+    // Its cost is the meter, so it has to land on the shipped one: one alone
+    // past the line where the Verdigris hurts (and so past where regen
+    // stops), two to the top.
+    let ex = &c.balance.exposure;
+    assert!(
+        draught.fel as u32 > ex.fel_hurt_at && draught.fel as u32 > ex.fel_regen_max,
+        "the draught's fel {} does not cross fel_hurt_at {}",
+        draught.fel,
+        ex.fel_hurt_at
+    );
+    assert!(
+        2 * draught.fel as u32 >= 1000,
+        "two draughts do not fill the meter"
+    );
+
+    for id in &STRANGE[..2] {
+        assert!(c.item(id).unwrap().condition_max > 0, "`{id}` never wears");
+    }
+}
+
+/// **The standings cannot be bought.** Nothing a kiosk sells for JUNK scores
+/// more than the JUNK did, straight off the shelf or through a recycler.
+/// Low grade fuel scored nineteen times its price: 300 JUNK of it left in a
+/// base's boxes beat a whole wipe's work.
+#[test]
+fn nothing_a_kiosk_sells_is_worth_more_than_it_cost() {
+    let c = Content::load_dir(&content_dir()).expect("shipped content must load");
+    let worth = |id: &str| content::balance::worth_minutes(&c, id);
+    let mut sold = 0;
+    for o in c.vendors.iter().flat_map(|v| &v.offer) {
+        if o.pay != "item.junk" {
+            continue;
+        }
+        sold += 1;
+        let paid = f64::from(o.pay_n) * worth("item.junk") + 1e-9;
+        let got = f64::from(o.get_n) * worth(&o.get);
+        assert!(got <= paid, "{} scores {got:.2} for {paid:.2}", o.get);
+        let scrap: f64 = c
+            .cooks
+            .iter()
+            .filter(|k| k.station == content::schema::CookStation::Recycler && k.input == o.get)
+            .map(|k| f64::from(o.get_n) * f64::from(k.count) * worth(&k.output))
+            .sum();
+        assert!(
+            scrap <= paid,
+            "{} recycles to {scrap:.2} for {paid:.2}",
+            o.get
+        );
+    }
+    assert!(sold > 0);
+    // And in the table the shard reads, hundredths a unit.
+    let table = c.bake_worth();
+    let baked = |id: &str| table[c.item_index(id).expect("an item") as usize];
+    for o in c.vendors.iter().flat_map(|v| &v.offer) {
+        if o.pay == "item.junk" {
+            let got = u32::from(o.get_n) * baked(&o.get);
+            let paid = u32::from(o.pay_n) * baked("item.junk");
+            assert!(got <= paid, "{} scores {got} for {paid} baked", o.get);
+        }
+    }
+    assert_eq!(baked("item.lowgrade"), 7, "12 JUNK for 50");
+}
+
+/// The supply drop bakes onto the tables it names, pays guns once THE
+/// CRUCIBLE has burned and none before (`mobs.toml` `[airdrop]`), and
+/// refuses a timetable its one slot could not keep.
+#[test]
+fn the_supply_drop_holds_no_gun_until_there_is_powder() {
+    use content::schema::WeaponKind;
+    let c = build(&sources()).unwrap();
+    let a = c.airdrop.clone().expect("a supply drop ships");
+    let guns = |container: &str| {
+        let t = c
+            .loot_tables
+            .iter()
+            .find(|t| t.container == container)
+            .expect("its table");
+        let sure = t.guaranteed.iter().map(|g| &g.item);
+        t.entries
+            .iter()
+            .map(|e| &e.item)
+            .chain(sure)
+            .filter(|&item| {
+                c.weapons
+                    .iter()
+                    .any(|w| w.id == *item && w.kind == WeaponKind::Firearm)
+            })
+            .count()
+    };
+    assert_eq!(guns(&a.early_container), 0, "a gun before there is powder");
+    assert!(guns(&a.container) > 3);
+    let d = c.bake_beacons().unwrap();
+    assert_eq!((d.first, d.every, d.jitter), (54_000, 135_000, 36_000));
+    assert_eq!(d.lock, 3_600);
+    assert_eq!(d.container as usize, sim_core::loot::LOOT_SUPPLY);
+    assert_eq!(Some(d.until_unlock), c.unlock_code("unlock.gunpowder"));
+
+    for (from, to) in [
+        ("jitter_minutes = 20", "jitter_minutes = 75"),
+        ("lock_seconds = 120", "lock_seconds = 0"),
+        ("every_minutes = 75", "every_minutes = 5"),
+        ("container = \"supply\"", "container = \"sofa\""),
+        ("early_rolls = 2", "early_rolls = 0"),
+    ] {
+        refuses("mobs.toml", from, to, "airdrop: ");
+    }
+}
+
+/// What calls a plane is a prize: the elite crates and the steel doors hold
+/// it, and nothing a new player opens, buys or crafts does. The client tells
+/// it by its name.
+#[test]
+fn a_signal_is_found_and_only_in_the_best_crates() {
+    let c = build(&sources()).unwrap();
+    let id = c.airdrop.as_ref().unwrap().signal.clone();
+    assert_eq!(c.item(&id).unwrap().name, "Signal Can");
+    assert!(!c.recipes.iter().any(|r| r.output == id));
+    for (name, text) in sources() {
+        let rows = text.matches(&format!("\"{id}\"")).count();
+        let want = match name {
+            "items.toml" | "mobs.toml" => 1,
+            "loot.toml" => 2,
+            _ => 0,
+        };
+        assert_eq!(rows, want, "{name}");
+    }
+    for t in &c.loot_tables {
+        let best = matches!(t.container.as_str(), "elite" | "vault");
+        assert_eq!(t.entries.iter().any(|e| e.item == id), best, "{}", t.id);
+    }
+}
+
+/// A star falls only under THE OBSERVATORY's lamps, and pays ore and parts.
+#[test]
+fn the_star_bakes_onto_its_own_table() {
+    let c = build(&sources()).unwrap();
+    let d = c.bake_beacons().unwrap().star;
+    assert_eq!(d.nights, 3);
+    assert_eq!(d.container as usize, sim_core::loot::LOOT_STAR);
+    assert_eq!(Some(d.unlock), c.unlock_code("unlock.starlight"));
+    refuses(
+        "mobs.toml",
+        "one_night_in = 3",
+        "one_night_in = 0",
+        "star: ",
+    );
+    refuses(
+        "mobs.toml",
+        "container = \"star\"",
+        "container = \"sofa\"",
+        "star: ",
+    );
+}
+
+/// The ziggurat's coffer pays the sanctum's crates, and its rest outlasts
+/// its count.
+#[test]
+fn the_coffer_bakes_onto_the_elite_table() {
+    let d = build(&sources()).unwrap().bake_beacons().unwrap().coffer;
+    assert_eq!((d.count, d.rest, d.rolls), (27_000, 108_000, 2));
+    assert_eq!(d.container as usize, sim_core::loot::LOOT_ELITE);
+    for (from, to) in [
+        ("count_minutes = 15", "count_minutes = 0"),
+        ("\nrolls = 2\n", "\nrolls = 0\n"),
+        ("container = \"elite\"", "container = \"sofa\""),
+    ] {
+        refuses("mobs.toml", from, to, "coffer: ");
+    }
 }

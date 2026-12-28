@@ -105,6 +105,17 @@ pub struct Cell {
     pub row: usize,
 }
 
+/// How many slots of `kind` there are to address, `cont` being the open
+/// container's own slots: the kind's bound is only the widest box's, and a
+/// stack aimed past a small one's eighteen is refused by the sim.
+fn width(kind: u8, cont: &[ItemStack]) -> usize {
+    if is_own(kind) {
+        slots_in(kind)
+    } else {
+        slots_in(kind).min(cont.len())
+    }
+}
+
 /// The cell a slot index draws in, or `None` past the container's width.
 pub fn cell_of(kind: u8, slot: usize) -> Option<Cell> {
     if slot >= slots_in(kind) {
@@ -250,7 +261,7 @@ pub fn move_args(
     to_slot: usize,
     grab: Grab,
     inv: &[ItemStack; INV_SLOTS],
-    cont: &[ItemStack; INV_SLOTS],
+    cont: &[ItemStack],
     worn: &[ItemStack],
 ) -> Option<MoveArgs> {
     // 1 · a kind the wire's two-bit field will carry.
@@ -271,8 +282,9 @@ pub fn move_args(
     if !is_own(from_kind) && !is_own(to_kind) && from_kind != to_kind {
         return None;
     }
-    // 3 · each slot inside its OWN container's width.
-    if from_slot >= slots_in(from_kind) || to_slot >= slots_in(to_kind) {
+    // 3 · each slot inside its OWN container's width: the open container's is
+    //     as long as `cont` is handed in (`ClientCore::open_slots`).
+    if from_slot >= width(from_kind, cont) || to_slot >= width(to_kind, cont) {
         return None;
     }
     // 4 · not the address it came from.
@@ -372,6 +384,21 @@ pub fn take_only_bag(cont_kind: u8, cont_handle: u32, bags: &[protocol::event::W
         && bags
             .iter()
             .any(|b| b.id == cont_handle && b.kind != protocol::event::BAG_KIND_PACK)
+}
+
+/// Is the open container a supply crate (`WireBag::is_crate`)?
+pub fn supply_crate(cont_kind: u8, handle: u32, bags: &[protocol::event::WireBag]) -> bool {
+    cont_kind == CONT_BAG && bags.iter().any(|b| b.id == handle && b.is_crate())
+}
+
+/// The kind [`refusal_text_in`] speaks of the open container as: a supply
+/// crate is a bag to the sim and says a crate's sentence, not a carcass's.
+pub fn spoken_kind(cont_kind: u8, handle: u32, bags: &[protocol::event::WireBag]) -> u8 {
+    if supply_crate(cont_kind, handle, bags) {
+        CONT_WORLD
+    } else {
+        cont_kind
+    }
 }
 
 /// Would this move put something into a take-only bag ([`take_only_bag`]):
@@ -613,7 +640,7 @@ pub fn quick_move(
     from_slot: usize,
     catalog: &ItemCatalog,
     inv: &[ItemStack; INV_SLOTS],
-    cont: &[ItemStack; INV_SLOTS],
+    cont: &[ItemStack],
     worn: &[ItemStack],
 ) -> Quick {
     let view = |kind: u8| -> &[ItemStack] {
@@ -687,7 +714,7 @@ pub fn quick_move(
 
     let dst = view(to_kind);
     let cap = catalog.stack_max(src.item as usize);
-    let width = slots_in(to_kind);
+    let width = width(to_kind, cont);
     let mut empty = None;
     let mut empty_belt = None;
     let mut belt_merge = None;
@@ -790,7 +817,7 @@ fn finish(
     to_slot: usize,
     grab: Grab,
     inv: &[ItemStack; INV_SLOTS],
-    cont: &[ItemStack; INV_SLOTS],
+    cont: &[ItemStack],
     worn: &[ItemStack],
 ) -> Quick {
     match move_args(
@@ -835,7 +862,7 @@ pub fn quick_move_stack(
     from_slot: usize,
     catalog: &ItemCatalog,
     inv: &mut [ItemStack; INV_SLOTS],
-    cont: &mut [ItemStack; INV_SLOTS],
+    cont: &mut [ItemStack],
     worn: &mut [ItemStack],
     out: &mut Vec<MoveArgs>,
 ) -> Quick {
@@ -878,6 +905,66 @@ pub fn quick_move_stack(
     first
 }
 
+/// `1`-`6` over a slot: the stack under the pointer goes to belt slot
+/// `belt`, topping up its like, else moving in or trading places. `None` over
+/// that belt slot itself. `take_only` is [`take_only_bag`] of what is open.
+#[allow(clippy::too_many_arguments)]
+pub fn to_belt(
+    cont_handle: u32,
+    take_only: bool,
+    from_kind: u8,
+    from_slot: usize,
+    belt: usize,
+    catalog: &ItemCatalog,
+    inv: &[ItemStack; INV_SLOTS],
+    cont: &[ItemStack; INV_SLOTS],
+    worn: &[ItemStack],
+) -> Option<Quick> {
+    if from_kind == CONT_SELF && from_slot == belt {
+        return None;
+    }
+    let from: &[ItemStack] = match from_kind {
+        CONT_SELF => inv,
+        CONT_WEAR => worn,
+        _ => cont,
+    };
+    let src = from.get(from_slot).copied().unwrap_or_default();
+    let dst = inv.get(belt).copied().unwrap_or_default();
+    if src.count == 0 {
+        return Some(Quick::Refused("there is nothing in that slot"));
+    }
+    // A swap puts the belt's stack back where this one came from, and a crate
+    // or a carcass takes nothing.
+    if deposit_refused(from_kind, CONT_SELF, src, dst)
+        || take_only_refused(take_only, from_kind, CONT_SELF, src, dst)
+    {
+        return Some(Quick::Refused(refusal_text_in(
+            sim_core::inventory::REFUSE_M_NO_INPUT as u8,
+            from_kind,
+        )));
+    }
+    let cap = catalog.stack_max(src.item as usize);
+    let grab = if dst.count > 0 && dst.joins(&src) && cap > 0 {
+        match cap.saturating_sub(dst.count) {
+            0 => return Some(Quick::Refused("that stack is full")),
+            room => Grab::Fit(room),
+        }
+    } else {
+        Grab::All
+    };
+    Some(finish(
+        cont_handle,
+        from_kind,
+        from_slot,
+        CONT_SELF,
+        belt,
+        grab,
+        inv,
+        cont,
+        worn,
+    ))
+}
+
 /// Play a planned move onto the planning copies the way `plan_move` and
 /// `resolve` will on the shard: the source loses `count` (and an emptied
 /// slot zeroes both fields, `gather.rs`'s canonical empty), the
@@ -885,16 +972,16 @@ pub fn quick_move_stack(
 /// condition and skin. A looting quick-move only ever plans a transfer —
 /// a merge of the same item and skin, or into an empty slot — so there is
 /// no swap arm to mirror (a wear can swap, and is never applied).
-fn apply(
+pub(crate) fn apply(
     a: &MoveArgs,
     inv: &mut [ItemStack; INV_SLOTS],
-    cont: &mut [ItemStack; INV_SLOTS],
+    cont: &mut [ItemStack],
     worn: &mut [ItemStack],
 ) {
     fn side<'a>(
         kind: u8,
         inv: &'a mut [ItemStack; INV_SLOTS],
-        cont: &'a mut [ItemStack; INV_SLOTS],
+        cont: &'a mut [ItemStack],
         worn: &'a mut [ItemStack],
     ) -> &'a mut [ItemStack] {
         match kind {
@@ -1169,6 +1256,23 @@ pub fn container_title(kind: u8) -> &'static str {
     }
 }
 
+/// A world container's title by what stands at its cell (the handle is the
+/// cell key, so the scatter names it): an opened landmark vault says VAULT,
+/// not CRATE. The `[E] OPEN` prompt names it by this too
+/// ([`crate::ui::interact::Pick::prompt`]), so the two cannot disagree.
+pub fn world_container_title(occupant: sim_core::terrain::Occupant) -> &'static str {
+    use sim_core::terrain::Occupant;
+    match occupant {
+        Occupant::Vault => "VAULT",
+        Occupant::GreenCrate => "GREEN CRATE",
+        Occupant::BlueCrate => "BLUE CRATE",
+        Occupant::EliteCrate => "ELITE CRATE",
+        Occupant::FoodCrate => "FOOD BOX",
+        Occupant::CacheSlot => "CACHE",
+        _ => container_title(CONT_WORLD),
+    }
+}
+
 /// The name bar's text, or `None` when it would only repeat the head.
 ///
 /// **Two of the three ground kinds have no instance name to give.** A
@@ -1221,10 +1325,8 @@ pub fn wear_slot_label(s: usize) -> &'static str {
     }
 }
 
-/// Width of the container panel's grid, in cells. A box is narrower than
-/// the view that carries it: the wire ships `INV_SLOTS` slots whatever kind
-/// is open, and the tail stays zero for a box — so a panel that drew all 30
-/// would draw twelve slots and eighteen lies.
+/// Width of the container panel's grid, in cells. How many it has in all is
+/// `ClientCore::open_width`.
 ///
 /// **Derived from `slots_in` rather than listed**, which is the same move
 /// the re-export at the top of this file makes and for the same reason.
@@ -1232,9 +1334,8 @@ pub fn wear_slot_label(s: usize) -> &'static str {
 /// else; that is a hand-kept mirror of `sim_core`'s width table, and a
 /// two-slot wear container would have drawn as six — four of them lies,
 /// which is the defect the paragraph above describes arriving at the next
-/// kind. This form is identical for all four older kinds (30 and 12 both
-/// clamp to `GRID_COLS`; 12 was already reaching `BOX_SLOTS.min`) and
-/// correct for the fifth without naming it.
+/// kind. This form is identical for every wider kind and correct for the
+/// body without naming it.
 pub fn container_cols(kind: u8) -> usize {
     slots_in(kind).min(GRID_COLS)
 }

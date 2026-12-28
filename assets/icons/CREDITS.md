@@ -189,7 +189,9 @@ game's own models, ours as well.
 | `wooden_arrow.png` | `lorc/arrowhead` |
 | `wooden_barricade.png` | `delapouite/palisade` |
 | `wooden_door.png` | `delapouite/door` |
+| `wooden_double_door.png`, `sheet_metal_double_door.png` | renders of the game's own doors (ours) |
 | `wooden_floor_spikes.png` | `delapouite/spiky-pit` |
+| `wooden_ladder.png` | a render of the game's own ladder (ours) |
 | `wooden_spear.png` | `lorc/spears` |
 | `workbench.png` | `lorc/hammer-nails` |
 | `workbench_2.png` | `lorc/anvil-impact` |
@@ -212,8 +214,16 @@ more (`ci/bake_icons.py` fetches from GitHub).
 | `blue_keycard.png` | `ci/icons/keycards.py` (ours) |
 | `full_water_jug.png` | `ci/icons/water_vessels.py` (ours) |
 | `burnt_meat.png` | `ci/icons/burnt_meat.svg` (ours) |
+| `grade_metal.png` | `ci/icons/grade_icons.py` (ours) |
+| `grade_stone.png` | `ci/icons/grade_icons.py` (ours) |
+| `grade_wood.png` | `ci/icons/grade_icons.py` (ours) |
 | `green_keycard.png` | `ci/icons/keycards.py` (ours) |
+| `map_coffer.png` | `ci/icons/map_coffer.svg` (ours) |
+| `map_drop.png` | `ci/icons/map_drop.svg` (ours) |
+| `map_plane.png` | `ci/icons/map_plane.svg` (ours) |
 | `map_player.png` | `ci/icons/map_player.svg` (ours) |
+| `map_shop.png` | `ci/icons/map_shop.svg` (ours) |
+| `map_star.png` | `ci/icons/map_star.svg` (ours) |
 | `red_keycard.png` | `ci/icons/keycards.py` (ours) |
 | `shape_doorway.png` | `ci/icons/shape_doorway.svg` (ours) |
 | `shape_floor.png` | `ci/icons/shape_floor.svg` (ours) |
@@ -243,3 +253,9 @@ more (`ci/bake_icons.py` fetches from GitHub).
 | `pumpkin.png` | `ci/icons/crops.py` (ours) |
 | `pumpkin_seed.png` | `ci/icons/crops.py` (ours) |
 | `berry_seed.png` | `ci/icons/crops.py` (ours) |
+| `humming_blade.png` | `lorc/broadsword`, the longsword's recoloured |
+| `still_helm.png` | `lorc/visored-helm`, the coffee can's recoloured |
+| `signal_can.png` | `ci/icons/signal_can.py` (ours) |
+| `f1_grenade.png` | the kit's own model (`render/heldkit.rs`), photographed (ours) |
+| `bright_draught.png` | `lorc/standing-potion`, the tonic's recoloured |
+| `warm_cell.png` | `ci/icons/strange_gear.py` (ours) |

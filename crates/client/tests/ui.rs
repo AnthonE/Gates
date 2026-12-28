@@ -45,7 +45,7 @@ use sim_core::build::{
 };
 use sim_core::combat;
 use sim_core::craft::CraftContent;
-use sim_core::deploy::DeployContent;
+use sim_core::deploy::{box_slots, DeployContent, ARCH_BOX, ARCH_BOX_LARGE};
 use sim_core::gather::ItemStack;
 use sim_core::inventory::{CONT_BAG, CONT_BOX, CONT_SELF, CONT_WEAR, CONT_WORLD};
 use sim_core::limits::{BOX_SLOTS, INV_SLOTS, WEAR_SLOTS};
@@ -394,20 +394,28 @@ fn refusals_in_order() {
     .is_some());
 
     // 3 · a slot past its OWN container's width. The encoder would carry
-    //     box slot 20 — `slots_in` is why the panel does not send it.
+    //     slot 18 of a small box — `cont` is as long as the box that is open
+    //     (`ClientCore::open_slots`), and that is why the panel does not
+    //     send it.
     assert_eq!(slots::slots_in(CONT_BOX), BOX_SLOTS);
-    assert!(slots::move_args(
-        HANDLE,
-        CONT_BOX,
-        0,
-        CONT_BOX,
-        BOX_SLOTS,
-        Grab::All,
-        &inv,
-        &cont,
-        &bare()
-    )
-    .is_none());
+    let into = |to, width: usize| {
+        slots::move_args(
+            HANDLE,
+            CONT_BOX,
+            0,
+            CONT_BOX,
+            to,
+            Grab::All,
+            &inv,
+            &cont[..width],
+            &bare(),
+        )
+    };
+    let small = box_slots(ARCH_BOX);
+    assert!(into(small - 1, small).is_some());
+    assert!(into(small, small).is_none());
+    assert!(into(small, box_slots(ARCH_BOX_LARGE)).is_some());
+    assert!(into(BOX_SLOTS, BOX_SLOTS).is_none());
     // The same slot number in your own inventory is fine: the bound is
     // per-kind, not one flat INV_SLOTS for everything.
     assert!(slots::move_args(
@@ -415,7 +423,7 @@ fn refusals_in_order() {
         CONT_SELF,
         0,
         CONT_SELF,
-        BOX_SLOTS,
+        small,
         Grab::All,
         &inv,
         &cont,
@@ -552,6 +560,50 @@ fn a_half_drag_sends_half() {
     )
     .unwrap();
     assert_eq!(m.count, 1);
+}
+
+/// A right-click into a box aims at its own free slots and stops when they
+/// are gone: the twelve cells a small box does not have are not free slots.
+#[test]
+fn a_quick_move_fills_a_box_to_its_own_width() {
+    for arch in [ARCH_BOX, ARCH_BOX_LARGE] {
+        let width = box_slots(arch);
+        let (mut inv, mut cont, mut worn) = (
+            [ItemStack::default(); INV_SLOTS],
+            [ItemStack::default(); INV_SLOTS],
+            bare(),
+        );
+        cont[..width - 1].fill(ItemStack {
+            item: 9,
+            count: 1,
+            ..ItemStack::EMPTY
+        });
+        let mut aim = |cont: &mut [ItemStack]| {
+            inv[8] = ItemStack {
+                item: 4,
+                count: 1,
+                ..ItemStack::EMPTY
+            };
+            let mut out = Vec::new();
+            slots::quick_move_stack(
+                CONT_BOX,
+                HANDLE,
+                CONT_SELF,
+                8,
+                &protocol::event::ItemCatalog::EMPTY,
+                &mut inv,
+                &mut cont[..width],
+                &mut worn,
+                &mut out,
+            );
+            out.iter().map(|m| m.to_slot as usize).collect::<Vec<_>>()
+        };
+        assert_eq!(aim(&mut cont), [width - 1], "arch {arch}: the last slot");
+        assert!(
+            aim(&mut cont).is_empty(),
+            "arch {arch}: and then it is full"
+        );
+    }
 }
 
 #[test]
@@ -1057,6 +1109,7 @@ fn built(placed: bool) -> Progress {
         scatter: (25, 25),
         clutter: (81, 81),
         far: true,
+        town: true,
         pipelines: 0,
     }
 }
@@ -1087,6 +1140,7 @@ fn the_bar_does_not_move_before_the_server_places_you() {
         scatter: (0, 25),
         clutter: (0, 81),
         far: false,
+        town: false,
         pipelines: 0,
     };
     assert_eq!(half.fraction(), 0.0);
@@ -1094,7 +1148,7 @@ fn the_bar_does_not_move_before_the_server_places_you() {
     // The same counters, placed: now the mean is the mean.
     let mut placed = half;
     placed.placed = true;
-    assert!((placed.fraction() - 1.0 / 3.0).abs() < 1e-6);
+    assert_eq!(placed.fraction(), 0.25);
 }
 
 #[test]
@@ -1125,6 +1179,47 @@ fn a_built_world_waits_for_its_pipelines() {
     assert_eq!(p.stage(), "Preparing shaders");
     p.pipelines = 0;
     assert!(p.done());
+}
+
+#[test]
+fn a_built_island_still_waits_for_the_gate_and_says_so() {
+    // The town is one 9 MB download, and the last to land on an ordinary
+    // line: the bar used to stand at 100% over "Entering" for all of it.
+    let mut p = built(true);
+    p.town = false;
+    p.pipelines = 3;
+    assert!(
+        !p.built(),
+        "a stalled pipeline count must not skip the town"
+    );
+    assert!(!p.done());
+    assert_eq!(p.fraction(), 0.75);
+    assert_eq!(p.stage(), "Fetching THE GATE");
+    // While there is island left to build, that is what it says.
+    p.clutter.0 = 0;
+    assert_eq!(p.stage(), "Building the island");
+}
+
+#[test]
+fn a_loading_tip_turns_over_and_the_first_hour_leads() {
+    use client::ui::load::{tip, FIRST_HOUR, TIPS, TIP_S};
+
+    for visit in [0, 3, 7, 1_798_163_201] {
+        let seen: Vec<_> = (0..TIPS.len())
+            .map(|n| tip(visit, n as f32 * TIP_S + 0.1))
+            .collect();
+        for (n, line) in seen.iter().enumerate() {
+            let first = TIPS[..FIRST_HOUR].contains(line);
+            assert_eq!(first, n < FIRST_HOUR, "visit {visit}, tip {n}: {line}");
+        }
+        let mut all = seen.clone();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), TIPS.len(), "visit {visit} repeats a tip");
+        assert_eq!(tip(visit, TIP_S * TIPS.len() as f32 + 0.1), seen[0]);
+    }
+    // A short wait still shows the next visit something else.
+    assert_ne!(tip(7, 0.0), tip(8, 0.0));
 }
 
 // ---------------------------------------------------------------------------
@@ -2920,7 +3015,7 @@ fn a_one_character_budget_keeps_the_glyph_and_drops_the_marker() {
 
 use client::ui::interact as pick_mod;
 use client::ui::keypad::{lock_target, LockTarget};
-use sim_core::deploy::{DeployDef, DeployRec, ARCH_BOX, ARCH_DOOR, ARCH_LOCK};
+use sim_core::deploy::{DeployDef, DeployRec, ARCH_DOOR, ARCH_LOCK};
 
 /// A pick as `resolve` would fill it for a deploy record: address, sync'd
 /// archetype, and the wire's lock mirror bit.
@@ -3157,9 +3252,11 @@ fn target(store: Store, row: u8, hp: u16, hp_max: u16) -> Target {
 
 #[test]
 fn the_ring_has_each_live_verb_once_including_rotate() {
-    assert_eq!(hammer::VERBS.len(), 5);
+    assert_eq!(hammer::VERBS.len(), 7);
     for v in [
-        HVerb::Upgrade,
+        HVerb::Grade(MAT_WOOD),
+        HVerb::Grade(MAT_STONE),
+        HVerb::Grade(MAT_METAL),
         HVerb::Repair,
         HVerb::Demolish,
         HVerb::PickUp,
@@ -3175,6 +3272,15 @@ fn the_ring_has_each_live_verb_once_including_rotate() {
             "a blank wedge is the dark-panel defect"
         );
         assert!(!hammer::blurb(v).is_empty());
+    }
+    // A slip off a grade must not take the wall down.
+    let n = hammer::VERBS.len();
+    let down = hammer::VERBS
+        .iter()
+        .position(|v| *v == HVerb::Demolish)
+        .unwrap();
+    for i in [(down + 1) % n, (down + n - 1) % n] {
+        assert!(!matches!(hammer::VERBS[i], HVerb::Grade(_)));
     }
 }
 
@@ -3257,43 +3363,57 @@ fn each_verb_acts_only_through_its_own_store() {
 }
 
 #[test]
-fn upgrade_picks_the_next_rung_the_way_u_does() {
-    let (defs, have) = hammer_piece_defs();
-    // Wood (row 0) upgrades into stone — `structure::next_material`'s
-    // answer, the same one press `U` sends.
-    assert_eq!(
+fn a_grade_wedge_sends_its_own_grade_from_any_lower_one() {
+    let (mut defs, _) = hammer_piece_defs();
+    defs.pieces[3] = PieceDef {
+        material: MAT_TWIG,
+        ..defs.pieces[0]
+    };
+    // A shape with no metal row.
+    defs.pieces[4] = PieceDef {
+        shape: SHAPE_FOUNDATION,
+        ..defs.pieces[0]
+    };
+    defs.piece_count = 5;
+    let act = |m, store, row, have| {
         hammer::act(
-            HVerb::Upgrade,
-            Some(&target(Store::Piece, 0, 500, 500)),
+            HVerb::Grade(m),
+            Some(&target(store, row, 500, 500)),
             &defs,
-            have
-        ),
-        Act::Upgrade {
-            cx: 7,
-            cz: 9,
-            level: 1,
-            loc: 2,
-            material: MAT_STONE
-        }
+            have,
+        )
+    };
+    let up = |material| Act::Upgrade {
+        cx: 7,
+        cz: 9,
+        level: 1,
+        loc: 2,
+        material,
+    };
+    // Twig goes straight to any grade, and a grade is one upgrade.
+    for m in [MAT_WOOD, MAT_STONE, MAT_METAL] {
+        assert_eq!(act(m, Store::Piece, 3, 5), up(m));
+    }
+    assert_eq!(act(MAT_METAL, Store::Piece, 0, 5), up(MAT_METAL));
+    // Sideways and down say why, and send nothing.
+    for m in [MAT_WOOD, MAT_STONE] {
+        assert_eq!(
+            act(m, Store::Piece, 1, 5),
+            Act::Say("already that grade or better")
+        );
+    }
+    assert_eq!(
+        act(MAT_METAL, Store::Piece, 4, 5),
+        Act::Say("no such grade for this piece")
     );
-    // Metal (row 2) is the top of the ladder.
+    // The metal row is still on its way.
     assert_eq!(
-        hammer::act(
-            HVerb::Upgrade,
-            Some(&target(Store::Piece, 2, 500, 500)),
-            &defs,
-            have
-        ),
-        Act::Say("nothing to upgrade into")
+        act(MAT_METAL, Store::Piece, 0, 2),
+        Act::Say("waiting for building details")
     );
     // A deployable has no ladder — `upgrade_near`'s own sentence.
     assert_eq!(
-        hammer::act(
-            HVerb::Upgrade,
-            Some(&target(Store::Deploy, 0, 500, 500)),
-            &defs,
-            have
-        ),
+        act(MAT_METAL, Store::Deploy, 0, 5),
         Act::Say("that is not a building piece")
     );
 }
@@ -3353,6 +3473,44 @@ fn rotate_sends_the_exact_stair_or_edge_address_and_refuses_other_targets() {
     ));
 }
 
+/// `U` repeats a grade the wheel really bought. A refused wedge used to be
+/// remembered too, and every press of `U` after it asked for stone.
+#[test]
+fn u_remembers_only_a_grade_the_wheel_bought_and_names_what_is_short() {
+    let (mut defs, _) = hammer_piece_defs();
+    defs.pieces[1].n_costs = 1;
+    defs.pieces[1].costs = [(2, 1300), (0, 0)];
+    let wood = target(Store::Piece, 0, 500, 500);
+    let stone = target(Store::Piece, 1, 500, 500);
+    let holding = |count| {
+        let mut inv = [ItemStack::default(); INV_SLOTS];
+        inv[0] = ItemStack {
+            item: 2,
+            count,
+            ..ItemStack::default()
+        };
+        inv
+    };
+    let grade = HVerb::Grade(MAT_STONE);
+    let picked = |v, near, n| hammer::picked(v, near, &defs, 3, &holding(n));
+    assert_eq!(picked(grade, Some(&wood), 1300), Some(MAT_STONE));
+    assert_eq!(picked(grade, Some(&wood), 1299), None, "a dimmed wedge");
+    assert_eq!(picked(grade, None, 1300), None, "no wall in reach");
+    assert_eq!(picked(grade, Some(&stone), 1300), None, "already stone");
+    assert_eq!(picked(HVerb::Rotate, Some(&wood), 1300), None);
+
+    let short = |n| {
+        let c = protocol::ItemCatalog::EMPTY;
+        hammer::short_of(&wood, &defs, 3, MAT_STONE, &c, &holding(n))
+    };
+    let why = short(40).expect("short of it");
+    assert!(
+        why.starts_with("Stone takes 1,300 #2, you have 40"),
+        "{why}"
+    );
+    assert_eq!(short(1300), None);
+}
+
 #[test]
 fn hammer_upgrade_quote_uses_the_received_matching_shape_and_inventory() {
     let (mut defs, _) = hammer_piece_defs();
@@ -3366,15 +3524,19 @@ fn hammer_upgrade_quote_uses_the_received_matching_shape_and_inventory() {
     };
     defs.pieces[1].shape = SHAPE_FOUNDATION;
     defs.piece_count = 4;
-    assert_eq!(hammer::upgrade_row(&piece, &defs, 3), None);
-    assert_eq!(hammer::upgrade_row(&piece, &defs, 4), Some(3));
+    assert_eq!(hammer::upgrade_row(&piece, &defs, 3, MAT_STONE), None);
+    assert_eq!(hammer::upgrade_row(&piece, &defs, 4, MAT_STONE), Some(3));
     let mut inv = [ItemStack::default(); INV_SLOTS];
     inv[0] = ItemStack {
         item: 2,
         count: 30,
         ..ItemStack::default()
     };
-    let (quote, n) = build::costs(&defs, hammer::upgrade_row(&piece, &defs, 4).unwrap(), &inv);
+    let (quote, n) = build::costs(
+        &defs,
+        hammer::upgrade_row(&piece, &defs, 4, MAT_STONE).unwrap(),
+        &inv,
+    );
     assert_eq!(n, 1);
     assert_eq!((quote[0].item, quote[0].units, quote[0].have), (2, 37, 30));
     assert!(quote[0].short());
@@ -3577,6 +3739,7 @@ fn shard(name: &str, players: Option<u32>) -> Listing {
         players,
         max_players: Some(100),
         ping_ms: Some(20),
+        ping_samples: [None; servers::PING_SAMPLES],
         status_url: None,
         alt_addrs: Vec::new(),
         proto: None,
@@ -3967,6 +4130,97 @@ fn a_poll_rewrites_the_count_and_the_direct_row_takes_none() {
     assert!(!direct.apply_status(&st));
     assert_eq!(direct.population(), "?", "never a count nobody published");
     assert_eq!(direct.ping(), "?");
+}
+
+#[test]
+fn ping_is_the_least_of_the_last_three_round_trips() {
+    let mut row = Listing::from_shard(&shardlist_shard("h:1"));
+    assert_eq!(row.ping(), "?", "nothing measured is never a number");
+    assert!(row.apply_ping(40), "the first sample is news");
+    assert_eq!(row.ping(), "40");
+    assert!(row.apply_ping(30));
+    assert!(
+        !row.apply_ping(90),
+        "a spike under a lower sample is not shown"
+    );
+    assert_eq!(row.ping(), "30");
+    assert!(!row.apply_ping(35));
+    // 30 is now three samples old and drops out: 90, 35, 50 leave 35.
+    assert!(
+        row.apply_ping(50),
+        "the floor rose once its sample aged out"
+    );
+    assert_eq!(row.ping(), "35");
+
+    let mut direct = Listing::direct("127.0.0.1:4433");
+    assert!(!direct.apply_ping(5), "the Direct row times nothing");
+    assert_eq!(direct.ping(), "?");
+}
+
+#[test]
+fn a_ping_is_timed_only_on_the_games_own_host() {
+    let t = servers::ping_target;
+    let at = |h: &str, p: u16| Some((h.to_string(), p));
+    // The status endpoint on the game's host, the port from the scheme or the
+    // url; the game's own port never has to match.
+    assert_eq!(
+        t(
+            "https://game.elopros.com/gates/status.json",
+            "game.elopros.com:61234"
+        ),
+        at("game.elopros.com", 443)
+    );
+    assert_eq!(
+        t("http://Game.Example.:8431/status.json", "game.example:4433"),
+        at("game.example", 8431)
+    );
+    assert_eq!(
+        t("http://10.0.0.7/status.json?x=1", "10.0.0.7:4433"),
+        at("10.0.0.7", 80)
+    );
+    // IPv6 literals by value, handed back unbracketed for the resolver.
+    assert_eq!(
+        t("http://[::1]:8431/status.json", "[0:0::1]:4433"),
+        at("::1", 8431)
+    );
+    // Another machine would time that machine: `?` stays.
+    for (url, addr) in [
+        ("https://status.example/s.json", "game.example:4433"),
+        ("https://game.example.evil/s.json", "game.example:4433"),
+        ("http://[::2]:8431/status.json", "[::1]:4433"),
+        ("http://127.0.0.1:8431/status.json", "localhost:4433"),
+        // Garbage on either side.
+        ("ftp://game.example/s.json", "game.example:4433"),
+        ("game.example/status.json", "game.example:4433"),
+        ("https:///status.json", "game.example:4433"),
+        ("http://game.example:99999/s.json", "game.example:4433"),
+        ("http://game.example:x/s.json", "game.example:4433"),
+        ("http://u@game.example/s.json", "game.example:4433"),
+        ("https://game.example/s.json", "game.example/x:4433"),
+        ("https://game.example/s.json", ""),
+    ] {
+        assert_eq!(t(url, addr), None, "{url} against {addr}");
+    }
+}
+
+#[test]
+fn among_equal_counts_the_nearer_shard_goes_first() {
+    let mut rows = vec![
+        shard("a", Some(5)),
+        shard("b", Some(5)),
+        shard("c", Some(5)),
+    ];
+    rows[0].ping_ms = None;
+    rows[1].ping_ms = Some(80);
+    rows[2].ping_ms = Some(12);
+    rows.push(shard("busy", Some(9)));
+    rows[3].ping_ms = Some(300);
+    let shown = servers::visible(&rows, &Filter::default(), &Favourites::default(), &[]);
+    assert_eq!(
+        names(&rows, &shown),
+        ["busy", "c", "b", "a"],
+        "the count first, then the ping, unmeasured last"
+    );
 }
 
 #[test]
@@ -5999,7 +6253,7 @@ fn the_body_is_drawn_beside_the_container_and_not_instead_of_it() {
         .expect("`build_screen` must draw the body");
     let head = &row[..row.len().min(800)];
     assert!(
-        head.contains("own_grid(row, core, icons"),
+        head.contains("own_grid("),
         "the body is not drawn beside the pack: {head}"
     );
     let before = code
@@ -6486,6 +6740,92 @@ mod quick {
         );
     }
 
+    /// `3` over a slot: what it does with belt slot 3.
+    fn key(
+        kind: u8,
+        slot: usize,
+        inv: &[ItemStack; INV_SLOTS],
+        cont: &[ItemStack; INV_SLOTS],
+        worn: &[ItemStack],
+    ) -> Option<Quick> {
+        client::ui::slots::to_belt(BAG, false, kind, slot, 2, &catalog(), inv, cont, worn)
+    }
+
+    #[test]
+    fn a_belt_key_sends_the_stack_under_the_pointer_to_its_slot() {
+        let bare = [ItemStack::default(); WEAR_SLOTS];
+        let mut inv = empty();
+        inv[10] = stack(WOOD, 40);
+        // Into an empty belt slot, whole.
+        let args = sent(key(CONT_SELF, 10, &inv, &empty(), &bare).unwrap());
+        assert_eq!((args.to_kind, args.to_slot, args.count), (CONT_SELF, 2, 40));
+        // Onto its like: the room that is there, and a line when there is none.
+        inv[2] = stack(WOOD, 975);
+        let args = sent(key(CONT_SELF, 10, &inv, &empty(), &bare).unwrap());
+        assert_eq!(args.count, 25);
+        inv[2] = stack(WOOD, 1000);
+        assert_eq!(
+            key(CONT_SELF, 10, &inv, &empty(), &bare),
+            Some(Quick::Refused("that stack is full"))
+        );
+        // Onto something else: the whole stack, which the sim trades.
+        inv[2] = stack(HATCHET, 1);
+        let args = sent(key(CONT_SELF, 10, &inv, &empty(), &bare).unwrap());
+        assert_eq!(args.count, 40);
+        // Off the body.
+        let mut worn = bare;
+        worn[1] = stack(HATCHET, 1);
+        inv[2] = ItemStack::default();
+        let args = sent(key(CONT_WEAR, 1, &inv, &empty(), &worn).unwrap());
+        assert_eq!((args.from_kind, args.bag), (CONT_WEAR, 0));
+        // An empty slot says so, and the belt slot itself does nothing.
+        assert!(matches!(
+            key(CONT_SELF, 11, &inv, &empty(), &bare),
+            Some(Quick::Refused(_))
+        ));
+        assert_eq!(key(CONT_SELF, 2, &inv, &empty(), &bare), None);
+    }
+
+    /// Trading places puts the belt's stack into the container, which a crate
+    /// and a carcass do not take.
+    #[test]
+    fn a_belt_key_never_swaps_into_what_takes_nothing() {
+        use client::ui::slots::{refusal_text_in, to_belt};
+        let bare = [ItemStack::default(); WEAR_SLOTS];
+        let no_input = sim_core::inventory::REFUSE_M_NO_INPUT as u8;
+        let (mut inv, mut cont) = (empty(), empty());
+        cont[4] = stack(WOOD, 60);
+        assert_eq!(
+            sent(key(CONT_WORLD, 4, &inv, &cont, &bare).unwrap()).count,
+            60
+        );
+        inv[2] = stack(HATCHET, 1);
+        assert_eq!(
+            key(CONT_WORLD, 4, &inv, &cont, &bare),
+            Some(Quick::Refused(refusal_text_in(no_input, CONT_WORLD)))
+        );
+        // Your own bag trades; a carcass, the same kind, does not.
+        let bag = |take_only| {
+            to_belt(
+                BAG,
+                take_only,
+                CONT_BAG,
+                4,
+                2,
+                &catalog(),
+                &inv,
+                &cont,
+                &bare,
+            )
+            .unwrap()
+        };
+        assert_eq!(sent(bag(false)).count, 60);
+        assert_eq!(
+            bag(true),
+            Quick::Refused(refusal_text_in(no_input, CONT_BAG))
+        );
+    }
+
     /// **A carcass or a body is take-only too** (`World::move_item`'s
     /// mob-tagged bag): the panel knows one by its look (`WireBag::kind`),
     /// refuses a deposit, or a take that would swap the occupant in, by the
@@ -6493,8 +6833,9 @@ mod quick {
     /// the crate's.
     #[test]
     fn a_carcass_takes_nothing_and_says_so_in_its_own_words() {
+        use client::ui::slots::spoken_kind;
         use client::ui::slots::{refusal_text, refusal_text_in, take_only_bag, take_only_refused};
-        use protocol::event::{WireBag, BAG_KIND_BODY, BAG_KIND_PACK};
+        use protocol::event::{WireBag, BAG_KIND_BODY, BAG_KIND_CRATE, BAG_KIND_PACK};
         let bag = |kind| WireBag {
             id: BAG,
             kind,
@@ -6538,6 +6879,13 @@ mod quick {
 
         let no_input = sim_core::inventory::REFUSE_M_NO_INPUT as u8;
         assert!(refusal_text_in(no_input, CONT_BAG).contains("carcass"));
+        // A supply crate is a bag to the sim, and no carcass to the player.
+        let crate_bag = [bag(BAG_KIND_CRATE)];
+        assert!(take_only_bag(CONT_BAG, BAG, &crate_bag));
+        assert!(
+            refusal_text_in(no_input, spoken_kind(CONT_BAG, BAG, &crate_bag)).contains("crate")
+        );
+        assert_eq!(spoken_kind(CONT_BAG, BAG, &[bag(1)]), CONT_BAG);
         assert_eq!(
             refusal_text_in(no_input, CONT_WORLD),
             refusal_text(no_input)
@@ -7547,17 +7895,21 @@ fn the_work_terminal_says_what_it_unlocks() {
     );
 
     w.state = WORK_SEALED;
-    assert_eq!(step(&w), (0, "OPEN"), "a work with no tank is open or not");
+    assert_eq!(
+        step(&w, 0.0),
+        (0, "OPEN"),
+        "a work with no tank is open or not"
+    );
     w.def.fuel_max = 100;
-    assert_eq!(step(&w), (0, "BURNING"));
+    assert_eq!(step(&w, 0.0), (0, "BURNING"));
     w.state = WORK_OPEN;
-    assert_eq!(step(&w).0, 1);
+    assert_eq!(step(&w, 0.0).0, 1);
     w.state = sim_core::works::WORK_COUNTDOWN;
-    assert_eq!(step(&w), (2, "COUNTING"));
+    assert_eq!(step(&w, 0.0), (2, "COUNTING"));
     w.state = WORK_LIT;
-    assert_eq!(step(&w), (2, "EMBERS"), "a dry tank");
+    assert_eq!(step(&w, 0.0), (2, "EMBERS"), "a dry tank");
     w.fuel = 5;
-    assert_eq!(step(&w), (2, "BURNING"));
+    assert_eq!(step(&w, 0.0), (2, "BURNING"));
     assert_eq!(quota_left(41_200, 60_000), "18,800 more");
     assert_eq!(quota_left(60_000, 60_000), "DONE");
 
@@ -7883,9 +8235,335 @@ fn a_counting_work_leads_the_banner_and_says_when_it_opens() {
     );
     assert_eq!(
         event_line(&a, 1, WORK_EV_LIT as u8, None).as_deref(),
-        Some("THE SEVERED GATE HAS OPENED"),
+        Some("THE SEVERED GATE HAS OPENED — the landmarks' vaults are unsealed"),
         "a work with no tank opens rather than burns"
     );
+    // A convoy's `by` is its code, never a player's name.
+    use client::ui::arc::feed_line;
+    use sim_core::works::{CONVOY_IN, CONVOY_OUT, WORK_EV_CONVOY};
+    let convoy = WORK_EV_CONVOY as u8;
+    // One setting out names its road, by the sim's own compass.
+    for (dx, dz, road) in [
+        (3.0, 90.0, "NORTH"),
+        (-60.0, 70.0, "NORTH-EAST"),
+        (0.0, -90.0, "SOUTH"),
+        (50.0, 9.0, "WEST"),
+    ] {
+        let by = CONVOY_OUT | sim_core::convoy::point(dx, dz) << 8;
+        assert_eq!(
+            feed_line(&a, 1, convoy, by, None, false),
+            Some(format!(
+                "A CONVOY IS ON THE {road} ROAD TO THE SEVERED GATE — see it in, or take what it \
+                 carries"
+            ))
+        );
+    }
+    assert_eq!(
+        feed_line(&a, 1, convoy, CONVOY_IN, None, false).as_deref(),
+        Some("THE CONVOY IS IN AT THE SEVERED GATE")
+    );
+}
+
+/// The panel counts down to the tick the next convoy sets out on, while one
+/// will: not for a work none feeds, a shut one, or one whose own hour comes
+/// first.
+#[test]
+fn the_panel_says_when_the_next_convoy_sets_out() {
+    use client::ui::arc::next_convoy;
+    use sim_core::works::{WORK_COUNTDOWN, WORK_OPEN};
+    let hour = 3600 * u64::from(sim_core::limits::TICK_HZ);
+    let mut w = client_core::arc::WorkView {
+        known: true,
+        state: WORK_OPEN,
+        convoy_every: (2 * hour) as u32,
+        ..Default::default()
+    };
+    w.def.opens_at = 48 * hour;
+    w.def.fallback_at = 96 * hour;
+    w.def.countdown = 6 * hour;
+    let at = |w: &client_core::arc::WorkView, h: f64| next_convoy(w, h * hour as f64);
+    let says = |h| at(&w, h).unwrap_or_default();
+    assert_eq!(says(48.0), "NEXT CONVOY IN 2 h");
+    assert_eq!(says(48.0 + 2.0 / 3.0), "NEXT CONVOY IN 1 h 20 m");
+    assert_eq!(says(49.99), "NEXT CONVOY IN 1 m");
+    assert_eq!(says(50.0), "NEXT CONVOY IN 2 h", "it has just gone");
+    assert_eq!(says(88.5), "", "at 90 it is counting down");
+    let none = client_core::arc::WorkView {
+        convoy_every: 0,
+        ..w
+    };
+    assert_eq!(at(&none, 49.0), None);
+    w.state = WORK_COUNTDOWN;
+    assert_eq!(at(&w, 49.0), None);
+}
+
+/// THE BROKEN CROWN's words, phase by phase, off its row and the clock
+/// alone; the last hour is the island's, by the wipe the finale hangs on.
+#[test]
+fn the_crown_says_what_hour_it_is() {
+    use client::ui::arc::{banner, feed_line, finale, focus, state_line, step, todo_line, Finale};
+    use client_core::arc::ArcView;
+    use sim_core::limits::TICK_HZ;
+    use sim_core::works::{
+        WorkInput, LAST_LEAD_TICKS, WORK_COUNTDOWN, WORK_EV_COUNTDOWN, WORK_EV_EMBERS, WORK_EV_LIT,
+        WORK_LIT, WORK_OPEN, WORK_SEALED,
+    };
+    let sec = TICK_HZ as f64;
+    let hour = 3600.0 * sec;
+    let mut a = ArcView {
+        count: 2,
+        ..ArcView::default()
+    };
+    for (w, name) in a
+        .works
+        .iter_mut()
+        .zip([&b"THE CRUCIBLE"[..], b"THE BROKEN CROWN"])
+    {
+        w.known = true;
+        w.synced = true;
+        w.name[..name.len()].copy_from_slice(name);
+        w.name_len = name.len() as u8;
+    }
+    // A lit work with a dry tank, which the sleeping crown must not hide.
+    a.works[0].state = WORK_LIT;
+    a.works[0].def.act = 2;
+    a.works[0].def.fuel_max = 1000;
+    let c = &mut a.works[1];
+    c.def.act = 4;
+    c.def.n_inputs = 1;
+    c.def.inputs[0] = WorkInput { item: 1, need: 10 };
+    c.def.opens_at = (144.0 * hour) as u64;
+    c.def.fallback_at = (168.0 * hour) as u64;
+    c.def.countdown = (24.0 * hour) as u64;
+    c.def.ends = true;
+    let at = 168.0 * hour;
+    let end = at + LAST_LEAD_TICKS as f64;
+
+    let line = |a: &ArcView, now: f64| {
+        let b = banner(a, now).expect("a banner");
+        (b.title, b.line, b.pm)
+    };
+    assert_eq!(focus(&a, 100.0 * hour).map(|(k, _)| k), Some(0));
+    assert_eq!(focus(&a, 121.0 * hour).map(|(k, _)| k), Some(1));
+    assert_eq!(
+        state_line(&a.works[1], 90.0 * hour),
+        "SEALED · wakes in 2 d 6 h"
+    );
+    assert_eq!(step(&a.works[1], 90.0 * hour), (0, "FED"));
+
+    a.works[1].state = WORK_OPEN;
+    a.works[1].got[0] = 4;
+    assert_eq!(finale(&a.works[1], at - hour), Some(Finale::Feeding));
+    assert_eq!(
+        line(&a, at - 5.0 * hour).1,
+        "THE BROKEN CROWN · 40% · its hour is in 5 h"
+    );
+    assert_eq!(
+        line(&a, end - 2_467.0 * sec),
+        (
+            "THE ISLAND ENDS IN 41:07".into(),
+            "THE BROKEN CROWN · 40% · its hour is in 39:52".into(),
+            Some(400)
+        )
+    );
+    assert!(todo_line(&a.works[1], at - 5.0 * hour).contains("Leave one short"));
+    // Its hour, unfed: over at once, whatever state the server last sent.
+    for state in [WORK_OPEN, WORK_SEALED] {
+        a.works[1].state = state;
+        assert_eq!(finale(&a.works[1], at), Some(Finale::Failed));
+        assert_eq!(step(&a.works[1], at), (2, "DARK"));
+        assert_eq!(
+            line(&a, end - 60.0 * sec),
+            (
+                "THE ISLAND ENDS IN 1:00".into(),
+                "THE BROKEN CROWN · NOTHING WENT · it was not fed".into(),
+                (state == WORK_OPEN).then_some(400)
+            )
+        );
+    }
+    a.works[1].got[0] = 10;
+    a.works[1].state = WORK_COUNTDOWN;
+    a.works[1].lights_at = at as u32;
+    assert_eq!(step(&a.works[1], at - hour), (2, "FED"));
+    assert_eq!(
+        line(&a, at - 12.0 * hour),
+        (
+            "ACT IV · DESCENT".into(),
+            "THE BROKEN CROWN · FED · goes in 12 h".into(),
+            Some(500)
+        )
+    );
+    for state in [WORK_COUNTDOWN, WORK_LIT] {
+        a.works[1].state = state;
+        assert_eq!(finale(&a.works[1], at), Some(Finale::Went));
+        assert_eq!(step(&a.works[1], at), (2, "WENT"));
+        assert_eq!(state_line(&a.works[1], at), "IT WENT");
+    }
+    assert_eq!(line(&a, end + sec).0, "THE ISLAND ENDS NOW");
+    assert_eq!(line(&a, end + 90.0 * sec).0, "ACT IV · DESCENT");
+
+    let said = |a: &ArcView, what: u32, who, aboard| {
+        feed_line(a, 1, what as u8, 7, who, aboard).expect("a line")
+    };
+    assert_eq!(
+        said(&a, WORK_EV_COUNTDOWN, Some("HAZEL"), false),
+        "THE BROKEN CROWN IS COUNTING DOWN — HAZEL put the last in"
+    );
+    assert_eq!(said(&a, WORK_EV_LIT, None, true), "IT TOOK YOU");
+    assert_eq!(said(&a, WORK_EV_LIT, None, false), "IT WENT WITHOUT YOU");
+    assert!(said(&a, WORK_EV_EMBERS, None, true).starts_with("NOTHING WENT"));
+
+    // No wipe posted: nothing ends and nobody is taken.
+    a.works[1].def.ends = false;
+    assert_eq!(line(&a, at - 60.0 * sec).0, "ACT IV · DESCENT");
+    assert_eq!(said(&a, WORK_EV_LIT, None, true), "THE BROKEN CROWN WENT");
+}
+
+/// Every act-II work lit and the Gate open: the banner follows the tank
+/// burning lowest, not the Gate (whose tankless 0% would hold it for the
+/// rest of the wipe). The Gate leads only when nothing else is lit.
+#[test]
+fn the_open_gate_gives_the_banner_back_to_the_lowest_tank() {
+    use client::ui::arc::{banner, focus};
+    use client_core::arc::ArcView;
+    use sim_core::works::{WORK_LIT, WORK_SEALED};
+    let mut a = ArcView {
+        count: 4,
+        ..ArcView::default()
+    };
+    let rows: [(&[u8], u8, u32, u32); 4] = [
+        (b"THE FORGE", 2, 1000, 500),
+        (b"THE CRUCIBLE", 2, 1000, 100),
+        (b"THE LANTERN", 2, 1000, 800),
+        (b"THE SEVERED GATE", 3, 0, 0),
+    ];
+    for (w, (name, act, fuel_max, fuel)) in a.works.iter_mut().zip(rows) {
+        w.known = true;
+        w.synced = true;
+        w.state = WORK_LIT;
+        w.def.act = act;
+        w.def.fuel_max = fuel_max;
+        w.fuel = fuel;
+        w.name[..name.len()].copy_from_slice(name);
+        w.name_len = name.len() as u8;
+    }
+    let b = banner(&a, 0.0).expect("a banner");
+    assert_eq!(b.title, "ACT IV · DESCENT");
+    assert_eq!(b.line, "THE CRUCIBLE · BURNING · tank 10%");
+    assert_eq!(b.pm, Some(100));
+
+    // A tank run dry is the lowest of all.
+    a.works[2].fuel = 0;
+    assert_eq!(focus(&a, 0.0).map(|(i, _)| i), Some(2));
+    assert_eq!(
+        banner(&a, 0.0).expect("a banner").line,
+        "THE LANTERN · EMBERS · its tank is dry"
+    );
+
+    // With nothing else lit, the open Gate has it.
+    for w in a.works.iter_mut().take(3) {
+        w.state = WORK_SEALED;
+        w.known = false;
+    }
+    assert_eq!(focus(&a, 0.0).map(|(i, _)| i), Some(3));
+    assert_eq!(
+        banner(&a, 0.0).expect("a banner").line,
+        "THE SEVERED GATE · OPEN · for the rest of the wipe"
+    );
+}
+
+/// The Gate opening, by quota or on its own hour, says the vaults are
+/// unsealed; a tankless work before act III and a tanked one do not.
+#[test]
+fn the_gate_opening_says_the_vaults_are_unsealed() {
+    use client::ui::arc::{event_line, VAULTS_CLAUSE};
+    use client_core::arc::ArcView;
+    use sim_core::works::{WORK_EV_FALLBACK, WORK_EV_LIT};
+    let mut a = ArcView {
+        count: 3,
+        ..ArcView::default()
+    };
+    let rows: [(&[u8], u8, u32); 3] = [
+        (b"THE SEVERED GATE", 3, 0),
+        (b"THE DOOR", 2, 0),
+        (b"THE CRUCIBLE", 2, 1000),
+    ];
+    for (w, (name, act, fuel_max)) in a.works.iter_mut().zip(rows) {
+        w.known = true;
+        w.def.act = act;
+        w.def.fuel_max = fuel_max;
+        w.name[..name.len()].copy_from_slice(name);
+        w.name_len = name.len() as u8;
+    }
+    assert_eq!(
+        event_line(&a, 0, WORK_EV_LIT as u8, Some("ana")).as_deref(),
+        Some("THE SEVERED GATE HAS OPENED — the landmarks' vaults are unsealed")
+    );
+    assert_eq!(
+        event_line(&a, 0, WORK_EV_FALLBACK as u8, None).as_deref(),
+        Some("THE SEVERED GATE HAS OPENED ON ITS OWN — the landmarks' vaults are unsealed")
+    );
+    assert_eq!(
+        event_line(&a, 1, WORK_EV_LIT as u8, None).as_deref(),
+        Some("THE DOOR HAS OPENED")
+    );
+    let tanked = event_line(&a, 2, WORK_EV_LIT as u8, None).expect("a line");
+    assert!(!tanked.contains(VAULTS_CLAUSE), "{tanked}");
+}
+
+/// An opened world container is titled by what stands at its cell: a
+/// landmark's vault says VAULT, not CRATE.
+#[test]
+fn a_world_container_is_titled_by_what_stands_there() {
+    use client::ui::slots::{container_title, world_container_title};
+    use sim_core::inventory::CONT_WORLD;
+    use sim_core::terrain::Occupant;
+    assert_eq!(world_container_title(Occupant::Vault), "VAULT");
+    assert_eq!(world_container_title(Occupant::EliteCrate), "ELITE CRATE");
+    assert_eq!(world_container_title(Occupant::FoodCrate), "FOOD BOX");
+    assert_eq!(world_container_title(Occupant::CacheSlot), "CACHE");
+    assert_eq!(world_container_title(Occupant::GreenCrate), "GREEN CRATE");
+    assert_eq!(world_container_title(Occupant::BlueCrate), "BLUE CRATE");
+    for o in [Occupant::CrateSlot, Occupant::None] {
+        assert_eq!(world_container_title(o), container_title(CONT_WORLD));
+        assert_eq!(world_container_title(o), "CRATE");
+    }
+}
+
+/// The `[E] OPEN` prompt names a world container by the panel's own title,
+/// for every occupant that opens one: the prompt said OPEN CRATE over a
+/// panel titled CACHE, FOOD BOX or VAULT until both read one function.
+#[test]
+fn a_world_containers_prompt_names_what_its_panel_says() {
+    use client::ui::interact::{Pick, Verb};
+    use client::ui::slots::world_container_title;
+    use protocol::event::ItemCatalog;
+    use sim_core::limits::MAX_LOOT_TABLES;
+    use sim_core::terrain::Occupant;
+    use sim_core::worldcont::{occupant_of, table_of};
+    let mut seen = 0;
+    for table in 0..MAX_LOOT_TABLES {
+        let o = occupant_of(table);
+        if o == Occupant::None {
+            continue;
+        }
+        assert_eq!(table_of(o), Some(table), "{o:?}");
+        let p = Pick {
+            verb: Verb::Crate,
+            occupant: o as u8,
+            // The Gate is open, so a vault opens rather than saying SEALED.
+            lit: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            p.prompt(&ItemCatalog::EMPTY),
+            format!("[E] OPEN {}", world_container_title(o)),
+            "{o:?}"
+        );
+        seen += 1;
+    }
+    // Crate, cache, green, blue, elite, food box, vault.
+    assert_eq!(seen, 7);
 }
 
 /// A landmark's vault says SEALED until THE SEVERED GATE is open, and then

@@ -529,6 +529,13 @@ name = "ground_mix"
 path = "tests/ground_mix.rs"
 required-features = ["render"]
 
+# Every screen the client has, laid out headless down to a minimised window's
+# 0×0: a negative size is a panic inside Bevy's layout (#607).
+[[test]]
+name = "tiny_window"
+path = "tests/tiny_window.rs"
+required-features = ["render", "native"]
+
 # `image` is a dev-dep and NOT a dependency, deliberately. The client never
 # decodes an image itself — `bevy_image` does that behind the asset server —
 # and the one place we need a decoder is a gate that opens a shipped .jpg to
@@ -798,7 +805,11 @@ rustls = { version = "0.23", optional = true, default-features = false, features
 # `warn!` arm is inside the `not(wasm32)` branch. So every shipped model is
 # absent in a browser until a web asset variant exists, and the manifest's
 # older "draws the white fallback" line is a NATIVE fact only.
-bevy = { version = "0.18", optional = true, features = ["basis-universal"] }
+#
+# `debug`: Bevy's own panics name the system instead of `<Enable the debug
+# feature to see the name>`, which is what a crash report has to go on. Not in
+# the browser, where every name is a download.
+bevy = { version = "0.18", optional = true, features = ["basis-universal", "debug"] }
 basis-universal = { version = "0.3", optional = true }
 # The native audio output seam (`render/audio_out.rs`): the engine renders
 # inside cpal's own device callback. Already in `Cargo.lock` at this exact

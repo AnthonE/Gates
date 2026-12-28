@@ -312,9 +312,12 @@ fn every_grip_is_on_the_object() {
         );
         // A viewmodel may shrink a world-sized object into the hand; nothing
         // is ever drawn LARGER than it was authored, and zero would collapse
-        // the mesh while `swap` still pointed a handle at it.
+        // the mesh while `swap` still pointed a handle at it. The one blade
+        // that wears another's model a size up is as long as it reaches
+        // (`tests/melee_reach.rs`).
+        let most = if m.key == "humming_blade" { 1.2 } else { 1.0 };
         assert!(
-            m.scale > 0.0 && m.scale <= 1.0,
+            m.scale > 0.0 && m.scale <= most,
             "{} draws at scale {} — a held model shrinks or ships as-is",
             m.key,
             m.scale

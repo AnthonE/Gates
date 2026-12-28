@@ -219,12 +219,17 @@ pub fn scope_image(n: u32) -> Image {
 /// Draw the attachments: the beam on while the light key is and the gun has
 /// a flashlight, the dot while it has a laser, and the scope's ring while an
 /// 8x is at the sights — with the gun, which would hide the view, not drawn.
+/// Nor is it for whoever the crown took. The one writer of [`HeldRig`]'s
+/// visibility: a second, later in the frame, drew the gun over the scope.
+///
+/// [`HeldRig`]: super::viewmodel::HeldRig
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn draw(
     time: Res<Time>,
     net: Option<NonSend<Net>>,
     mv: Res<ModView>,
     gf: Res<super::gunfeel::GunFeel>,
+    crown: Option<Res<super::crown::Crown>>,
     cam: Query<&GlobalTransform, (With<EyeCam>, Without<GunLight>)>,
     mut light: Query<(&mut SpotLight, &mut Transform), With<GunLight>>,
     mut dot: Query<&mut Visibility, (With<LaserDot>, Without<ScopeMask>)>,
@@ -239,7 +244,8 @@ pub fn draw(
     >,
     mut up: Local<f32>,
 ) {
-    let gun = gf.gun.is_some();
+    let taken = crown.is_some_and(|c| c.ride().is_some());
+    let gun = gf.gun.is_some() && !taken;
     let lit = net
         .as_deref()
         .is_some_and(|n| n.light && !n.session.core.dead && !n.session.core.wounded);
@@ -285,7 +291,7 @@ pub fn draw(
         }
     }
     for mut v in &mut rig {
-        let want = show(!scoped);
+        let want = show(!scoped && !taken);
         if *v != want {
             *v = want;
         }
@@ -509,6 +515,50 @@ mod tests {
             hip_pct: 100,
             recoil_pct: 100,
             ..ModRow::default()
+        }
+    }
+
+    /// The gun is put away behind an 8x and for whoever the crown took, and
+    /// the pages' system, later in the frame, does not bring it back.
+    #[test]
+    fn the_gun_stays_away_behind_a_scope_and_off_the_island() {
+        use super::super::{crown::Crown, gunfeel::GunFeel, hud, panels, viewmodel, Screen};
+        for (zoom, riding, drawn) in [
+            (0.0, false, true),
+            (SCOPE_ZOOM, false, false),
+            (0.0, true, false),
+        ] {
+            let mut feel = GunFeel::default();
+            (feel.gun, feel.ads) = (Some(Default::default()), true);
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
+                .insert_state(Screen::InWorld)
+                .insert_resource(ModView { zoom, ..default() })
+                .insert_resource(feel)
+                .insert_resource(if riding {
+                    Crown::riding()
+                } else {
+                    Crown::default()
+                })
+                .init_resource::<panels::Ui>()
+                .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                    std::time::Duration::from_millis(100),
+                ))
+                .add_systems(Update, (draw, panels::hud_under_pages).chain());
+            let rig = app
+                .world_mut()
+                .spawn((viewmodel::HeldRig, Visibility::Inherited))
+                .id();
+            let vitals = app
+                .world_mut()
+                .spawn((hud::HudVitals, Visibility::Inherited))
+                .id();
+            for _ in 0..20 {
+                app.update();
+            }
+            let seen = |e| *app.world().get::<Visibility>(e).unwrap() != Visibility::Hidden;
+            assert_eq!(seen(rig), drawn, "zoom {zoom}, riding {riding}");
+            assert_eq!(seen(vitals), !riding);
         }
     }
 

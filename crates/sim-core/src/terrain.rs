@@ -4529,6 +4529,7 @@ pub fn haven(seed: u64) -> Haven {
     // The landmarks after the sites and roads they keep clear of, and a
     // trail from each to the ring.
     pad.marks = crate::landmark::solve(seed, &pad);
+    crate::lab::choose(&mut pad.marks);
     pad.trails = solve_trails(seed, &pad);
     // The ore budget last: it is measured on the ground the draw will stand
     // on, and that ground is carved by every site and road above.
@@ -6924,10 +6925,32 @@ fn ground_in<C: Corners>(c: &mut C, seed: u64, haven: &Haven, x: f32, z: f32) ->
     let g = if s == 0.0 { raw } else { raw + s };
     // Then the landmarks' own carve, over what the sites left.
     let l = crate::landmark::stamp(&haven.marks, g, x, z);
-    if l == 0.0 {
+    let g = if l == 0.0 { g } else { g + l };
+    // And the lab's cut under its host (`lab.rs`), last.
+    let c = crate::lab::carve(&haven.marks, g, x, z);
+    if c == 0.0 {
         return g;
     }
-    g + l
+    g + c
+}
+
+/// [`ground`] on the island's surface: over a lab's pit, the lid it was cut
+/// under (`lab::lid`), not the cut. For whatever is drawn on the surface or
+/// stands on it from above — a work's terminal, an inscription, the far
+/// mesh, whose coarse lattice would draw the cut as a crater.
+pub fn ground_lid(seed: u64, haven: &Haven, x: f32, z: f32) -> f32 {
+    match crate::lab::lid(&haven.marks, x, z, 0.0) {
+        Some(y) => y,
+        None => ground(seed, haven, x, z),
+    }
+}
+
+/// [`ground_lid`] against a caller-owned [`Lattice`].
+pub fn ground_lid_memo(lat: &mut Lattice, seed: u64, haven: &Haven, x: f32, z: f32) -> f32 {
+    match crate::lab::lid(&haven.marks, x, z, 0.0) {
+        Some(y) => y,
+        None => ground_memo(lat, seed, haven, x, z),
+    }
 }
 
 /// Slope of the carved ground, as `slope` is of the raw.
@@ -7095,7 +7118,9 @@ fn clutter_slope_at<C: Corners>(
 /// `site_sweep`, whose other readers (the cliff veto) are worldgen: the
 /// floor is a picture of the ground, not a change to it.
 fn swept_here(haven: &Haven, x: f32, z: f32, d: u8) -> bool {
-    let s = site_sweep(haven, x, z).max(crate::landmark::floor_sweep(&haven.marks, x, z));
+    let s = site_sweep(haven, x, z)
+        .max(crate::landmark::floor_sweep(&haven.marks, x, z))
+        .max(crate::lab::sweep(&haven.marks, x, z));
     (d as f32) * (1.0 / 256.0) < s
 }
 
@@ -7255,14 +7280,65 @@ pub const SLOT_SPECIES: u8 = PAINTED_SPECIES + 1;
 pub const PAINTED_SPECIES: u8 = 2;
 
 /// The conifer: the painted draw's first species, and most of the trees
-/// standing in [`Biome::Snow`] ([`SNOW_BROADLEAF_SHARE`]).
+/// standing in [`Biome::Snow`] ([`SNOW_BROADLEAF_SHARE`], [`snow_stand`]).
 pub const CONIFER_SPECIES: u8 = 0;
 
-/// How much of the painted broadleaf share a tree in [`Biome::Snow`] keeps:
-/// the snow is pine country with birch stands in it, never a birch wood. A
-/// birch there stands bare (the client's `props::winter_bare`), so the snow
-/// holds pines and leafless trees and nothing in leaf. **(knob)**
-pub const SNOW_BROADLEAF_SHARE: f32 = 0.4;
+/// The broadleaf share of the trees at the heart of a birch stand in
+/// [`Biome::Snow`] ([`snow_stand`] whole): the snow is pine country with
+/// birch stands in it, never a birch wood, so even a stand's heart keeps a
+/// pine in five, and off the stands the snow is pine alone. About a fifth of
+/// the snow's trees on the gate seeds. A birch there stands bare (the
+/// client's `props::winter_bare`), so the snow holds pines and leafless trees
+/// and nothing in leaf. **(knob)**
+pub const SNOW_BROADLEAF_SHARE: f32 = 0.8;
+
+/// How much of the Snow row's trees still stand where the ground is over the
+/// treeline: a few stunted pines on a cap, thinner than the bare granite
+/// band below it, where the row's whole weight put a taiga on the summits.
+/// Full below [`TREELINE_H`], this share from [`SNOW_FLOOR_H`] up, so the
+/// arctic's own hills carry a treeline too. **(knob)**
+pub const SNOW_ALPINE_TREE_KEEP: f32 = 0.2;
+
+/// Base wavelength of the snow's stand field ([`snow_stand`]), metres⁻¹:
+/// a birch stand is a patch a hundred metres or so across, finer than the
+/// species paint (`SPECIES_FREQ`, 1/620) so a broadleaf region of the snow
+/// is pines with stands in it, not a birch wood with pines between.
+/// **(knob)**
+const SNOW_STAND_FREQ: f32 = 1.0 / 160.0;
+const SNOW_STAND_OCTAVES: u32 = 2;
+const CH_SNOW_STAND: u32 = 248; // +octave index, 2 octaves
+
+/// Where the stand field ([`snow_stand`]'s fBm, stretched like
+/// [`species_share`]) starts a stand and where it is a stand's heart: the
+/// field's upper reach only, so a stand is a patch with pine all round it
+/// rather than a gradient across the snow. **(knob)**
+const SNOW_STAND_BAND: (f32, f32) = (0.5, 0.9);
+
+/// How much of a birch stand a point in the snow is, 0..1: 0 over most of
+/// the snow, 1 at a stand's heart. A tree in [`Biome::Snow`] is a broadleaf
+/// with probability `snow_stand × SNOW_BROADLEAF_SHARE`, whatever the
+/// species paint says: the snow's birch comes in stands of its own size.
+/// Published because `tests/forest.rs` counts the stands.
+pub fn snow_stand(seed: u64, x: f32, z: f32) -> f32 {
+    snow_stand_in(&mut Direct, seed, x, z)
+}
+
+fn snow_stand_in<C: Corners>(c: &mut C, seed: u64, x: f32, z: f32) -> f32 {
+    let n = fbm(
+        c,
+        seed,
+        CH_SNOW_STAND,
+        x,
+        z,
+        SNOW_STAND_FREQ,
+        SNOW_STAND_OCTAVES,
+    );
+    ramp(
+        SNOW_STAND_BAND.0,
+        SNOW_STAND_BAND.1,
+        n * SPECIES_GAIN * 0.5 + 0.5,
+    )
+}
 
 /// The desert's tree: a palm. Not painted — every tree standing in
 /// [`Biome::Desert`] is one, so the arid north reads as the reference game's
@@ -7633,7 +7709,9 @@ impl ScatterTable {
                 // scrub are a sparse taiga's, about the meadow's trees per
                 // hectare (13 on the shipped seed, from 3.7, which was the
                 // emptiest ground on the island) and the frozen scrub
-                // between them (9, from 2.8). Neither carries ore.
+                // between them (9, from 2.8). Neither carries ore. Over the
+                // treeline the trees thin to `SNOW_ALPINE_TREE_KEEP` of this
+                // (`blend_rows`): the caps are not a taiga.
                 [90, 40, 18, 6, 70, 0, 0],
             ],
             clump_cap: [
@@ -8014,6 +8092,31 @@ fn scatter_in<C: Corners>(
         }
     }
 
+    // The town's sealed vault (`town::VAULT`), outside its walls: authored
+    // and unvetoable like the pad's crates, seated on the carved floor.
+    if crate::town::covers(
+        &haven.town,
+        cell_x as f32 * CELL_SIZE + CELL_SIZE * 0.5,
+        cell_z as f32 * CELL_SIZE + CELL_SIZE * 0.5,
+        0.0,
+    ) {
+        if let Some((vx, vz, yaw)) = crate::town::vault_world(&haven.town) {
+            if (vx * (1.0 / CELL_SIZE)) as i32 == cell_x
+                && (vz * (1.0 / CELL_SIZE)) as i32 == cell_z
+            {
+                return Slot {
+                    occupant: Occupant::Vault,
+                    x: vx,
+                    y: ground_in(c, seed, haven, vx, vz),
+                    z: vz,
+                    yaw,
+                    scale: 1.0,
+                    species: 0,
+                };
+            }
+        }
+    }
+
     // The ziggurat's crates (`monument.rs`), seated on their own floors —
     // a room's floor, not the ground under the stone.
     if crate::monument::covers(
@@ -8049,6 +8152,27 @@ fn scatter_in<C: Corners>(
     let cell_mid_x = cell_x as f32 * CELL_SIZE + CELL_SIZE * 0.5;
     let cell_mid_z = cell_z as f32 * CELL_SIZE + CELL_SIZE * 0.5;
     if let Some(m) = crate::landmark::at(&haven.marks, cell_mid_x, cell_mid_z, CELL_SIZE) {
+        // The lab's crates under its host first, seated on the lab's floor
+        // (`lab::CRATES`; its const block keeps each in a cell of its own).
+        if m.lab != 0 {
+            let mut k = 0usize;
+            while let Some((ax, ay, az, yaw, occupant)) = crate::lab::crate_world(m, k) {
+                k += 1;
+                if (ax * (1.0 / CELL_SIZE)) as i32 == cell_x
+                    && (az * (1.0 / CELL_SIZE)) as i32 == cell_z
+                {
+                    return Slot {
+                        occupant,
+                        x: ax,
+                        y: ay,
+                        z: az,
+                        yaw,
+                        scale: 1.0,
+                        species: 0,
+                    };
+                }
+            }
+        }
         let mut k = 0usize;
         while let Some((ax, az, yaw, occupant)) = crate::landmark::anchor(m, k) {
             k += 1;
@@ -8057,10 +8181,26 @@ fn scatter_in<C: Corners>(
             {
                 continue;
             }
+            // Over a lab a host's container stands on the lid, unless one of
+            // the lab's may want its cell (`Lab::keeps`): that one went down
+            // with the floor it stood on.
+            let mut y = None;
+            if let Some((_, lab)) = crate::lab::of(m) {
+                let a = crate::landmark::anchors(m.kind)[k - 1];
+                if !lab.keeps(a.0, a.1) {
+                    continue;
+                }
+                if lab.over_pit(a.0, a.1, 0.0) {
+                    y = Some(crate::landmark::ground(&haven.marks, ax, az, m.y, 0.0).max(m.y));
+                }
+            }
             return Slot {
                 occupant,
                 x: ax,
-                y: ground_in(c, seed, haven, ax, az),
+                y: match y {
+                    Some(y) => y,
+                    None => ground_in(c, seed, haven, ax, az),
+                },
                 z: az,
                 yaw,
                 scale: 1.0,
@@ -8280,24 +8420,18 @@ fn scatter_in<C: Corners>(
         // painted pure, and the fBm is read here rather than above the veto
         // because three cells in four are empty and owe nothing.
         // A tree in the desert is a palm whatever the painted field says,
-        // and one under the snow keeps a share of the field's broadleaf
-        // ([`SNOW_BROADLEAF_SHARE`]): mostly pine.
+        // and one under the snow is a broadleaf only on a stand
+        // ([`snow_stand`], [`SNOW_BROADLEAF_SHARE`]): pine country with
+        // birch stands in it.
         species: match (occupant == Occupant::Tree)
             .then(|| biome(hy, moisture_in(c, seed, x, z), fel, cold))
         {
             Some(Biome::Desert) => PALM_SPECIES,
-            Some(b) => {
-                let keep = if b == Biome::Snow {
-                    SNOW_BROADLEAF_SHARE
-                } else {
-                    1.0
-                };
-                u8::from(
-                    ((h >> 20) & 0xFF) as f32 * (1.0 / 255.0)
-                        < species_share_in(c, seed, x, z) * keep,
-                )
-            }
-            None => u8::from(
+            Some(Biome::Snow) => u8::from(
+                ((h >> 20) & 0xFF) as f32 * (1.0 / 255.0)
+                    < snow_stand_in(c, seed, x, z) * SNOW_BROADLEAF_SHARE,
+            ),
+            Some(_) | None => u8::from(
                 ((h >> 20) & 0xFF) as f32 * (1.0 / 255.0) < species_share_in(c, seed, x, z),
             ),
         },
@@ -8649,6 +8783,7 @@ pub fn scatter_row(
 ) -> [u16; OCCUPANT_KINDS] {
     blend_rows(
         table,
+        h,
         splat_from(h, moist, sl),
         desert_share(h, moist),
         fel_share_on(h, fel),
@@ -8745,6 +8880,7 @@ fn edge_factor(w: [u8; 4]) -> f32 {
 /// (`snow` and `fel` 0) the row is bit for bit what it was.
 fn blend_rows(
     table: &ScatterTable,
+    h: f32,
     w: [u8; 4],
     desert: f32,
     fel: f32,
@@ -8754,6 +8890,9 @@ fn blend_rows(
     let d = Biome::Desert as usize;
     let f = Biome::Fel as usize;
     let sn = Biome::Snow as usize;
+    // The Snow row's trees over the treeline: a cap is not a taiga. 1 at and
+    // under the treeline, so the arctic's lowland draws its row bit for bit.
+    let alpine = 1.0 - ramp(TREELINE_H, SNOW_FLOOR_H, h) * (1.0 - SNOW_ALPINE_TREE_KEEP);
     let mut row = [0u16; OCCUPANT_KINDS];
     for (i, out) in row.iter_mut().enumerate() {
         let mut acc = 0.0f32;
@@ -8767,7 +8906,8 @@ fn blend_rows(
             acc += table.weights[b][i] as f32 * gb[b] * *ch as f32;
         }
         if snow > 0.0 {
-            acc = acc * (1.0 - snow) + table.weights[sn][i] as f32 * gb[sn] * 255.0 * snow;
+            let keep = if i == ROW_TREE { alpine } else { 1.0 };
+            acc = acc * (1.0 - snow) + table.weights[sn][i] as f32 * gb[sn] * keep * 255.0 * snow;
         }
         if fel > 0.0 {
             acc = acc * (1.0 - fel) + table.weights[f][i] as f32 * gb[f] * 255.0 * fel;
@@ -8828,6 +8968,7 @@ pub fn scatter_draw_row(
     }
     blend_rows(
         table,
+        h,
         splat_from(h, moist, sl),
         desert_share(h, moist),
         fel_share_on(h, fel),
@@ -10247,7 +10388,7 @@ pub const OCCUPANT_R_M: [f32; 32] = [
     SAGUARO_R_M,   // Cactus — broad phase; the trunk and SAGUARO_ARM_BOXES are the volume
     0.0,           // WildCorn — passable, like hemp
     0.0,           // WildPumpkin
-    VAULT_R_M,     // Vault — the block's half-diagonal
+    VAULT_R_M,     // Vault — broad phase; VAULT_BOXES is the volume
 ];
 
 /// How high above the slot's own ground each occupant blocks, meters, at a
@@ -10415,14 +10556,15 @@ pub const fn occupant_volume(o: Occupant) -> (f32, f32) {
     }
 }
 
-/// A sealed vault's block: 1.6 m wide, 0.9 m deep, 1.8 m tall, drawn and
-/// collided as its half-diagonal's cylinder (`Occupant::Vault`).
-pub const VAULT_HALF_M: [f32; 3] = [0.8, 0.9, 0.45];
-pub const VAULT_R_M: f32 = 0.9179;
-pub const VAULT_TOP_M: f32 = 1.8;
-const _: () = assert!(
-    VAULT_R_M * VAULT_R_M >= VAULT_HALF_M[0] * VAULT_HALF_M[0] + VAULT_HALF_M[2] * VAULT_HALF_M[2]
-);
+/// A sealed vault (`Occupant::Vault`), on `SHELTER_BOXES`' terms: one block
+/// round a doorway a person walks through, 2.4 m wide, 2.8 m tall and 1.2 m
+/// deep, its door in the +Z face. Solid with the door open or shut: what is
+/// inside is reached from the threshold.
+pub const VAULT_BOXES: [[f32; 6]; 1] = [[0.0, 1.4, 0.0, 2.4, 2.8, 1.2]];
+/// Bounding radius of `VAULT_BOXES`: the block's corner, rounded up.
+pub const VAULT_R_M: f32 = 1.3417;
+/// The block's top.
+pub const VAULT_TOP_M: f32 = 2.8;
 
 /// How far a rock or an ore node stands below the ground at its slot on a
 /// slope: the ground's fall across its footprint, so its downhill edge meets
@@ -10552,6 +10694,9 @@ const _: () = {
     // Every box rests on the ground or on another box: nothing floats.
     assert!(CAR_WRECK_BOXES[0][1] - CAR_WRECK_BOXES[0][4] * 0.5 == 0.0);
     assert!(ROAD_SIGN_BOXES[0][1] - ROAD_SIGN_BOXES[0][4] * 0.5 == 0.0);
+    assert!(boxes_corner_fits(&VAULT_BOXES, VAULT_R_M));
+    assert!(boxes_peak(&VAULT_BOXES) == VAULT_TOP_M);
+    assert!(VAULT_BOXES[0][1] - VAULT_BOXES[0][4] * 0.5 == 0.0);
     // The car is parked along the road, so its half-width (with the yaw
     // jitter) is what has to clear the carriageway, not its length.
     assert!(CAR_WRECK_BOXES[0][3] * 0.5 < JUNK_CAR_CLEAR_M);
@@ -10685,7 +10830,7 @@ pub fn slot_blocks(
             capsule_r,
             capsule_h,
         ),
-        // No floor row in either: `usize::MAX` skips nothing.
+        // No floor row in these three: `usize::MAX` skips nothing.
         Occupant::RoadSign => boxes_block(
             slot,
             &ROAD_SIGN_BOXES,
@@ -10699,6 +10844,16 @@ pub fn slot_blocks(
         Occupant::CarWreck => boxes_block(
             slot,
             &CAR_WRECK_BOXES,
+            usize::MAX,
+            dx,
+            dz,
+            feet_y,
+            capsule_r,
+            capsule_h,
+        ),
+        Occupant::Vault => boxes_block(
+            slot,
+            &VAULT_BOXES,
             usize::MAX,
             dx,
             dz,
@@ -10759,6 +10914,7 @@ pub fn slot_ground(slot: &Slot, x: f32, z: f32, feet_y: f32, capsule_r: f32) -> 
         }
         Occupant::RoadSign => boxes_ground(slot, &ROAD_SIGN_BOXES, dx, dz, lid, capsule_r),
         Occupant::CarWreck => boxes_ground(slot, &CAR_WRECK_BOXES, dx, dz, lid, capsule_r),
+        Occupant::Vault => boxes_ground(slot, &VAULT_BOXES, dx, dz, lid, capsule_r),
         _ => {
             let reach = r * slot.scale + capsule_r;
             if dx * dx + dz * dz >= reach * reach {
@@ -10820,6 +10976,7 @@ pub fn site_roofed(seed: u64, haven: &Haven, x: f32, z: f32, feet_y: f32) -> boo
     crate::depot::roofed(haven, x, z, head)
         || crate::town::roofed(&haven.town, x, z, feet_y)
         || crate::monument::roofed(&haven.ziggurat, x, z, feet_y)
+        || crate::lab::roofed(&haven.marks, x, z, feet_y)
 }
 
 /// [`site_roofed`] for one authored box list standing at `(sx, sz, yaw)` on

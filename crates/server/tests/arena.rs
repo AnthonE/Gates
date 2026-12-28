@@ -33,12 +33,13 @@ use std::time::Duration;
 
 /// A meeting on the scene ground: the agent holds `mine`; another body holding `theirs` (if
 /// anything) stands 8 m off, in front of it or behind, and rushes it or
-/// stands still. Returns the arena when either side is down or a minute
-/// has passed.
+/// stands still, with nothing on if `bare`. Returns the arena when either
+/// side is down or a minute has passed.
 fn meet(
     temperament: Temperament,
     mine: &str,
     theirs: Option<&str>,
+    bare: bool,
     ahead: bool,
     rush: bool,
 ) -> Arena {
@@ -92,6 +93,9 @@ fn meet(
     a.stage(RUSHER, |p| {
         p.body = body;
         p.inv[0] = theirs.unwrap_or_default();
+        if !bare {
+            dress(&content, p);
+        }
     });
     if rush {
         a.sit(Seat::Rusher, 0);
@@ -105,14 +109,26 @@ fn meet(
 /// and does it with a person's hands and without allocating.
 #[test]
 fn a_rushed_survivor_fights_back_at_equal_gear() {
+    fights_back(false);
+}
+
+/// With nothing on, whoever rushes it is let be up to the first blow, and
+/// answered from then on as anybody is.
+#[test]
+fn a_blow_from_a_bare_body_is_answered() {
+    fights_back(true);
+}
+
+fn fights_back(bare: bool) {
     let a = meet(
         Temperament::Opportunist,
         "item.bat",
         Some("item.bat"),
+        bare,
         false,
         true,
     );
-    println!("rock v rock: {}", a.explain());
+    println!("rock v rock, bare {bare}: {}", a.explain());
     let (me, it) = (a.player(ID), a.player(RUSHER));
     println!(
         "agent hp {} wounded {} dead {}; rusher hp {} wounded {} dead {}",
@@ -142,6 +158,7 @@ fn a_spear_beats_a_rock() {
         Temperament::Opportunist,
         "item.spear_wood",
         Some("item.bat"),
+        false,
         true,
         true,
     );
@@ -162,24 +179,33 @@ fn a_spear_beats_a_rock() {
 }
 
 /// An unarmed body standing in front of it is an opening an opportunist
-/// takes, and a defensive body leaves alone.
+/// takes, and a defensive body leaves alone. With nothing on, nobody does.
 #[test]
 fn an_opportunist_takes_an_opening_a_defender_does_not() {
-    let a = meet(Temperament::Opportunist, "item.bat", None, true, false);
+    let a = meet(
+        Temperament::Opportunist,
+        "item.bat",
+        None,
+        false,
+        true,
+        false,
+    );
     println!("opportunist: {}", a.explain());
     let it = a.player(RUSHER);
     assert!(a.bot.stats.landed > 0, "{}", a.explain());
     assert!(it.wounded || it.dead, "{}", a.explain());
     assert_eq!(a.bot.stats.hurts, 0);
     assert_eq!(a.heap_ops, 0);
-    let a = {
-        let mut a = meet(Temperament::Defensive, "item.bat", None, true, false);
+    for (temperament, bare) in [
+        (Temperament::Defensive, false),
+        (Temperament::Opportunist, true),
+    ] {
+        let mut a = meet(temperament, "item.bat", None, bare, true, false);
         a.until(20 * TICK_HZ, |_| false);
-        a
-    };
-    println!("defender: {}", a.explain());
-    assert_eq!(a.bot.combat().stats.engages, 0, "{}", a.explain());
-    assert_eq!(a.bot.stats.landed, 0);
+        println!("{temperament:?}, bare {bare}: {}", a.explain());
+        assert_eq!(a.bot.combat().stats.engages, 0, "{}", a.explain());
+        assert_eq!(a.bot.stats.landed, 0);
+    }
 }
 
 /// Two agents at one spawn, both armed and of the shipped temperament, go
@@ -193,6 +219,11 @@ fn two_gatherers_side_by_side_do_not_fight() {
     use server::explorer::Phase;
     let mut a = Arena::new(Temperament::Opportunist);
     a.with_peer(Temperament::Opportunist);
+    a.step();
+    let content = content();
+    for id in [ID, RUSHER] {
+        a.stage(id, |p| dress(&content, p));
+    }
     let mut closest = f32::MAX;
     for _ in 0..90 * TICK_HZ {
         a.step();
@@ -234,7 +265,10 @@ fn a_foe_that_cannot_be_reached_is_let_go() {
     });
     assert!(a.shard.connect(1, RUSHER));
     a.step();
-    a.stage(RUSHER, |p| p.inv[0] = Default::default());
+    a.stage(RUSHER, |p| {
+        p.inv[0] = Default::default();
+        dress(&content, p);
+    });
     let facing = a.player(ID).frame.yaw;
     a.keep_off = Some((6.0, facing));
     a.step();
@@ -274,7 +308,11 @@ fn a_swing_beside_me_is_not_an_attack() {
     let rock = stack(&content, "item.bat");
     assert!(a.shard.connect(1, RUSHER));
     a.step();
-    a.stage(RUSHER, |p| p.inv[0] = rock);
+    // Dressed: with nothing on they would be let be whatever they swing at.
+    a.stage(RUSHER, |p| {
+        p.inv[0] = rock;
+        dress(&content, p);
+    });
     assert!(
         a.until(60 * TICK_HZ, |a| a.bot.stats.phase == Phase::Harvesting),
         "{}",
@@ -500,7 +538,11 @@ fn hunt(weapon: &str, round: &str, rounds: u16, off: f32) -> (Arena, usize) {
         me.body.qz as f32 * POS_XZ_Q + fz * off,
     );
     let body = Body::at(SEED, &a.haven, x, z);
-    let hp = a.shard.world.mob.def(sim_core::mob::MOB_PIG).hp;
+    let world = &a.shard.world;
+    // As the island has it now: a wipe day's pig is a lighter one, and the
+    // agent knows a kill by how much it had.
+    let tier = world.works.fel_tier(&world.works_def);
+    let hp = world.mob.at_tier(tier).def(sim_core::mob::MOB_PIG).hp;
     let m = &mut a.shard.world.mobs.m[pig];
     m.homed = true;
     m.alive = true;
@@ -587,9 +629,9 @@ fn bow_hunt(off: f32) -> Result<(), String> {
 /// agent does while it waits, and the hunt that follows lands differently —
 /// it broke on adding the attachments and again on dropping the full
 /// vessels, each time for a pig that ran out of sight. Measured at 20, 22,
-/// 24, 26 and 28 m with the shipped content (2026-10-24), two of the five
-/// came off whole (20, 26); the others lost the pig behind cover or
-/// clubbed it. The floor is two, so a hunt that never works is red.
+/// 24, 26 and 28 m with a wipe day's pig (2026-12-26), three of the five
+/// came off whole (20, 24, 26); one lost the pig wounded and one never had
+/// it near. The floor is two, so a hunt that never works is red.
 #[test]
 fn the_agent_kills_a_pig_with_a_bow_and_loots_it() {
     let tries = [20.0, 22.0, 24.0, 26.0, 28.0].map(bow_hunt);
@@ -1036,6 +1078,8 @@ const BOW_30M_MIN_SHOTS: u32 = 12;
 ///   lands few of its arrows loosed from 25 m or further; its first blow comes no sooner than its reaction after the
 ///   foe is first on its screen, ambushed or not; its view never turns
 ///   faster than its hands allow; its frames never touch the heap;
+/// - rushed by a rock with nothing on, it lets them have the first blow and
+///   lands its own in every bout (what that costs it is reported);
 /// - and one bout replays to the same world hash.
 #[test]
 fn the_arena_holds_its_floor_and_its_ceiling() {
@@ -1083,6 +1127,15 @@ fn the_arena_holds_its_floor_and_its_ceiling() {
         s.ambush = true;
         setups.push(("ambush", s));
     }
+    for dist in DISTANCES {
+        for seed in 0..4 {
+            let mut s = Setup::new(Seat::Rusher, Gear::ROCK, Gear::ROCK, dist, seed);
+            s.bare = true;
+            setups.push(("bare", s));
+            s.killer = true;
+            setups.push(("bare killer", s));
+        }
+    }
     let replay = Setup::new(Seat::Strafer, Gear::SPEAR, Gear::SPEAR, 15.0, 1);
     setups.push(("replay", replay));
     setups.push(("replay", replay));
@@ -1122,6 +1175,16 @@ fn the_arena_holds_its_floor_and_its_ceiling() {
     // Not gated, and failing: the agent's bow against a strafing archer
     // (perfect aim, no lag in its eyes) at 30 m, left free to close.
     println!("{}", row("REPORTED (failing): bow v strafer", &strafer));
+    // Nor this: sparing a newcomer gives away the first blow of three.
+    println!("{}", row("REPORTED (failing): bare rusher", &tally("bare")));
+    // Once the feed has their name it is had from nobody else (`on_kill`).
+    let known = tally("bare killer");
+    println!("{}", row("bare rusher, known to kill", &known));
+    assert!(
+        known.wins * 2 > known.bouts,
+        "{}",
+        row("bare killer", &known)
+    );
     let quickest = setups
         .iter()
         .zip(&records)
@@ -1137,6 +1200,9 @@ fn the_arena_holds_its_floor_and_its_ceiling() {
         let what = format!("{gate}: {} seed {}: {r:?}", label(s), s.seed);
         assert_eq!(r.heap_ops, 0, "the agent's frames touched the heap: {what}");
         assert!(r.max_turn <= r.turn_cap, "turned past its hands: {what}");
+        if *gate == "bare" {
+            assert!(r.their_hits > 0 && r.hits > 0, "never answered: {what}");
+        }
         if let Some(ticks) = r.sight_to_hit {
             assert!(
                 ticks >= r.react_floor,

@@ -1,0 +1,7 @@
+<!--
+  A shop on the map: a price tag. Ours, not game-icons.net. One solid shape
+  with a hole, so it still reads at the map's 14 px.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <path fill="#fff" fill-rule="evenodd" d="M96 64 H250 L456 270 A34 34 0 0 1 456 318 L318 456 A34 34 0 0 1 270 456 L64 250 V96 A32 32 0 0 1 96 64 Z M150 108 A42 42 0 1 0 150 192 A42 42 0 1 0 150 108 Z"/>
+</svg>

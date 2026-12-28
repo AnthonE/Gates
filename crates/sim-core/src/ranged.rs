@@ -456,6 +456,15 @@ pub const fn eye_mm(crouched: bool) -> i32 {
 /// Proposed default, DECISIONS.md §open (ranged v0).
 pub const ARROW_R_M: f32 = 0.05;
 
+/// A thrown grenade's, metres: a can, not an arrowhead, and fat enough that
+/// where it comes to rest stays clear of what stopped it. It lies on the 3 cm
+/// grid of a body's place, and one stopped at an arrow's margin could be
+/// rounded to inside it: on a wall turned off the build grid one in four was,
+/// and a blast or a hand asking from there read the wall as in the way of
+/// everything (`reach::sight`).
+pub const LOB_R_M: f32 = 0.08;
+const _: () = assert!(LOB_R_M - ARROW_R_M > POS_XZ_Q * 0.75);
+
 /// Millimetres in a metre — the one conversion this module makes, named so
 /// the collision calls read as unit changes rather than magic scaling.
 pub const MM_PER_M: f32 = 1000.0;
@@ -649,6 +658,11 @@ pub struct Arrow {
     /// straight line by the sag of the drop, and over an arrow's life that
     /// is centimetres.
     pub flown: u32,
+    /// A **thrown weapon** ([`hurl`]): the one item that left the hand,
+    /// condition, skin and data and all, which is what comes back down
+    /// where it stops ([`Hurled`]) — never `spent`, whose record keeps only
+    /// a round. Empty (`count == 0`) for every arrow a bow looses.
+    pub hurled: ItemStack,
 }
 
 impl Arrow {
@@ -759,7 +773,31 @@ pub struct Lit {
     n: usize,
     booms: [Boom; MAX_ARROWS],
     nb: usize,
+    hurls: [Hurled; MAX_ARROWS],
+    nh: usize,
 }
+
+/// Where a thrown weapon came down ([`hurl`]), handed to `World` to lay as
+/// a loose stack (`grounditem`) for [`Ignite`]'s reason: the ground item
+/// store is not this pass's to hold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hurled {
+    /// Where it stopped, millimetres.
+    pub qx: i32,
+    pub qy: i32,
+    pub qz: i32,
+    /// The item, as it left the hand. A grenade's ([`lob`]) carries the
+    /// ticks left on its fuse in `cond`, zero if it ran out in the air, and
+    /// its thrower in `data`.
+    pub stack: ItemStack,
+    /// The way it was flying if it **stuck** in the world (a trunk, a wall,
+    /// the dirt), `spent::stick_dir`'s byte an axis. Zero for one that
+    /// falls: out of a body or an animal, off a drum, out of flight.
+    pub dir: [i8; 3],
+}
+
+/// How far over the ground a grenade lying on it looks out from, millimetres.
+pub const LOB_EYE_MM: u16 = 300;
 
 /// Where an exploding round came down, handed to `World` to blow up
 /// (`charge::blast`) for [`Ignite`]'s reason: a blast needs the piece and
@@ -775,6 +813,10 @@ pub struct Boom {
     pub blast: crate::combat::RoundBlast,
     /// The piece it struck, if it struck one: it takes the whole blast.
     pub struck: Option<Struck>,
+    /// A grenade's: how far over the spot it looks out from, millimetres.
+    /// What is behind a wall from there is not hurt. `None` for a rocket,
+    /// which reaches everything in its radius.
+    pub eye_mm: Option<u16>,
 }
 
 impl Lit {
@@ -797,8 +839,17 @@ impl Lit {
             item: 0,
             blast: crate::combat::RoundBlast::NONE,
             struck: None,
+            eye_mm: None,
         }; MAX_ARROWS],
         nb: 0,
+        hurls: [Hurled {
+            qx: 0,
+            qy: 0,
+            qz: 0,
+            stack: ItemStack::EMPTY,
+            dir: [0; 3],
+        }; MAX_ARROWS],
+        nh: 0,
     };
 
     pub(crate) fn push(&mut self, f: Ignite) {
@@ -812,6 +863,14 @@ impl Lit {
         if self.nb < MAX_ARROWS {
             self.booms[self.nb] = b;
             self.nb += 1;
+        }
+    }
+
+    fn hurl(&mut self, h: Hurled) {
+        // At most one per arrow slot a tick, so it cannot be full.
+        if self.nh < MAX_ARROWS {
+            self.hurls[self.nh] = h;
+            self.nh += 1;
         }
     }
 }
@@ -860,6 +919,7 @@ impl Arrows {
             limb_pct: 100,
             life: 0,
             flown: 0,
+            hurled: ItemStack::EMPTY,
         }; MAX_ARROWS],
         lit: Lit::EMPTY,
     };
@@ -905,6 +965,15 @@ impl Arrows {
 
     pub fn clear_booms(&mut self) {
         self.lit.nb = 0;
+    }
+
+    /// The thrown weapons that came down since [`Arrows::clear_hurls`].
+    pub fn hurls(&self) -> &[Hurled] {
+        &self.lit.hurls[..self.lit.nh]
+    }
+
+    pub fn clear_hurls(&mut self) {
+        self.lit.nh = 0;
     }
 
     /// The first free slot for `owner`'s next arrow, or `None` when the
@@ -1068,8 +1137,7 @@ pub fn draw(
         // selected slot), or the arm was not this function's (the safe
         // zone, a crawl, a sleep). `World::take_frame` sees the aim's edge
         // and a change of slot; this is everything it cannot see.
-        let held_on = p.draw_on == tick;
-        p.draw_on = tick + 1;
+        let held_on = carries_on(p, tick);
         if p.frame.buttons & BTN_AIM == 0 {
             // From the next tick: an aim that begins then is full a draw later.
             p.next_swing = p.next_swing.max(tick + 1 + u64::from(def.draw_ticks));
@@ -1155,6 +1223,7 @@ pub fn draw(
         limb_pct: def.limb_pct,
         life,
         flown: 0,
+        hurled: ItemStack::EMPTY,
     };
     // Announced only where an arrow actually left the bow — after the
     // cadence, the quiver and the store have all had their say. Every one
@@ -1170,6 +1239,196 @@ pub fn draw(
     // And the shot wears the bow (`CombatContent::shot_wear`).
     cc.wear_shot(&mut p.inv[sel]);
     true
+}
+
+/// Whether this tick carries on a draw or a windup `p` was already making
+/// with what is in hand, and note that the next one does. One made with
+/// another weapon never counts: a grenade brought up from an aimed spear, or
+/// a bow from a grenade, starts its own.
+fn carries_on(p: &mut Player, tick: u64) -> bool {
+    let item = held_item(p);
+    let on = p.draw_on == tick && p.draw_with == item;
+    (p.draw_on, p.draw_with) = (tick + 1, item);
+    on
+}
+
+/// **Throw the melee weapon in hand** (`combat::HurlDef`, Rust's thrown
+/// spear): the right mouse held for the row's windup, then a click, and the
+/// weapon leaves the hand as an arrow — the same flight, the same live body
+/// test, the same death screen naming it — carrying itself
+/// ([`Arrow::hurled`]) to lie where it stops ([`Hurled`]).
+///
+/// Returns `true` when the throw took the arm, so `World::tick` does not
+/// also swing: whenever the aim is held with a throwable weapon in hand, as
+/// a drawn bow does. **A plain click, aim up, is `false` and swings**: the
+/// spear is still a spear. A swimmer keeps only the swing
+/// (`combat::waterlogged`'s rule for anything that flies).
+///
+/// The windup is the bow's draw (`draw`) on the same two fields: the aim's
+/// first tick in hand puts the throw `windup_ticks` away on
+/// `Player::next_swing`, and `Player::draw_on` says whether this tick
+/// carries on an aim this weapon was already holding. Unlike the bow, a
+/// relaxed spear pushes nothing, because the swing reads that clock too.
+///
+/// `room` is the loose-stack store's say ([`crate::limits::DROP_HEADROOM`]):
+/// a throw lands as a loose stack and a throw never evicts, so past the drop
+/// line, or with the stack module disarmed, nothing leaves the hand.
+pub fn hurl(
+    tick: u64,
+    cc: &CombatContent,
+    arrows: &mut Arrows,
+    events: &mut EventQueue,
+    p: &mut Player,
+    room: bool,
+) -> bool {
+    let Some((def, melee)) = cc.held_hurl(held_item(p)) else {
+        return lob(tick, cc, arrows, events, p, room);
+    };
+    if crate::movement::swimming(&p.body) || p.frame.buttons & BTN_AIM == 0 {
+        return false;
+    }
+    let held_on = carries_on(p, tick);
+    if !held_on {
+        p.next_swing = p.next_swing.max(tick + u64::from(def.windup_ticks));
+    }
+    if p.frame.buttons & BTN_PRIMARY == 0 || tick < p.next_swing {
+        return true;
+    }
+    // Paid on the throw, as every arm pays its cadence: a refused one must
+    // not be retried every tick.
+    p.next_swing = tick + crate::gather::SWING_INTERVAL_TICKS;
+    let sel = (p.frame.sel as usize).min(INV_SLOTS - 1);
+    if cc.broken(p.inv[sel]) {
+        events.push(
+            crate::world::EV_GATHER_REFUSED,
+            p.id,
+            (held_item(p) as u32) << 16 | crate::gather::REFUSE_G_BROKEN,
+            0,
+        );
+        return true;
+    }
+    // Space before the weapon, always (`draw`'s rule): the arrow slot and
+    // the place it will lie, or it stays in the hand.
+    if !room {
+        return true;
+    }
+    let Some(ix) = arrows.free_for(p.id) else {
+        return true;
+    };
+    // The one in the hand goes, as itself: its condition, skin and data.
+    let mut thrown = ItemStack {
+        count: 1,
+        ..p.inv[sel]
+    };
+    p.inv[sel].count -= 1;
+    if p.inv[sel].count == 0 {
+        p.inv[sel] = ItemStack::EMPTY;
+    }
+    // A throw wears it as a landed blow does (`MeleeDef::wear`).
+    if (thrown.item as usize) < cc.cond_max.len() && cc.cond_max[thrown.item as usize] > 0 {
+        thrown.cond = thrown.cond.saturating_sub(melee.wear);
+    }
+    arrows.a[ix] = Arrow {
+        structure: melee.structure,
+        head_pct: melee.head_pct,
+        limb_pct: melee.limb_pct,
+        ..thrown_arrow(p, &def, thrown, events)
+    };
+    true
+}
+
+/// **Throw the grenade in hand** (`CombatContent::held_lob`): the left button
+/// held for the row's windup, and one leaves the hand, live. It knocks what
+/// it hits for the throw's `damage` and stops there; its fuse runs from the
+/// throw, in the air and on the ground (`World::land_hurls`, `arm_lobs`).
+///
+/// Always `true` with a grenade in hand: it is never swung. One press throws
+/// one (`Player::trigger_spent`), so a button held a moment long does not
+/// send the next after it.
+fn lob(
+    tick: u64,
+    cc: &CombatContent,
+    arrows: &mut Arrows,
+    events: &mut EventQueue,
+    p: &mut Player,
+    room: bool,
+) -> bool {
+    let Some((def, charge)) = cc.held_lob(held_item(p)) else {
+        return false;
+    };
+    if p.frame.buttons & BTN_PRIMARY == 0 {
+        p.trigger_spent = false;
+        return true;
+    }
+    let held_on = carries_on(p, tick);
+    if !held_on {
+        p.trigger_spent = false;
+        p.next_swing = p.next_swing.max(tick + u64::from(def.windup_ticks));
+    }
+    if p.trigger_spent || tick < p.next_swing {
+        return true;
+    }
+    p.trigger_spent = true;
+    p.next_swing = tick + crate::gather::SWING_INTERVAL_TICKS;
+    // Space first, `hurl`'s rule: refused, it stays in the hand.
+    let Some(ix) = arrows.free_for(p.id).filter(|_| room) else {
+        return true;
+    };
+    let sel = (p.frame.sel as usize).min(INV_SLOTS - 1);
+    let thrown = ItemStack {
+        count: 1,
+        ..p.inv[sel]
+    };
+    p.inv[sel].count -= 1;
+    if p.inv[sel].count == 0 {
+        p.inv[sel] = ItemStack::EMPTY;
+    }
+    arrows.a[ix] = Arrow {
+        // One over the fuse: the tick it is thrown on flies too, and `land`
+        // reads what is left as `life - 1` wherever it stops.
+        life: charge.fuse_ticks.saturating_add(1),
+        ..thrown_arrow(p, &def, thrown, events)
+    };
+    true
+}
+
+/// `thrown` leaving `p`'s hand along the look, and the `EV_SHOT` that says
+/// so. It hits for the throw's own damage and nothing on a wall. The client
+/// knows it for a throw by what the shooter held (`render::tracer::thrown`).
+fn thrown_arrow(
+    p: &Player,
+    def: &crate::combat::HurlDef,
+    thrown: ItemStack,
+    events: &mut EventQueue,
+) -> Arrow {
+    let (fx, fz) = yaw_dir(p.frame.yaw);
+    let (ch, sv) = pitch_dir(p.frame.pitch);
+    let speed = def.speed_mmpt as f32;
+    events.push(
+        EV_SHOT,
+        p.id,
+        (p.frame.yaw as u32) << 8 | p.frame.pitch as u32,
+        (def.speed_mmpt as u32) << 16 | def.drop_mmpt2 as u32,
+    );
+    Arrow {
+        qx: p.body.qx * (POS_XZ_Q * MM_PER_M) as i32,
+        qy: p.body.qy * (POS_Y_Q * MM_PER_M) as i32 + eye_mm(p.crouched()),
+        qz: p.body.qz * (POS_XZ_Q * MM_PER_M) as i32,
+        vx: crate::fmath::floor_i32(fx * ch * speed),
+        vy: crate::fmath::floor_i32(sv * speed),
+        vz: crate::fmath::floor_i32(fz * ch * speed),
+        drop: def.drop_mmpt2,
+        owner: p.id,
+        item: thrown.item,
+        round: thrown.item,
+        damage: def.damage,
+        structure: 0,
+        head_pct: 100,
+        limb_pct: 100,
+        life: MAX_ARROW_LIFE_TICKS,
+        flown: 0,
+        hurled: thrown,
+    }
 }
 
 /// Retire a stopped arrow: break it, or hand it to `spent` to come to rest
@@ -1203,6 +1462,35 @@ fn land(
     off: [i16; 3],
     struck: Option<Struck>,
 ) {
+    // A thrown weapon is never broken and never `spent`'s (whose record
+    // keeps only a round): it comes down whole, where it stopped, for
+    // `World` to lay. Out of a body it falls; only one that met the world
+    // stays stuck where it went in.
+    if a.hurled.count > 0 && cc.held_lob(a.hurled.item).is_some() {
+        // A grenade falls where it stopped, its fuse still running.
+        lit.hurl(Hurled {
+            qx: a.qx,
+            qy: a.qy,
+            qz: a.qz,
+            stack: ItemStack {
+                cond: a.life.saturating_sub(1),
+                data: a.owner,
+                ..a.hurled
+            },
+            dir: [0; 3],
+        });
+        return;
+    }
+    if a.hurled.count > 0 {
+        lit.hurl(Hurled {
+            qx: a.qx,
+            qy: a.qy,
+            qz: a.qz,
+            stack: a.hurled,
+            dir: if host.is_some() { [0; 3] } else { dir },
+        });
+        return;
+    }
     // A rocket leaves no shaft: where it came down goes to `World` to blow.
     if let Some(blast) = cc
         .ammo_def(a.round)
@@ -1217,6 +1505,7 @@ fn land(
             item: a.item,
             blast,
             struck,
+            eye_mm: None,
         });
         return;
     }
@@ -1384,6 +1673,8 @@ fn step_in(
 
         let (ox, oy, oz) = (a.qx as f32, a.qy as f32, a.qz as f32);
         let (sx, sy, sz) = (dx as f32, dy as f32, dz as f32);
+        let lobbed = a.hurled.count > 0 && cc.held_lob(a.hurled.item).is_some();
+        let head = if lobbed { LOB_R_M } else { ARROW_R_M };
 
         // Pass one: how far along the segment the world stops it, if it
         // does. Pure point sampling — ground, then occupants, then pieces.
@@ -1404,7 +1695,7 @@ fn step_in(
             (sx, sy, sz),
             n,
             n,
-            ARROW_R_M,
+            head,
         );
 
         // Pass two: the nearest body whose closest approach to the segment
@@ -1667,7 +1958,7 @@ fn step_in(
                     chips[n_chips] = Chip {
                         hit: hit.at,
                         deploy: hit.deploy,
-                        structure: a.structure,
+                        structure: hit.bill(a.damage, a.structure),
                         from_x: ox / MM_PER_M,
                         from_z: oz / MM_PER_M,
                         by: a.owner,
@@ -1695,7 +1986,7 @@ fn step_in(
                 last,
                 STICK_STEPS,
                 STICK_STEPS,
-                ARROW_R_M,
+                head,
             );
             let back = (t2 - 1.0 / STICK_STEPS as f32).max(0.0);
             a.qx = crate::fmath::floor_i32(from.0 + last.0 * back);
@@ -1761,6 +2052,23 @@ pub struct Struck {
     pub at: collide::PieceHit,
     /// `true` <=> the address names a `DeployRec`, not a `PieceRec`.
     pub deploy: bool,
+    /// A deployable a body walks over (`collide::low_deploy_stop`): a bag,
+    /// a fire pit, spikes. It takes a weapon's body damage, not its
+    /// structure column ([`Struck::bill`]).
+    pub low: bool,
+}
+
+impl Struck {
+    /// What one blow takes off it. A wall is priced against raid tools; a
+    /// bedroll or a board of stakes is cloth and sticks, and a hatchet at
+    /// two a swing would need a hundred of them.
+    pub fn bill(&self, damage: u16, structure: u16) -> u16 {
+        if self.low {
+            damage.max(structure)
+        } else {
+            structure
+        }
+    }
 }
 
 /// A chip a shot took out of a building piece — found here, applied by
@@ -1794,7 +2102,8 @@ pub struct Chip {
     /// a box has no facing, exactly as `charge::detonate` has it (and as
     /// `combat::raid`'s `Target::Deploy` arm had it before the ray).
     pub deploy: bool,
-    /// What to take off it: the firing weapon's `structure` column. Never
+    /// What to take off it: the weapon's `structure` column, or its body
+    /// damage against what a body walks over ([`Struck::bill`]). Never
     /// zero — a weapon with no structure column produces no `Chip` at all,
     /// so this array holds only hits that will be charged.
     pub structure: u16,
@@ -1865,8 +2174,29 @@ pub(crate) fn world_stop(
         // otherwise unchanged — ground, then occupants, then pieces, and
         // the first answer wins — so a shot stops exactly where it did.
         let mut hit = None;
+        // What a body walks over stops the blow too. Where a piece stopped it
+        // first, only the floor gives way to what lies on it: a wall does
+        // not, or a bag against its far side could be hit through it.
+        let from_y = py - sy / (n as f32 * MM_PER_M);
+        let low = || {
+            collide::low_deploy_stop(seed, haven, cols, px, pz, (from_y, py), probe).map(
+                |(at, floor)| {
+                    let hit = Struck {
+                        at,
+                        deploy: true,
+                        low: true,
+                    };
+                    (hit, floor)
+                },
+            )
+        };
         let what = if py <= crate::face::surface(occ, seed, haven, px, pz) {
-            Some(SURF_GROUND)
+            hit = low().map(|(h, _)| h);
+            Some(if hit.is_some() {
+                SURF_BUILT
+            } else {
+                SURF_GROUND
+            })
         } else if occ.blocks_volume(seed, px, pz, py, probe, probe) {
             Some(SURF_WORLD)
         } else {
@@ -1883,11 +2213,26 @@ pub(crate) fn world_stop(
             // plane answering first is the honest read: at that altitude
             // the slab is what the arrowhead is in.
             hit = collide::shot_hit(seed, haven, cols, prev.0, prev.1, px, pz, py, probe)
-                .map(|(at, deploy)| Struck { at, deploy })
+                .map(|(at, deploy)| Struck {
+                    at,
+                    deploy,
+                    low: false,
+                })
                 .or_else(|| {
-                    collide::deploy_stop(seed, haven, cols, px, pz, py, probe)
-                        .map(|at| Struck { at, deploy: true })
+                    collide::deploy_stop(seed, haven, cols, px, pz, py, probe).map(|at| Struck {
+                        at,
+                        deploy: true,
+                        low: false,
+                    })
                 });
+            hit = match hit {
+                None => low().map(|(h, _)| h),
+                Some(h) if !h.deploy => low()
+                    .filter(|&(_, floor)| py <= floor + probe)
+                    .map(|(h, _)| h)
+                    .or(hit),
+                solid => solid,
+            };
             hit.map(|_| SURF_BUILT)
         };
         if what.is_some() {
@@ -2937,13 +3282,14 @@ fn hitscan_in(
                     // …and the wall takes it: the first piece any pellet
                     // met, charged once per pellet that met a piece.
                     if let (Some(hit), true) = (built, def.structure > 0) {
+                        let bill = hit.bill(def.damage, def.structure);
                         match chip.as_mut() {
-                            Some(c) => c.structure = c.structure.saturating_add(def.structure),
+                            Some(c) => c.structure = c.structure.saturating_add(bill),
                             None => {
                                 chip = Some(Chip {
                                     hit: hit.at,
                                     deploy: hit.deploy,
-                                    structure: def.structure,
+                                    structure: bill,
                                     from_x: o.0 / MM_PER_M,
                                     from_z: o.2 / MM_PER_M,
                                     by: id,

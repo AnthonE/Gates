@@ -1,8 +1,9 @@
 //! The achievement popup: Steam's corner toast for an unlock (wire v119,
 //! `SUB_ACHIEVEMENT`). The achievement's icon, ACHIEVEMENT UNLOCKED, its
 //! name and line, and where the set stands; a finished set gets SET COMPLETE
-//! in gold. It slides in at the top right (the bottom right is the vitals
-//! and the pickup notices stacked over them), holds, and goes, one at a time,
+//! in gold. It slides in at the top right, beside the strip a page puts across
+//! the top (the bottom right is the vitals and the pickup notices stacked over
+//! them), holds, and goes, one at a time,
 //! with any that arrive together waiting their turn.
 //!
 //! HUD only: it reads what the server said was earned (`Feed`), decides
@@ -25,8 +26,17 @@ pub const OUT_S: f32 = 0.6;
 const SLIDE_PX: f32 = 36.0;
 /// Popups waiting their turn; past this the oldest waiting is dropped.
 const QUEUE_CAP: usize = 16;
-const WIDTH_PX: f32 = 340.0;
-const ICON_PX: f32 = 56.0;
+/// Off the window's top and right, px.
+pub const INSET_PX: f32 = 12.0;
+/// What the strip leaves of the corner in the narrowest window drawn at full
+/// size: beside it and over the page, so an unlock earned at the craft panel
+/// covers neither and neither covers it.
+const WIDTH_PX: f32 =
+    (super::web::UI_FULL_WIDTH_PX - super::panels::STRIP_W) * 0.5 - INSET_PX - 8.0;
+const ICON_PX: f32 = 44.0;
+/// Over any page, under the screens that cover the window.
+const POP_Z: i32 = super::panels::PANEL_Z + 1;
+const _: () = assert!(POP_Z < super::ui::SCREEN_Z);
 
 const GILT: [f32; 3] = [0.98, 0.84, 0.52];
 const BONE: [f32; 3] = [0.94, 0.92, 0.86];
@@ -173,12 +183,12 @@ pub fn popup(
     }
     let (alpha, slide) = beat(st.age);
     for (_, mut node) in &mut roots {
-        node.right = Val::Px(24.0 - SLIDE_PX * (1.0 - slide));
+        node.right = Val::Px(INSET_PX - SLIDE_PX * (1.0 - slide));
     }
     paint(alpha, &mut inks);
 }
 
-fn spawn_popup(commands: &mut Commands, a: &protocol::Achieved, icons: Option<&Icons>) {
+pub fn spawn_popup(commands: &mut Commands, a: &protocol::Achieved, icons: Option<&Icons>) {
     let (eyebrow, name, under) = lines(a);
     let stem = a
         .icon
@@ -199,15 +209,16 @@ fn spawn_popup(commands: &mut Commands, a: &protocol::Achieved, icons: Option<&I
             PopRoot,
             PopInk(PLATE, PLATE_A),
             PopEdge(EDGE),
+            GlobalZIndex(POP_Z),
             Node {
                 position_type: PositionType::Absolute,
-                top: Val::Px(24.0),
-                right: Val::Px(24.0 - SLIDE_PX),
+                top: Val::Px(INSET_PX),
+                right: Val::Px(INSET_PX - SLIDE_PX),
                 width: Val::Px(WIDTH_PX),
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
-                column_gap: Val::Px(12.0),
-                padding: UiRect::all(Val::Px(10.0)),
+                column_gap: Val::Px(10.0),
+                padding: UiRect::all(Val::Px(8.0)),
                 border: UiRect::all(Val::Px(1.0)),
                 ..default()
             },
@@ -259,7 +270,7 @@ fn spawn_popup(commands: &mut Commands, a: &protocol::Achieved, icons: Option<&I
                 col.spawn((
                     PopInk(BONE, 1.0),
                     Text::new(name),
-                    font_bold(17.0),
+                    font_bold(16.0),
                     clear(BONE),
                 ));
                 if !under.is_empty() {

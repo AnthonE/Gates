@@ -159,6 +159,25 @@ pub fn structural(c: &Content) -> Result<(), String> {
                 u16::MAX
             ));
         }
+        // A charge is a second way to mend: on a thing that wears, that no
+        // recipe makes (or it would have two prices), by a thing that does
+        // not wear itself.
+        match &i.charged_by {
+            None if i.charge_pct == 0 => {}
+            Some(cell)
+                if (1..=100).contains(&i.charge_pct)
+                    && i.condition_max > 0
+                    && c.item(cell).is_some_and(|x| x.condition_max == 0)
+                    && !c.recipes.iter().any(|r| r.output == i.id) => {}
+            _ => {
+                return Err(format!(
+                    "item `{}`: charged_by {:?} at charge_pct {} — a charge puts back 1–100 \
+                     per cent of an item that wears and no recipe makes, out of one that \
+                     does not wear",
+                    i.id, i.charged_by, i.charge_pct
+                ))
+            }
+        }
     }
     for g in &c.gatherables {
         check_id(&g.id, "gather.", "gatherable")?;
@@ -417,6 +436,15 @@ pub fn structural(c: &Content) -> Result<(), String> {
              for free, over 100 costs more than rebuilding"
         ));
     }
+    // An item's mend is a share of its recipe: 0 mends free and over 100
+    // costs more than crafting a new one, which is the verb dead weight.
+    let ip = c.balance.globals.item_repair_cost_pct;
+    if ip == 0 || ip > 100 {
+        return Err(format!(
+            "globals: item_repair_cost_pct {ip} must be 1..=100 — 0 mends an \
+             item for free, over 100 costs more than crafting a new one"
+        ));
+    }
     // A break chance is a percentage and both ends of the range mean
     // something, so this refuses only the value that is not a percentage.
     // 0 is "an arrow is forever" and 100 is "an arrow is spent", which is
@@ -553,7 +581,8 @@ pub fn structural(c: &Content) -> Result<(), String> {
                     w.id
                 ));
             }
-        } else if w.range_m == 0 {
+        } else if w.range_m == 0 && !(w.kind == WeaponKind::Throwable && w.throw.is_some()) {
+            // A grenade with no range is thrown and never planted.
             return Err(format!("weapon `{}`: a weapon with no reach", w.id));
         }
         if w.kind != WeaponKind::Melee && w.reach_cm != 0 {
@@ -893,6 +922,52 @@ pub fn structural(c: &Content) -> Result<(), String> {
                 ));
             }
             (_, None) => {}
+        }
+        // A throw belongs to a melee weapon (the spear) or a throwable (a
+        // grenade), and every number
+        // on it has to be one the sim can fly: the arrow's sampler, the
+        // catalog's windup byte, an arrow's drop on `EV_SHOT`.
+        if let Some(t) = &w.throw {
+            let err = |what: String| Err(format!("weapon `{}`: throw {what}", w.id));
+            // A grenade's `cond` is its burning fuse (`ranged::lob`).
+            let wears = c.item(&w.id).is_some_and(|i| i.condition_max > 0);
+            match w.kind {
+                WeaponKind::Throwable if wears => {
+                    return err("on a grenade with a condition_max".into());
+                }
+                WeaponKind::Melee | WeaponKind::Throwable => {}
+                _ => {
+                    return err("on a row that is neither a melee weapon nor a throwable".into());
+                }
+            }
+            if t.damage == 0 || t.damage > u32::from(u16::MAX) {
+                return err(format!("damage {} outside 1..=u16", t.damage));
+            }
+            let hz = sim_core::limits::TICK_HZ;
+            let speed = t.speed_mps * 1000 / hz;
+            let ceiling = sim_core::limits::ARROW_STEP_MM as u32
+                * sim_core::limits::MAX_ARROW_SUBSTEPS as u32;
+            if speed == 0 || speed > ceiling {
+                return err(format!(
+                    "speed_mps {} is {speed} mm/tick, outside 1..={ceiling} the arrow's \
+                     sampler can trace",
+                    t.speed_mps
+                ));
+            }
+            let drop = (t.drop_mps2 * 1000 + hz * hz / 2) / (hz * hz);
+            if t.drop_mps2 == 0 || drop >= sim_core::world::SHOT_BULLET {
+                return err(format!(
+                    "drop_mps2 {} must be nonzero and fly as an arrow",
+                    t.drop_mps2
+                ));
+            }
+            let ticks = u64::from(t.windup_ms) * u64::from(hz) / 1000;
+            if ticks == 0 || ticks > u64::from(u8::MAX) {
+                return err(format!(
+                    "windup_ms {} is {ticks} ticks at {hz} Hz, outside 1..=255",
+                    t.windup_ms
+                ));
+            }
         }
     }
 
@@ -1516,10 +1591,16 @@ pub fn structural(c: &Content) -> Result<(), String> {
             return Err(format!("deployable `{}`: hp must be ≥ 1", d.id));
         }
         match (d.archetype, d.material) {
-            (DeployArchetype::Door | DeployArchetype::GarageDoor, None) => {
+            (
+                DeployArchetype::Door | DeployArchetype::GarageDoor | DeployArchetype::DoubleDoor,
+                None,
+            ) => {
                 return Err(format!("deployable `{}`: doors declare material", d.id));
             }
-            (DeployArchetype::Door | DeployArchetype::GarageDoor, Some(m)) => {
+            (
+                DeployArchetype::Door | DeployArchetype::GarageDoor | DeployArchetype::DoubleDoor,
+                Some(m),
+            ) => {
                 let wall = piece_hp(Shape::Wall, m)
                     .ok_or_else(|| format!("deployable `{}`: no {m:?} wall exists", d.id))?;
                 if d.hp >= wall {
@@ -1579,7 +1660,7 @@ pub fn structural(c: &Content) -> Result<(), String> {
             DeployArchetype::WindowBars
             | DeployArchetype::WindowGlass
             | DeployArchetype::WindowShutter => Some(Placement::Window),
-            DeployArchetype::GarageDoor => Some(Placement::WallFrame),
+            DeployArchetype::GarageDoor | DeployArchetype::DoubleDoor => Some(Placement::WallFrame),
             _ => None,
         };
         if socket.is_some_and(|p| d.placement != p)
@@ -1806,6 +1887,55 @@ pub fn structural(c: &Content) -> Result<(), String> {
         }
         if h.spread_cm_per_10m > 200 || h.rate_ms > 10_000 || h.burst_gap_ms > 60_000 {
             return Err("heli: spread at most 200 cm per 10 m, rate 10 s, gap 60 s".into());
+        }
+    }
+
+    // The supply drop: a timetable one slot can keep, and tables that pay.
+    if let Some(a) = &c.airdrop {
+        if !(10..=1440).contains(&a.every_minutes) || a.first_minutes > 1440 {
+            return Err("airdrop: every_minutes is 10-1440, first_minutes at most 1440".into());
+        }
+        if a.jitter_minutes >= a.every_minutes {
+            return Err("airdrop: jitter_minutes must be under every_minutes".into());
+        }
+        item_exists(&a.signal, "airdrop: signal")?;
+        if !(10..=600).contains(&a.signal_lock_seconds) {
+            return Err("airdrop: signal_lock_seconds is 10-600".into());
+        }
+        if !(10..=600).contains(&a.lock_seconds) || !(1..=120).contains(&a.mark_minutes) {
+            return Err("airdrop: lock_seconds is 10-600, mark_minutes 1-120".into());
+        }
+        if a.min_awake > sim_core::limits::MAX_PLAYERS as u32 {
+            return Err("airdrop: min_awake is more players than a shard seats".into());
+        }
+        if !(1..=8).contains(&a.early_rolls) {
+            return Err("airdrop: early_rolls is 1-8".into());
+        }
+        for name in [&a.container, &a.early_container] {
+            if !containers.contains(name) {
+                return Err(format!("airdrop: no loot table fills `{name}`"));
+            }
+        }
+    }
+
+    if let Some(k) = &c.coffer {
+        if !(2..=60).contains(&k.count_minutes) || !(1..=1440).contains(&k.rest_minutes) {
+            return Err("coffer: count_minutes is 2-60, rest_minutes 1-1440".into());
+        }
+        if !(1..=8).contains(&k.rolls) {
+            return Err("coffer: rolls is 1-8".into());
+        }
+        if !containers.contains(&k.container) {
+            return Err(format!("coffer: no loot table fills `{}`", k.container));
+        }
+    }
+
+    if let Some(s) = &c.star {
+        if !(1..=100).contains(&s.one_night_in) {
+            return Err("star: one_night_in is 1-100".into());
+        }
+        if !containers.contains(&s.container) {
+            return Err(format!("star: no loot table fills `{}`", s.container));
         }
     }
 

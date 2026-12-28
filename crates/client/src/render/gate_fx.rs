@@ -292,7 +292,7 @@ const GAP_RANGE_M: f32 = 9.0 * K;
 
 /// The seams' glow by day and at full night (linear), and what a surge adds.
 const LAPIS_DAY: LinearRgba = LinearRgba::rgb(0.25, 0.55, 1.6);
-const LAPIS_NIGHT: LinearRgba = LinearRgba::rgb(1.0, 2.3, 6.5);
+pub(super) const LAPIS_NIGHT: LinearRgba = LinearRgba::rgb(1.0, 2.3, 6.5);
 const LAPIS_SURGE: LinearRgba = LinearRgba::rgb(2.0, 4.0, 10.0);
 /// One breath of the seams, seconds, and how deep it goes.
 const BREATH_S: f32 = 5.5;
@@ -746,7 +746,7 @@ pub fn beam_mesh(len: f32, w0: f32, w1: f32, a0: f32, fall: f32) -> Mesh {
 }
 
 /// A unit billboard quad over the whole of the sprite sheet's glow cell.
-fn halo_mesh(size: f32) -> Mesh {
+pub(super) fn halo_mesh(size: f32) -> Mesh {
     let h = size * 0.5;
     let cell = |u: f32, v: f32| {
         let inset = 0.5 / SPRITE_TEX as f32;
