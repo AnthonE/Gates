@@ -960,7 +960,10 @@ fn a_crash_names_its_caller_and_groups_by_it() {
         )
     );
     assert_eq!(named("a.rs:1:1".into(), &got), "a.rs:1:1");
-    assert_eq!(named(core(), &frames(STRIPPED, 0x5559_d5ff_2000_u64 as usize)), core());
+    assert_eq!(
+        named(core(), &frames(STRIPPED, 0x5559_d5ff_2000_u64 as usize)),
+        core()
+    );
 }
 
 /// The most a hook can say still fits: the callers are never what is cut.
