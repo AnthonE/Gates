@@ -34,6 +34,9 @@ More, all optional:
                "grain": 5,       # temporal luma grain
                "letterbox": 2.39},  # bars to this aspect
     "flashes": [{"at": 14.1, "len": 0.2}],   # a white frame that fades
+    "dynamics": true             # one gain and a limiter for the whole mix
+                                 # rather than a level that rides; with it,
+                                 # `--sound` first remakes only the sound
     music/sfx "in": 3.0, "fade_in": 0.5      # start partway in, ease in
 
 `ci/film_sfx.py DIR` writes trailer hits, risers and whooshes into a bank.
@@ -177,7 +180,31 @@ def card_png(path, W, H, card, bg_frame):
     Image.alpha_composite(bg, card_text(W, H, card)).convert("RGB").save(path)
 
 
-def cut(spec_path):
+def fixed_master(mix_args, want, tmp):
+    """The mix at one gain and a limiter: `loudnorm` in one pass rides the
+    level, so a quiet build and the hit after it came out as loud as each other."""
+    raw, out = os.path.join(tmp, "mix.wav"), os.path.join(tmp, "master.wav")
+    run(mix_args + ["-map", "[amixed]", "-c:a", "pcm_f32le", raw])
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", raw, "-af", "ebur128", "-f", "null", "-"],
+                       capture_output=True, text=True)
+    have = float(r.stderr.rsplit("I:", 1)[1].split()[0])
+    # Oversampled, so the limiter sees the peaks between samples.
+    run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", raw, "-af",
+         f"volume={want - have:.2f}dB,aresample=192000,alimiter=limit=0.8:attack=3:release=80:level=false,"
+         f"aresample=48000", "-c:a", "pcm_s24le", out])
+    return out
+
+
+def resound(video, master):
+    """New sound on a cut that is already drawn (`--sound`)."""
+    new = video + ".new.mp4"
+    run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", video, "-i", master, "-map", "0:v", "-map", "1:a",
+         "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", new])
+    os.replace(new, video)
+    print(f"film_cut: {video} — new sound")
+
+
+def cut(spec_path, sound_only=False):
     spec = json.load(open(spec_path))
 
     def rel(p):
@@ -364,8 +391,15 @@ def cut(spec_path):
     if mix:
         # Padded to the picture's length: the card can outlast every sound.
         af.append(f"{''.join(mix)}amix=inputs={len(mix)}:normalize=0:duration=longest,"
-                  f"apad=whole_dur={total:.4f},atrim=0:{total:.4f},afade=t=out:st={max(total - 1.0, 0):.4f}:d=1,"
-                  f"loudnorm=I={spec.get('loudness', -14)}:TP=-1.5:LRA=11,aresample=48000[aout]")
+                  f"apad=whole_dur={total:.4f},atrim=0:{total:.4f},afade=t=out:st={max(total - 1.0, 0):.4f}:d=1[amixed]")
+        want = spec.get("loudness", -14)
+        if spec.get("dynamics"):
+            master = fixed_master(args + ["-filter_complex", ";".join(af)], want, tmp)
+            if sound_only:
+                return resound(rel(spec["out"]), master)
+            af = [f"[{add_input('-i', master)}:a]anull[aout]"]
+        else:
+            af.append(f"[amixed]loudnorm=I={want}:TP=-1.5:LRA=11,aresample=48000[aout]")
 
     out = rel(spec["out"])
     os.makedirs(os.path.dirname(out), exist_ok=True)
@@ -405,4 +439,5 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     for p in sys.argv[1:]:
-        cut(p)
+        if p != "--sound":
+            cut(p, sound_only="--sound" in sys.argv)

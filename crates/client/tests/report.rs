@@ -931,7 +931,7 @@ const STRIPPED: &str = "   0:     0x5559d5ff218f - <unknown>
 
 #[test]
 fn a_crash_names_its_caller_and_groups_by_it() {
-    let got = frames(NAMED, 0x558901150000);
+    let got = frames(NAMED, 0x5589_0115_0000_u64 as usize);
     assert_eq!(
         got,
         [
@@ -945,7 +945,7 @@ fn a_crash_names_its_caller_and_groups_by_it() {
     );
     assert!(got.iter().all(|f| f.chars().count() <= FRAME_CHARS));
     assert_eq!(
-        frames(STRIPPED, 0x5559d5ff2000),
+        frames(STRIPPED, 0x5559_d5ff_2000_u64 as usize),
         ["a+18f", "a-ecd", "start_thread (outside)"]
     );
 
@@ -960,7 +960,10 @@ fn a_crash_names_its_caller_and_groups_by_it() {
         )
     );
     assert_eq!(named("a.rs:1:1".into(), &got), "a.rs:1:1");
-    assert_eq!(named(core(), &frames(STRIPPED, 0x5559d5ff2000)), core());
+    assert_eq!(
+        named(core(), &frames(STRIPPED, 0x5559_d5ff_2000_u64 as usize)),
+        core()
+    );
 }
 
 /// The most a hook can say still fits: the callers are never what is cut.

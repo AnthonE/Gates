@@ -129,6 +129,12 @@ pub const SEA_REACH_M: f32 = sim_core::terrain::ISLAND_SIZE * 1.27;
 /// a third of the way down the screen; out here it lies on the horizon.
 pub const SEA_RIM_M: f32 = 120_000.0;
 
+/// Where the sheet draws in the transparent pass (`StandardMaterial::depth_bias`,
+/// more negative first): over the sky's layers (`deck::SKY_FOG_ORDER`), under
+/// everything in the world. Its entity is at the eye, so sorted by distance it
+/// went last, and cut every light with sea behind it off at the waterline.
+pub const SEA_ORDER: f32 = -1.0e6;
+
 /// The grid re-centres on a lattice this coarse, metres.
 ///
 /// **Snapping is what makes the depth cache legal.** An eye-centred grid that
@@ -1843,6 +1849,10 @@ impl MaterialExtension for WaterExt {
         descriptor.vertex.buffers[0]
             .attributes
             .extend(sea.attributes);
+        // [`SEA_ORDER`] is a place in the queue, not a depth offset.
+        if let Some(depth) = descriptor.depth_stencil.as_mut() {
+            depth.bias.constant = 0;
+        }
         if key.bind_group_data.vertex_normals {
             descriptor
                 .vertex
@@ -1969,6 +1979,7 @@ fn water_material(
             ior: WATER_IOR,
             // See `depth_tint`: this is what keeps the sky in the shallows.
             alpha_mode: AlphaMode::Premultiplied,
+            depth_bias: SEA_ORDER,
             // Visible from underneath. A player wading past chest height is
             // looking at the surface from below, and a back-face-culled sea
             // simply is not there.

@@ -268,69 +268,80 @@ fn hash3(seed: u64, x: i32, y: i32, z: i32) -> f32 {
     (h >> 40) as f32 / 16_777_216.0
 }
 
-/// Value noise on a 2D lattice that wraps every `period` cells,
-/// smoothstep-interpolated.
-fn value_tiled(seed: u64, x: f32, y: f32, period: i32) -> f32 {
+/// Gradient noise on a 2D lattice that wraps every `period` cells, about
+/// `±0.7` round zero. A gradient at each corner and not a value: a value
+/// lattice's hills follow its squares, and the deck was rectangles from it.
+fn gradient_tiled(dirs: &[Vec2; GRADIENTS], seed: u64, x: f32, y: f32, period: i32) -> f32 {
     let (xi, yi) = (x.floor(), y.floor());
-    let (fx, fy) = (x - xi, y - yi);
-    let (sx, sy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+    let f = Vec2::new(x - xi, y - yi);
     let (i, j) = (xi as i32, yi as i32);
-    let w = |k: i32| k.rem_euclid(period);
-    let a = hash3(seed, w(i), w(j), 0);
-    let b = hash3(seed, w(i + 1), w(j), 0);
-    let c = hash3(seed, w(i), w(j + 1), 0);
-    let d = hash3(seed, w(i + 1), w(j + 1), 0);
-    let top = a + (b - a) * sx;
-    let bot = c + (d - c) * sx;
+    let ramp = |t: f32| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+    let at = |di: i32, dj: i32| {
+        let h = hash3(
+            seed,
+            (i + di).rem_euclid(period),
+            (j + dj).rem_euclid(period),
+            0,
+        );
+        dirs[(h * GRADIENTS as f32) as usize % GRADIENTS].dot(f - Vec2::new(di as f32, dj as f32))
+    };
+    let (sx, sy) = (ramp(f.x), ramp(f.y));
+    let top = at(0, 0) + (at(1, 0) - at(0, 0)) * sx;
+    let bot = at(0, 1) + (at(1, 1) - at(0, 1)) * sx;
     top + (bot - top) * sy
 }
 
-/// Four octaves, each half the amplitude and twice the frequency — and twice
-/// the lattice period, so every octave tiles on the same [`FIELD_PERIOD`]
-/// square and the deck can drift forever without a seam.
-fn fbm_tiled(seed: u64, x: f32, y: f32) -> f32 {
-    let mut f = 0.0;
-    let mut amp = 0.5;
-    let mut freq = 1.0;
-    let mut period = FIELD_PERIOD as i32;
-    for o in 0..4 {
-        f += amp
-            * value_tiled(
-                seed ^ (o as u64).wrapping_mul(0x9E37_79B9),
-                x * freq,
-                y * freq,
-                period,
-            );
-        amp *= 0.5;
-        freq *= 2.0;
-        period *= 2;
-    }
-    f
+/// How many ways a corner of [`gradient_tiled`]'s lattice may lean.
+const GRADIENTS: usize = 64;
+
+fn gradients() -> [Vec2; GRADIENTS] {
+    core::array::from_fn(|k| Vec2::from_angle(core::f32::consts::TAU * k as f32 / GRADIENTS as f32))
 }
 
-/// Billowed octaves of the same lattice: `|2v − 1|` folds each octave into
-/// rounded lumps with creases between them, the cauliflower a cumulus edge
-/// is made of. Starts an octave up, so it only roughens the puffs [`fbm_tiled`]
-/// lays out and never moves where a cloud is.
-fn billow_tiled(seed: u64, x: f32, y: f32) -> f32 {
-    let mut f = 0.0;
-    let mut amp = 0.5;
-    let mut freq = 2.0;
-    let mut period = FIELD_PERIOD as i32 * 2;
-    for o in 0..3 {
-        let v = value_tiled(
-            seed ^ 0xb111_0000 ^ (o as u64).wrapping_mul(0x9E37_79B9),
-            x * freq,
-            y * freq,
-            period,
+/// The deck's coverage at a point, noise units. A slow octave of two cells
+/// gathers clouds into groups and leaves clear sky between, and four quicker
+/// ones shape each. Every octave tiles on the same [`FIELD_PERIOD`] square,
+/// so the deck can drift forever without a seam, and each is laid off the
+/// last one's lattice, where every gradient octave is zero.
+///
+/// The three constants fit its spread to the value noise it replaced, which
+/// every cover in [`deck_cover`] was tuned on (`tests/sky.rs`).
+fn deck_field(dirs: &[Vec2; GRADIENTS], seed: u64, x: f32, y: f32) -> f32 {
+    let period = FIELD_PERIOD as i32;
+    let mut g = FIELD_GROUPS
+        * gradient_tiled(
+            dirs,
+            seed ^ 0x77,
+            x * 0.5 + 0.19,
+            y * 0.5 + 0.43,
+            period / 2,
         );
-        f += amp * (2.0 * v - 1.0).abs();
-        amp *= 0.5;
-        freq *= 2.0;
-        period *= 2;
+    let (mut amp, mut freq) = (1.0, 1);
+    for o in 0..4 {
+        let (at, off) = (freq as f32, o as f32);
+        g += amp
+            * gradient_tiled(
+                dirs,
+                seed ^ (o as u64).wrapping_mul(0x9E37_79B9),
+                x * at + 0.37 * off,
+                y * at + 0.71 * off,
+                period * freq,
+            );
+        amp *= 0.45;
+        freq *= 2;
     }
-    f
+    g *= FIELD_SPREAD;
+    // The thin end pressed up, so a storm's deck has no holes in it.
+    if g < 0.0 {
+        g /= 1.0 - 1.5 * g;
+    }
+    FIELD_MID + g
 }
+
+/// The slow octave's weight in [`deck_field`], over the first quick one's.
+const FIELD_GROUPS: f32 = 1.4;
+const FIELD_SPREAD: f32 = 0.27;
+const FIELD_MID: f32 = 0.42;
 
 /// World direction for a cube texel.
 ///
@@ -417,8 +428,6 @@ const LIT_STEP: f32 = 0.35;
 /// The coverage threshold's softness. Narrow enough that a cumulus has an
 /// edge you could draw round, wide enough that the edge is still soft.
 pub const EDGE: f32 = 0.13;
-/// The billowed share of the field ([`billow_tiled`]).
-const BILLOW: f32 = 0.3;
 /// How much a thick cloud's underside darkens at its core: light that came
 /// through a kilometre of cloud, against the thin rim the sun shines through.
 pub const CORE_SHADE: f32 = 0.55;
@@ -502,11 +511,11 @@ impl CloudField {
     pub fn new(seed: u64, n: usize) -> Self {
         let mut data = vec![0.0f32; n * n];
         let step = FIELD_PERIOD as f32 / n as f32;
+        let dirs = gradients();
         for j in 0..n {
             for i in 0..n {
                 let (x, y) = (i as f32 * step, j as f32 * step);
-                data[j * n + i] =
-                    fbm_tiled(seed, x, y) * (1.0 - BILLOW) + billow_tiled(seed, x, y) * BILLOW;
+                data[j * n + i] = deck_field(&dirs, seed, x, y);
             }
         }
         Self {

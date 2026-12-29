@@ -6,10 +6,10 @@
     mesh_view_bindings::view,
     view_transformations::position_world_to_clip,
 }
-#import "shaders/deck.wgsl"::{deck_point, deck_fade, deck_detail, deck_value, slab_step, slab_warp, slab_shape}
+#import "shaders/deck.wgsl"::{deck_point, deck_fade, deck_detail, deck_value, slab_step, slab_reach}
 
 // Steps through the raymarched slab for a cover reading (`deck.wgsl`'s
-// `slab_shape`): the shape alone, no erosion, so a cloud hides a little
+// `slab_reach`): the shape at its widest, no erosion, so a cloud hides a little
 // past its eroded rim and never less than it draws.
 const SLAB_STEPS: i32 = 12;
 
@@ -142,9 +142,9 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
         for (var i = 0; i < SLAB_STEPS; i += 1) {
             let s = slab_step(d, view.world_position.y, moon.slab, moon.deck.y, i, SLAB_STEPS);
             let h = (s.y - moon.slab.x) / (moon.slab.y - moon.slab.x);
-            let sq = (s.xz + slab_warp(s.xyz, h)) / moon.slab.z + moon.cloud.xy;
+            let sq = s.xz / moon.slab.z + moon.cloud.xy;
             let sf = textureSampleLevel(field_tex, field_samp, sq * moon.field.x + moon.field.y, 1.0).r;
-            tau += slab_shape(h, (sf - moon.cloud.z) / moon.cloud.w) * moon.slab.w * s.w;
+            tau += slab_reach(h, (sf - moon.cloud.z) / moon.cloud.w) * moon.slab.w * s.w;
         }
         cov = (1.0 - exp(-tau)) * deck_fade(d.y, moon.deck.y, moon.deck.z);
     }

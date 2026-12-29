@@ -34,15 +34,6 @@ fn deck_haze(y: f32, air: vec4<f32>, dust: vec4<f32>) -> f32 {
 // the moon so a cloud hides them where it is drawn rather than where its
 // base's outline is. A cumulus seen from the side rises far above that
 // outline, and stars read off the flat deck shone through its flanks.
-//
-// How far a column wanders from its base by the slab's ceiling, m: a 2D
-// field read straight up is an extrusion, and its grain runs up a cloud's
-// side as stripes; none at the base, whose outline the sun's cover reads.
-const SLAB_WARP_M: f32 = 90.0;
-
-fn slab_warp(p: vec3<f32>, h: f32) -> vec2<f32> {
-    return vec2(sin(h * 7.0 + p.z * 0.0031), sin(h * 6.0 + p.x * 0.0027)) * (SLAB_WARP_M * h);
-}
 
 // The slab's density before erosion at height `h` (`0..1` through it) in a
 // column `c` edges past the field's threshold. A flat base at the
@@ -54,9 +45,28 @@ fn slab_shape(h: f32, c: f32) -> f32 {
     if c <= 0.0 || h <= 0.0 || h >= 1.0 {
         return 0.0;
     }
-    let top = 0.15 + 0.7 * sqrt(clamp(c * 0.4, 0.0, 1.0));
+    let top = 0.1 + 0.9 * sqrt(clamp(c * 0.5, 0.0, 1.0));
     let profile = smoothstep(0.0, 0.06, h) * (1.0 - smoothstep(top * 0.55, top, h));
     return smoothstep(0.0, 0.45, c) * profile;
+}
+
+// How far the detail noise moves a column's `c`, end to end: a 2D field read
+// straight up is an extrusion, a wall with stripes up it, so above the base
+// the noise pushes the wall out and in as billows. None at the base, whose
+// outline the sun's cover reads, and none at a cloud's very edge, where it
+// would leave crumbs in clear air.
+const SLAB_PUSH: f32 = 4.0;
+// The noise that leaves a column where it is.
+const SLAB_PUSH_MID: f32 = 0.4;
+
+fn slab_push(h: f32, c: f32) -> f32 {
+    return SLAB_PUSH * smoothstep(0.0, 0.3, h) * smoothstep(0.0, 0.8, c);
+}
+
+// The most `slab_shape` can be here once pushed: what crosses clear air for
+// a cloud, and what the stars and the moon are hidden by.
+fn slab_reach(h: f32, c: f32) -> f32 {
+    return slab_shape(h, c + (1.0 - SLAB_PUSH_MID) * slab_push(h, c));
 }
 
 // Where a ray from the eye (at height `eye_y`) is at its `i`th of `n` even

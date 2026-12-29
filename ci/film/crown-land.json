@@ -1,0 +1,237 @@
+{
+ "width": 1920,
+ "height": 1080,
+ "fps": 30,
+ "fov": 42,
+ "settle": 14,
+ "look": {
+  "shutter": 0.5,
+  "saturation": 1.08,
+  "contrast": 1.05
+ },
+ "budget": {
+  "ao": 2,
+  "shadow_px": 2048,
+  "shadow_m": 160,
+  "cascades": 3,
+  "clouds": 2,
+  "gaussian": true
+ },
+ "recording": "film/crown.rec",
+ "out": "film/bc/shots-land",
+ "shots": [
+  {
+   "name": "valley",
+   "at": 11,
+   "len": 5.4,
+   "hour": [
+    0.185,
+    0.2
+   ],
+   "weather": "clear",
+   "fov": 45,
+   "ease": true,
+   "keys": [
+    {
+     "t": 0,
+     "pos": [
+      1552,
+      64,
+      1470
+     ],
+     "look": [
+      1700,
+      22,
+      1900
+     ]
+    },
+    {
+     "t": 5.4,
+     "pos": [
+      1574,
+      58,
+      1540
+     ],
+     "look": [
+      1704,
+      22,
+      1920
+     ]
+    }
+   ],
+   "look": {
+    "shutter": 0.35,
+    "exposure": 0.1,
+    "saturation": 1.12
+   }
+  },
+  {
+   "name": "snow",
+   "at": 20,
+   "len": 3.0,
+   "hour": 0.09,
+   "weather": "clear",
+   "fov": 42,
+   "ease": true,
+   "keys": [
+    {
+     "t": 0,
+     "pos": [
+      1129,
+      2.0,
+      820
+     ],
+     "look": [
+      1170,
+      9,
+      905
+     ]
+    },
+    {
+     "t": 3.0,
+     "pos": [
+      1134,
+      2.1,
+      823
+     ],
+     "look": [
+      1172,
+      9,
+      905
+     ]
+    }
+   ],
+   "look": {
+    "exposure": 0.2,
+    "temperature": 0.03,
+    "shake": 0.08
+   }
+  },
+  {
+   "name": "gate",
+   "at": 24,
+   "len": 3.4,
+   "hour": 0.17,
+   "weather": "clear",
+   "fov": 46,
+   "ease": true,
+   "keys": [
+    {
+     "t": 0,
+     "pos": [
+      1849,
+      1.7,
+      2126
+     ],
+     "look": [
+      1848,
+      15,
+      2040
+     ]
+    },
+    {
+     "t": 3.4,
+     "pos": [
+      1849,
+      1.7,
+      2117
+     ],
+     "look": [
+      1848,
+      16,
+      2040
+     ]
+    }
+   ],
+   "look": {
+    "exposure": 0.15,
+    "saturation": 1.1,
+    "shake": 0.08
+   }
+  },
+  {
+   "name": "arch",
+   "at": 28,
+   "len": 2.8,
+   "hour": 0.8,
+   "weather": "clear",
+   "fov": 42,
+   "ease": true,
+   "keys": [
+    {
+     "t": 0,
+     "pos": [
+      2648,
+      3,
+      1947
+     ],
+     "look": [
+      2692,
+      11,
+      1975
+     ]
+    },
+    {
+     "t": 2.8,
+     "pos": [
+      2653,
+      2.6,
+      1950
+     ],
+     "look": [
+      2692,
+      11,
+      1975
+     ]
+    }
+   ],
+   "look": {
+    "exposure": 0.35,
+    "shake": 0.06
+   }
+  },
+  {
+   "name": "crown-dusk",
+   "at": 205,
+   "len": 4.6,
+   "hour": 0.845,
+   "weather": "clear",
+   "fov": 38,
+   "ease": true,
+   "keys": [
+    {
+     "t": 0,
+     "pos": [
+      2376,
+      8,
+      3052
+     ],
+     "look": [
+      2496,
+      34,
+      3168
+     ]
+    },
+    {
+     "t": 4.6,
+     "pos": [
+      2392,
+      10,
+      3064
+     ],
+     "look": [
+      2496,
+      36,
+      3168
+     ]
+    }
+   ],
+   "look": {
+    "exposure": 0.55,
+    "temperature": 0.04,
+    "saturation": 1.12,
+    "shake": 0.05
+   }
+  }
+ ]
+}

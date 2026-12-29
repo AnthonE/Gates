@@ -1,0 +1,74 @@
+{
+ "width": 1920,
+ "height": 1080,
+ "fps": 30,
+ "fov": 42,
+ "settle": 14,
+ "look": {
+  "shutter": 0.5,
+  "saturation": 1.08,
+  "contrast": 1.05
+ },
+ "budget": {
+  "ao": 2,
+  "shadow_px": 2048,
+  "shadow_m": 160,
+  "cascades": 3,
+  "clouds": 2,
+  "gaussian": true
+ },
+ "recording": "film/lab2.rec",
+ "out": "film/bc/shots-door",
+ "shots": [
+  {
+   "name": "breakout",
+   "at": 9.4,
+   "len": 3.8,
+   "hour": 0.3,
+   "weather": "clear",
+   "fov": 40,
+   "keys": [
+    {
+     "t": 0,
+     "pos": [
+      1404,
+      2.4,
+      1747
+     ],
+     "look": [
+      1399,
+      1.0,
+      1738
+     ]
+    },
+    {
+     "t": 3.8,
+     "pos": [
+      1405,
+      2.0,
+      1748
+     ],
+     "look": [
+      1399,
+      1.0,
+      1741
+     ]
+    }
+   ],
+   "track": {
+    "near": [
+     1398,
+     1737
+    ],
+    "animal": true,
+    "up": 0.6,
+    "lag": 0.5
+   },
+   "look": {
+    "exposure": 0.1,
+    "shake": 0.5,
+    "saturation": 1.1
+   }
+  }
+ ]
+}
