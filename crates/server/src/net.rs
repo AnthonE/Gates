@@ -1128,6 +1128,10 @@ impl Drop for PendingStartup {
     }
 }
 
+/// The sim thread's stack. Boot moves the shard's big structs by value: a
+/// release build touches 0.9 MiB, a debug build more than the 2 MiB default.
+const SIM_STACK: usize = 16 << 20;
+
 /// Boot a shard: bind, initialize the sim, then start accepting connections.
 /// The caller owns process lifetime; `shutdown` stops the sim thread.
 /// `tables` is the content bake (CLAUDE.md wall 7) — data the world runs
@@ -1400,6 +1404,7 @@ pub async fn spawn_shard(
         let trust = saves.trust;
         std::thread::Builder::new()
             .name("sim".into())
+            .stack_size(SIM_STACK)
             .spawn(move || {
                 sim_thread(
                     seed,
