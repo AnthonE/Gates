@@ -671,3 +671,43 @@ fn the_cloud_detail_wraps_where_the_deck_does() {
     assert!(seam <= inside + 1e-6, "seam {seam} against {inside} inside");
     assert!(v.iter().all(|x| (0.0..=1.0).contains(x)));
 }
+
+/// The deck covers as much of the sky as every weather's cover was tuned on
+/// (value noise until 2026-12-29), a storm closes it, and the pattern wraps.
+#[test]
+fn the_deck_covers_what_the_weather_says() {
+    use client::render::sky::{CloudField, FIELD_PERIOD};
+    let n = 256;
+    let step = FIELD_PERIOD as f32 / n as f32;
+    let f = CloudField::new(SEED, n);
+    let over = |t: f32| {
+        let hits = (0..n * n)
+            .filter(|k| f.sample((k % n) as f32 * step, (k / n) as f32 * step) > t)
+            .count();
+        hits as f32 / (n * n) as f32
+    };
+    for (t, was) in [
+        (0.28, 0.94),
+        (0.33, 0.83),
+        (0.43, 0.47),
+        (0.53, 0.13),
+        (0.63, 0.01),
+    ] {
+        let now = over(t);
+        assert!((now - was).abs() < 0.04, "over {t}: {now}, was {was}");
+    }
+    assert_eq!(
+        over(client::render::sky::EDGE),
+        1.0,
+        "a storm has holes in it"
+    );
+    let (mut seam, mut inside) = (0.0f32, 0.0f32);
+    for j in 0..n {
+        let at = |i: usize| f.sample(i as f32 * step, j as f32 * step);
+        seam = seam.max((at(n - 1) - at(0)).abs());
+        for i in 1..n {
+            inside = inside.max((at(i) - at(i - 1)).abs());
+        }
+    }
+    assert!(seam <= inside, "seam {seam} against {inside} inside");
+}

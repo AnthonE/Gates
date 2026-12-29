@@ -78,8 +78,8 @@ pub const CLOUD_SIGMA: f32 = 0.018;
 /// One tile of the detail noise, metres. It divides the field's own period
 /// (`FIELD_PERIOD × CLOUD_SCALE_M`, 28.8 km), so when the drift wraps the
 /// detail riding on it lands where it was (`tests/sky.rs`).
-pub const DETAIL_TILE_M: f32 = 480.0;
-/// The detail volume's texels a side: 7.5 m each in a release. A debug
+pub const DETAIL_TILE_M: f32 = 960.0;
+/// The detail volume's texels a side: 15 m each in a release. A debug
 /// build pays for every texel at boot unoptimized and takes an eighth.
 pub const DETAIL_N: usize = if cfg!(debug_assertions) { 32 } else { 64 };
 /// How fast a cumulus boils, m/s: the detail rising through the slab.
@@ -92,7 +92,7 @@ pub const BOIL_MS: f32 = 0.8;
 pub const SLAB_SUN: f32 = 2.4;
 
 /// The raymarched slab as the stars and the moon read it for their cover
-/// (`deck.wgsl`'s `slab_shape`): x its floor, y its ceiling, metres; z
+/// (`deck.wgsl`'s `slab_reach`): x its floor, y its ceiling, metres; z
 /// metres per noise unit; w the extinction per metre. Zero where the deck is
 /// drawn flat — LOW, and under WebGL2 — so they read the flat deck there.
 pub fn slab_lanes(c: Clouds) -> Vec4 {

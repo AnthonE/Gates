@@ -19,7 +19,7 @@
 // fog over it is `sky_fog.wgsl`'s, drawn after the atmosphere.
 #import bevy_pbr::mesh_view_bindings::{view, globals}
 #import bevy_pbr::utils::coords_to_viewport_uv
-#import "shaders/deck.wgsl"::{deck_point, deck_fade, deck_detail, slab_warp, slab_shape}
+#import "shaders/deck.wgsl"::{deck_point, deck_fade, deck_detail, slab_shape, slab_push, slab_reach, SLAB_PUSH_MID}
 
 // Field for field `deck::CloudParams`. Colours linear, deck units (1.0 is
 // one `sky::CLOUD_NITS`), already graded by the hour and the weather.
@@ -177,17 +177,33 @@ fn field_at(xz: vec2<f32>, lod: f32) -> f32 {
     return textureSampleLevel(field_tex, field_samp, q * cl.drift.z + cl.drift.w, lod).r;
 }
 
+// Whether `p` may be in cloud: the one read a coarse step makes.
+fn near_cloud(p: vec3<f32>, lod: f32) -> bool {
+    let h = (p.y - cl.slab.x) / (cl.slab.y - cl.slab.x);
+    return slab_reach(h, (field_at(p.xz, lod + 0.5) - cl.top.w) / cl.base.w) > 0.0;
+}
+
 // Cloud density at `p` (world, m), `0..1`. The deck's own field decides
 // where a column carries cloud and — the further past the threshold, the
 // taller — how high it builds, so the slab casts the silhouette the flat
 // deck, the stars and the sun's cover read off the same field. `detail`:
-// 0 the bare shape, 1 eroded by the detail noise, 2 and by its finer pass.
+// 0 the bare shape, 1 billowed and eroded by the detail noise, 2 and by its
+// finer pass.
 fn density(p: vec3<f32>, lod: f32, dlod: f32, detail: i32) -> f32 {
     let h = (p.y - cl.slab.x) / (cl.slab.y - cl.slab.x);
     if h <= 0.0 || h >= 1.0 {
         return 0.0;
     }
-    let c = (field_at(p.xz + slab_warp(p, h), lod + 0.5) - cl.top.w) / cl.base.w;
+    var c = (field_at(p.xz, lod + 0.5) - cl.top.w) / cl.base.w;
+    if c <= 0.0 {
+        return 0.0;
+    }
+    let w = (p + cl.wind.xyz) / cl.slab.w;
+    var n = 0.0;
+    if detail > 0 {
+        n = textureSampleLevel(detail_tex, detail_samp, w, dlod).r;
+        c += slab_push(h, c) * (n - SLAB_PUSH_MID);
+    }
     // A column barely past the threshold is a scrap, not a pellet: thinner,
     // so the erosion below tears it instead of leaving a small solid ball.
     let shape = slab_shape(h, c) * mix(SCRAP_BODY, 1.0, smoothstep(0.25, 1.5, c));
@@ -198,13 +214,11 @@ fn density(p: vec3<f32>, lod: f32, dlod: f32, detail: i32) -> f32 {
     // boils; the core stays whole. The finer pass is the same noise at a
     // third the size and turned, so the two lattices never line up: the
     // small cauliflower on the big.
-    let w = (p + cl.wind.xyz) / cl.slab.w;
-    var n = textureSampleLevel(detail_tex, detail_samp, w, dlod).r;
     var nf = n;
     if detail > 1 {
         let wf = vec3(w.z, w.x, w.y) * 3.1 + vec3(0.37, 0.11, 0.73);
         nf = textureSampleLevel(detail_tex, detail_samp, wf, dlod + 1.63).r;
-        n = n * 0.7 + nf * 0.3;
+        n = n * 0.6 + nf * 0.4;
     }
     let e = (1.0 - n) * (0.55 + 0.3 * h);
     var d = clamp((shape - e) / (1.0 - e), 0.0, 1.0);
@@ -279,7 +293,7 @@ fn march(d: vec3<f32>, px: vec2<f32>) -> vec4<f32> {
         let lod = max(log2(foot / cl.texel.x), 0.0);
         let dlod = max(log2(foot / cl.texel.y), 0.0);
         if fine == 0 {
-            if density(p, lod, dlod, 0) > 0.0 {
+            if near_cloud(p, lod) {
                 t = max(t - 0.75 * dt, t0);
                 fine = 6;
             } else {
