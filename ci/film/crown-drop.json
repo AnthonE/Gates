@@ -1,0 +1,106 @@
+{
+ "width": 1920,
+ "height": 1080,
+ "fps": 30,
+ "fov": 42,
+ "settle": 14,
+ "look": {
+  "shutter": 0.5,
+  "saturation": 1.08,
+  "contrast": 1.05
+ },
+ "budget": {
+  "ao": 2,
+  "shadow_px": 2048,
+  "shadow_m": 160,
+  "cascades": 3,
+  "clouds": 2,
+  "gaussian": true
+ },
+ "recording": "film/drop.rec",
+ "out": "film/bc/shots-drop",
+ "shots": [
+  {
+   "name": "plane",
+   "at": 79.0,
+   "len": 2.4,
+   "hour": 0.24,
+   "weather": "clear",
+   "fov": 58,
+   "ease": false,
+   "keys": [
+    {
+     "t": 0,
+     "pos": [
+      1870,
+      1.7,
+      2205
+     ],
+     "look": [
+      1888,
+      35,
+      2256
+     ]
+    },
+    {
+     "t": 2.4,
+     "pos": [
+      1870,
+      1.7,
+      2205
+     ],
+     "look": [
+      1887,
+      38,
+      2252
+     ]
+    }
+   ],
+   "look": {
+    "exposure": 0.05,
+    "shake": 0.25
+   }
+  },
+  {
+   "name": "canopy",
+   "at": 133.5,
+   "len": 3.4,
+   "hour": 0.25,
+   "weather": "clear",
+   "fov": 50,
+   "ease": false,
+   "keys": [
+    {
+     "t": 0,
+     "pos": [
+      1868,
+      1.7,
+      2222
+     ],
+     "look": [
+      1886,
+      62,
+      2256
+     ]
+    },
+    {
+     "t": 3.4,
+     "pos": [
+      1868.6,
+      1.7,
+      2223
+     ],
+     "look": [
+      1887,
+      56,
+      2256
+     ]
+    }
+   ],
+   "look": {
+    "exposure": 0.05,
+    "shake": 0.2
+   }
+  }
+ ]
+}

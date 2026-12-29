@@ -1,0 +1,198 @@
+{
+ "width": 1920,
+ "height": 1080,
+ "fps": 30,
+ "fov": 42,
+ "settle": 14,
+ "look": {
+  "shutter": 0.5,
+  "saturation": 1.08,
+  "contrast": 1.05
+ },
+ "budget": {
+  "ao": 2,
+  "shadow_px": 2048,
+  "shadow_m": 160,
+  "cascades": 3,
+  "clouds": 2,
+  "gaussian": true
+ },
+ "recording": "film/raid.rec",
+ "out": "film/bc/shots-raid",
+ "shots": [
+  {
+   "name": "build",
+   "at": 3,
+   "len": 4.2,
+   "hour": [
+    0.58,
+    0.66
+   ],
+   "weather": "clear",
+   "fov": 48,
+   "ease": true,
+   "keys": [
+    {
+     "t": 0,
+     "pos": [
+      2320,
+      15,
+      3068
+     ],
+     "look": [
+      2345,
+      3,
+      3107
+     ]
+    },
+    {
+     "t": 4.2,
+     "pos": [
+      2332,
+      12,
+      3062
+     ],
+     "look": [
+      2347,
+      3,
+      3108
+     ]
+    }
+   ],
+   "look": {
+    "shutter": 0.3,
+    "saturation": 1.12
+   },
+   "speed": 11
+  },
+  {
+   "name": "plant",
+   "at": 297.0,
+   "len": 2.2,
+   "hour": 0.8,
+   "weather": "clear",
+   "fov": 34,
+   "ease": true,
+   "keys": [
+    {
+     "t": 0,
+     "pos": [
+      2347,
+      1.6,
+      3118
+     ],
+     "look": [
+      2354,
+      1.4,
+      3105
+     ]
+    },
+    {
+     "t": 2.2,
+     "pos": [
+      2347.8,
+      1.6,
+      3116.6
+     ],
+     "look": [
+      2354,
+      1.4,
+      3105
+     ]
+    }
+   ],
+   "look": {
+    "focus": "look",
+    "fstop": 2.2,
+    "exposure": 0.25,
+    "temperature": 0.04,
+    "shake": 0.2
+   }
+  },
+  {
+   "name": "blast",
+   "at": 299.2,
+   "len": 4.8,
+   "hour": 0.8,
+   "weather": "clear",
+   "fov": 42,
+   "ease": true,
+   "keys": [
+    {
+     "t": 0,
+     "pos": [
+      2346,
+      2.2,
+      3118
+     ],
+     "look": [
+      2354,
+      2.2,
+      3105
+     ]
+    },
+    {
+     "t": 4.8,
+     "pos": [
+      2347.2,
+      2.1,
+      3116.4
+     ],
+     "look": [
+      2354,
+      2.2,
+      3105
+     ]
+    }
+   ],
+   "look": {
+    "exposure": 0.2,
+    "temperature": 0.04,
+    "shake": [
+     [
+      0,
+      0.2
+     ],
+     [
+      0.6,
+      0.3
+     ],
+     [
+      0.75,
+      1.8
+     ],
+     [
+      2.6,
+      0.5
+     ],
+     [
+      4.8,
+      0.3
+     ]
+    ]
+   },
+   "speed": [
+    [
+     0,
+     1
+    ],
+    [
+     0.6,
+     1
+    ],
+    [
+     0.9,
+     0.3
+    ],
+    [
+     2.8,
+     0.3
+    ],
+    [
+     3.3,
+     1
+    ]
+   ]
+  }
+ ]
+}

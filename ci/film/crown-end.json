@@ -1,0 +1,153 @@
+{
+ "width": 1920,
+ "height": 1080,
+ "fps": 30,
+ "fov": 42,
+ "settle": 14,
+ "look": {
+  "shutter": 0.5,
+  "saturation": 1.08,
+  "contrast": 1.05
+ },
+ "budget": {
+  "ao": 2,
+  "shadow_px": 2048,
+  "shadow_m": 160,
+  "cascades": 3,
+  "clouds": 2,
+  "gaussian": true
+ },
+ "recording": "film/climb.rec",
+ "out": "film/bc/shots-end",
+ "shots": [
+  {
+   "name": "summit",
+   "at": 420,
+   "len": 3.4,
+   "hour": 0.85,
+   "weather": "clear",
+   "fov": 48,
+   "ease": true,
+   "keys": [
+    {
+     "t": 0,
+     "pos": [
+      2474,
+      50,
+      3146
+     ],
+     "look": [
+      2495,
+      27,
+      3168
+     ]
+    },
+    {
+     "t": 3.4,
+     "pos": [
+      2480,
+      45,
+      3151
+     ],
+     "look": [
+      2495,
+      27,
+      3168
+     ]
+    }
+   ],
+   "look": {
+    "exposure": 0.7,
+    "temperature": 0.02
+   }
+  },
+  {
+   "name": "lift",
+   "at": 511.2,
+   "len": 6.6,
+   "hour": 0.86,
+   "weather": "clear",
+   "fov": 58,
+   "ease": false,
+   "keys": [
+    {
+     "t": 0,
+     "pos": [
+      2470,
+      20,
+      3130
+     ],
+     "look": [
+      2496,
+      34,
+      3168
+     ]
+    },
+    {
+     "t": 2.6,
+     "pos": [
+      2470,
+      20,
+      3130
+     ],
+     "look": [
+      2496,
+      42,
+      3168
+     ]
+    },
+    {
+     "t": 4.0,
+     "pos": [
+      2470,
+      20,
+      3130
+     ],
+     "look": [
+      2496,
+      54,
+      3168
+     ]
+    },
+    {
+     "t": 6.6,
+     "pos": [
+      2470,
+      20,
+      3130
+     ],
+     "look": [
+      2496,
+      84,
+      3168
+     ]
+    }
+   ],
+   "look": {
+    "exposure": 1.1,
+    "shake": [
+     [
+      0,
+      0.15
+     ],
+     [
+      1.8,
+      0.4
+     ],
+     [
+      2.6,
+      1.4
+     ],
+     [
+      4.2,
+      0.5
+     ],
+     [
+      6.6,
+      0.2
+     ]
+    ]
+   }
+  }
+ ]
+}
