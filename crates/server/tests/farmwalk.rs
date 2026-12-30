@@ -200,7 +200,7 @@ fn a_walker_can_farm_the_island_and_the_rate_is_measured() {
     // arithmetic does. The finish share back-loads WHEN the yield lands
     // and not how much, so it does not enter here.
     let budget = u64::from(def.hits) * u64::from(HIT_UNIT);
-    let want = u64::from(HIT_UNIT) + u64::from(def.weak_pct);
+    let want = u64::from(def.bite_for(hatchet, true));
     let fewest_swings = budget.div_ceil(want);
     let at_node = (u64::from(per_tree) * u64::from(TICK_HZ) * 60
         / (fewest_swings * SWING_INTERVAL_TICKS)) as u32;

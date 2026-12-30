@@ -84,6 +84,11 @@ pub fn hash(c: &Content) -> u64 {
             h.s(tool);
             h.u(*loss);
         }
+        h.u(g.swings.len() as u32);
+        for (tool, swings) in &g.swings {
+            h.s(tool);
+            h.u(*swings);
+        }
         // The side payout is hashed like everything else the sim reads. A
         // value that reaches the sim and not the hash lets two contents
         // that play differently canonicalise identically, so a replay is
@@ -642,7 +647,10 @@ pub fn hash(c: &Content) -> u64 {
     }
     h.u(sv.bleed_pct);
     h.u(sv.bleed_hp_per_min);
-    h.u(sv.sprint_drain_pct);
+    h.u(sv.sprint_food_pct);
+    h.u(sv.sprint_water_pct);
+    h.u(sv.swing_food_pct);
+    h.u(sv.swing_water_pct);
 
     let ex = &c.balance.exposure;
     h.s("exposure");

@@ -1036,9 +1036,10 @@ fn band_breaks_refused() {
 fn the_declared_farm_rate_cannot_beat_standing_at_the_node() {
     let c = Content::load_dir(&content_dir()).expect("shipped content must load");
     let rates = &c.anchors().farm_rates;
-    // (item, declared, at-node). Every node empties in the same
-    // ceil(1000/150) = 7 marked swings, so the ceiling is just the node's
-    // total × 1800 / (7 × 38 = 266): wood 870 → 5887, stone 1000 → 6766,
+    // (item, declared, at-node). An ore node empties in ceil(1000/150) = 7
+    // marked pick swings, so the ceiling is the node's total × 1800 /
+    // (7 × 38 = 266). The metal hatchet's 15 swings a tree are 10 marked:
+    // wood 870 × 1800 / 380 → 4121, stone 1000 → 6766,
     // metal 600 → 4060. Sulfur is its pickup's 50 in one unmarked pick →
     // 50 × 1800 / 38 = 2368, over the node's 300 → 2030 since the ore
     // pickups pay Rust's 50 (2026-10-17). Cloth is the bush's hand 10 over
@@ -1054,7 +1055,7 @@ fn the_declared_farm_rate_cannot_beat_standing_at_the_node() {
     // another. The widening is the visible cost of that choice and it
     // belongs in a fixture where the next pass cannot miss it.
     for (item, declared, at_node) in [
-        ("item.wood", 50, 5887),
+        ("item.wood", 50, 4121),
         ("item.stone", 50, 6766),
         ("item.metal_ore", 30, 4060),
         ("item.sulfur_ore", 30, 2368),
@@ -1942,8 +1943,8 @@ fn the_durability_rules_refuse_what_they_name() {
     // leaves a tool that farms the forest free forever.
     refuses(
         "gatherables.toml",
-        "[gatherable.condition_loss]\n\"item.bat\" = 30\n\"item.hatchet_stone\" = 30\n\"item.hatchet_metal\" = 30",
-        "[gatherable.condition_loss]\n\"item.bat\" = 30\n\"item.hatchet_metal\" = 30",
+        "[gatherable.condition_loss]\n\"item.bat\" = 6\n\"item.hatchet_stone\" = 15\n\"item.hatchet_metal\" = 20",
+        "[gatherable.condition_loss]\n\"item.bat\" = 6\n\"item.hatchet_metal\" = 20",
         "(V4)",
     );
     // V1: the ceiling must fit the sim's u16 hundredths.
@@ -1966,15 +1967,15 @@ fn the_durability_rules_refuse_what_they_name() {
     // unreachable coverage. The torch carries condition and pays nowhere.
     refuses(
         "gatherables.toml",
-        "[gatherable.condition_loss]\n\"item.bat\" = 30\n\"item.hatchet_stone\" = 30\n\"item.hatchet_metal\" = 30",
-        "[gatherable.condition_loss]\n\"item.bat\" = 30\n\"item.hatchet_stone\" = 30\n\"item.hatchet_metal\" = 30\n\"item.torch\" = 30",
+        "[gatherable.condition_loss]\n\"item.bat\" = 6\n\"item.hatchet_stone\" = 15\n\"item.hatchet_metal\" = 20",
+        "[gatherable.condition_loss]\n\"item.bat\" = 6\n\"item.hatchet_stone\" = 15\n\"item.hatchet_metal\" = 20\n\"item.torch\" = 30",
         "(V3)",
     );
     // V5: a zero loss is an inert row, not a statement.
     refuses(
         "gatherables.toml",
-        "[gatherable.condition_loss]\n\"item.bat\" = 30\n\"item.pickaxe_stone\" = 30\n\"item.pickaxe_metal\" = 30\n\"item.hammer_salvaged\" = 30\n\"item.icepick_salvaged\" = 30\n\n# Bush",
-        "[gatherable.condition_loss]\n\"item.bat\" = 30\n\"item.pickaxe_stone\" = 0\n\"item.pickaxe_metal\" = 30\n\"item.hammer_salvaged\" = 30\n\"item.icepick_salvaged\" = 30\n\n# Bush",
+        "[gatherable.condition_loss]\n\"item.bat\" = 10\n\"item.pickaxe_stone\" = 30\n\"item.pickaxe_metal\" = 30\n\"item.hammer_salvaged\" = 30\n\"item.icepick_salvaged\" = 30\n\n# Bush",
+        "[gatherable.condition_loss]\n\"item.bat\" = 10\n\"item.pickaxe_stone\" = 0\n\"item.pickaxe_metal\" = 30\n\"item.hammer_salvaged\" = 30\n\"item.icepick_salvaged\" = 30\n\n# Bush",
         "(V5)",
     );
     // V6: a loss row's tool must declare a condition to lose. Strip the
@@ -2165,10 +2166,6 @@ fn bake_survival_plays_the_clock_the_data_declares() {
         "the span the sim plays is balance.toml's minutes at the sim's rate"
     );
     assert_eq!(sc.water_span_ticks, s.water_minutes_to_empty * 60 * tick_hz);
-    assert!(
-        sc.water_span_ticks < sc.food_span_ticks,
-        "thirst is the shorter fuse (DESIGN §2, and every game in the tradition)"
-    );
 
     // Every authored row reaches the sim, keyed to its own item, and
     // nothing else in the table is food. A row that silently failed to
@@ -2331,7 +2328,7 @@ fn a_clock_that_would_not_tick_is_refused() {
     );
     refuses(
         "balance.toml",
-        "water_minutes_to_empty = 120",
+        "water_minutes_to_empty = 420",
         "water_minutes_to_empty = 0",
         "must be ≥ 1",
     );
@@ -2340,13 +2337,6 @@ fn a_clock_that_would_not_tick_is_refused() {
         "dehydrate_hp_per_min = 5",
         "dehydrate_hp_per_min = 0",
         "must be ≥ 1",
-    );
-    // Thirst before hunger is the shape, not a tuning choice.
-    refuses(
-        "balance.toml",
-        "water_minutes_to_empty = 120",
-        "water_minutes_to_empty = 200",
-        "must empty before food",
     );
     // A clock that kills a full-hp body faster than it takes to notice.
     refuses(

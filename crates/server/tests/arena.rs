@@ -45,6 +45,9 @@ fn meet(
 ) -> Arena {
     let content = content();
     let mut a = Arena::new(temperament);
+    // The trunk it is chopping comes down early in the scene, as a hatchet
+    // would have it: a bat's fifty blows would leave it standing between them.
+    a.shard.world.gather.nodes[0].swings = sim_core::gather::NodeDef::INERT.swings;
     // The agent settles in: it has looked around and chosen a goal…
     assert!(a.until(900, |a| a.bot.goal().is_some()), "{}", a.explain());
     // …and is at work on it. "In front" is where it is looking, so the

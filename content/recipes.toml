@@ -32,7 +32,7 @@ id = "recipe.spear_wood"
 output = "item.spear_wood"
 count = 1
 station = "none"
-seconds = 10
+seconds = 15
 inputs = [{ item = "item.wood", count = 300 }]
 
 # Rust's own: a wooden spear and 20 stone.
@@ -212,7 +212,7 @@ id = "recipe.box_small"
 output = "item.box_small"
 count = 1
 station = "none"
-seconds = 10
+seconds = 15
 inputs = [{ item = "item.wood", count = 100 }]
 
 # Rust's own price: 75 wood, no bench.
@@ -307,7 +307,7 @@ id = "recipe.workbench1"
 output = "item.workbench1"
 count = 1
 station = "none"
-seconds = 60
+seconds = 15
 # Theirs, whole (wiki.facepunch.com/rust/item/workbench1, 2026-10-17): 500
 # wood, 100 fragments. No container pays fragments, so they are smelted:
 # the furnace comes first, theirs and ours.
@@ -378,7 +378,7 @@ id = "recipe.building_plan"
 output = "item.building_plan"
 count = 1
 station = "none"
-seconds = 5
+seconds = 15
 inputs = [{ item = "item.wood", count = 20 }]
 
 [[recipe]]
@@ -386,7 +386,7 @@ id = "recipe.hammer"
 output = "item.hammer"
 count = 1
 station = "none"
-seconds = 5
+seconds = 15
 inputs = [{ item = "item.wood", count = 100 }]
 
 [[recipe]]

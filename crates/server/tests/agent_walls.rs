@@ -1575,15 +1575,15 @@ impl server::mind::DecisionSource for Told {
     }
 }
 
-/// Half an hour of play, the shipped clock, no staging and no animals: the
+/// Forty minutes of play, the shipped clock, no staging and no animals: the
 /// survivor must keep itself fed and watered on its own. This is the gate
 /// that would have caught an inland body that never learned which food
 /// carries water (it carried 130 mushrooms and let water fall to 17%).
 #[test]
-fn half_an_hour_alone_keeps_food_and_water_up() {
+fn forty_minutes_alone_keeps_food_and_water_up() {
     let mut h = Harness::new(false);
     let (mut food, mut water) = (u16::MAX, u16::MAX);
-    for _ in 0..30 * 60 * TICK_HZ {
+    for _ in 0..40 * 60 * TICK_HZ {
         h.step();
         let core = h.bot.core().unwrap();
         if core.max_food > 0 {
@@ -1595,8 +1595,7 @@ fn half_an_hour_alone_keeps_food_and_water_up() {
     println!("minimum food {food}, water {water}; {}", h.explain());
     assert_eq!(h.bot.stats.deaths, 0, "{}", h.explain());
     // 30 %: a body that never learns which food carries water fell near
-    // 21 % here. At Rust's idle drain (#383) the healthy run bottoms out
-    // near 74 % water and 80 % food.
+    // 21 % here.
     assert!(
         u32::from(food) * 10 >= u32::from(core.max_food) * 3,
         "food fell to {food}"
@@ -1606,7 +1605,6 @@ fn half_an_hour_alone_keeps_food_and_water_up() {
         "water fell to {water}"
     );
     assert!(h.bot.gathered_of("Wood") > 0 && h.bot.gathered_of("Stone") > 0);
-    // Not `eaten`: at Rust's idle drain half an hour never makes it hungry.
     assert!(h.bot.stats.crafted >= 2, "{}", h.explain());
     // With stone tools in hand the playbook forages the cloth for a
     // sleeping bag, crafts it and puts it down, unstaged; then it gathers
@@ -1615,7 +1613,7 @@ fn half_an_hour_alone_keeps_food_and_water_up() {
     assert!((1..=2).contains(&bags), "{bags} bags: {}", h.explain());
     assert!(
         h.bot.builder().survey().hearth,
-        "no cupboard in half an hour: {:?} {}",
+        "no cupboard in forty minutes: {:?} {}",
         h.bot.builder().stats,
         h.explain()
     );

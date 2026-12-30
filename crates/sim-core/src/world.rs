@@ -9610,6 +9610,7 @@ impl World {
                 p.strike_favour = 0;
             } else if gather::take_swing(tick, &mut self.events, &mut self.players[i]) {
                 let p = &mut self.players[i];
+                survival::exert(&self.survival, p);
                 p.strike_at = tick + gather::STRIKE_DELAY_TICKS;
                 p.strike_sel = p.frame.sel;
                 p.strike_favour = granted;
