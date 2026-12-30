@@ -252,10 +252,10 @@ body_drops = [
 max_food = 500
 max_water = 250
 # A fresh body (join and respawn) starts the way Rust's does: hurt, hungry
-# and thirsty. Rust spawns you at 50–60 hp and roughly 50 food / 50 water.
+# and thirsty. 361 of its respawns read 57 hp, about 110 food and 85 water.
 spawn_hp = 55
-spawn_food = 75
-spawn_water = 50
+spawn_food = 110
+spawn_water = 85
 # At rest. Rust's drain is activity: 127 hours of its play, read off the HUD
 # (2026-12-30), spent about 2.2 food and 0.6 water a minute standing, 8.3 and
 # 1.8 at a sprint, and averaged 5.3 and 1.3. Its thirst is the longer fuse.
