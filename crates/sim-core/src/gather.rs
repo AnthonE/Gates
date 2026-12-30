@@ -380,6 +380,11 @@ pub struct NodeDef {
     /// this node; content validation (V4) is what guarantees every tool a
     /// node pays has one.
     pub wear: [(u16, u16); MAX_TOOLS_PER_NODE],
+    /// (item index, unmarked swings that tool takes to exhaust the node)
+    /// rows; `(NO_ITEM, 0)` = empty row, and a tool with no row takes
+    /// `hits`. The payout never moves with it, only the time: a rock and an
+    /// axe fell the same tree, and the rock is at it far longer.
+    pub swings: [(u16, u16); MAX_TOOLS_PER_NODE],
     /// A second thing this node pays, flat: `(item index, units per swing)`,
     /// `(NO_ITEM, 0)` for the nodes that pay one thing. Deliberately **not**
     /// tool-scaled and **not** weak-spot bonused — a bush pays its berries
@@ -398,6 +403,7 @@ impl NodeDef {
         finish_pct: 0,
         tools: [(NO_ITEM, 0); MAX_TOOLS_PER_NODE],
         wear: [(NO_ITEM, 0); MAX_TOOLS_PER_NODE],
+        swings: [(NO_ITEM, 0); MAX_TOOLS_PER_NODE],
         secondary: (NO_ITEM, 0),
     };
 
@@ -413,6 +419,24 @@ impl NodeDef {
             }
         }
         self.hand_yield
+    }
+
+    /// Budget one swing of `held` spends, marked or not. Rounded up, so
+    /// the row's own count of unmarked swings empties a full-size node.
+    pub fn bite_for(&self, held: u16, marked: bool) -> u32 {
+        let mut bite = HIT_UNIT;
+        if held != NO_ITEM {
+            for &(item, swings) in self.swings.iter() {
+                if item == held && swings > 0 {
+                    bite = (self.hits as u32 * HIT_UNIT).div_ceil(swings as u32);
+                }
+            }
+        }
+        if marked {
+            bite + bite * self.weak_pct as u32 / 100
+        } else {
+            bite
+        }
     }
 
     /// Condition this node takes off one landed hit of `held`, in
@@ -621,6 +645,7 @@ impl GatherContent {
                 tools: [(NO_ITEM, 0); MAX_TOOLS_PER_NODE],
                 wear: [(NO_ITEM, 0); MAX_TOOLS_PER_NODE],
                 secondary: (NO_ITEM, 0),
+                swings: [(NO_ITEM, 0); MAX_TOOLS_PER_NODE],
             };
             if tool != NO_ITEM {
                 c.nodes[k].tools[0] = (tool, per);
@@ -1618,11 +1643,7 @@ pub fn land(
     };
     let hits_eff = (def.hits as u32 * size).div_ceil(1000).max(1);
     let budget = hits_eff * HIT_UNIT;
-    let want = if weak_hit {
-        HIT_UNIT + def.weak_pct as u32
-    } else {
-        HIT_UNIT
-    };
+    let want = def.bite_for(held, weak_hit);
     let take = want.min(budget.saturating_sub(life.hits as u32));
     let stage_before = ore_stage(life.hits as u32, budget);
     life.hits += take as u16;
@@ -1967,6 +1988,25 @@ fn smash(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tool's own count of unmarked swings empties the node, not one
+    /// fewer, and a tool with no row takes the node's `hits`.
+    #[test]
+    fn a_tool_takes_its_own_count_of_swings() {
+        let mut def = NodeDef {
+            hits: 10,
+            weak_pct: 50,
+            ..NodeDef::INERT
+        };
+        for (k, n) in [50, 30, 20, 15].into_iter().enumerate() {
+            def.swings[k] = (k as u16, n);
+            let bite = def.bite_for(k as u16, false);
+            assert_eq!((10 * HIT_UNIT).div_ceil(bite), u32::from(n));
+            assert_eq!(def.bite_for(k as u16, true), bite * 3 / 2);
+        }
+        assert_eq!(def.bite_for(9, false), HIT_UNIT);
+        assert_eq!(def.bite_for(NO_ITEM, true), HIT_UNIT * 3 / 2);
+    }
 
     /// A worn ore node stands at its stage's height, and nothing else does:
     /// not a tree, not a felled node, not a node with no content stamped.

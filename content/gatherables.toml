@@ -84,6 +84,14 @@ finish_bonus_pct = 50
 "item.hatchet_metal" = 87
 "item.axe_salvaged" = 100
 
+# Unmarked swings per tool (`hits` for a tool with no row), timed off Rust
+# play: a rock on a full tree is 50 blows, 66 s. Wear is scaled with them, so
+# a tool still lasts as many nodes.
+[gatherable.swings]
+"item.bat" = 50
+"item.hatchet_stone" = 20
+"item.hatchet_metal" = 15
+
 # Wear (item durability v0): condition_loss is hundredths of a point per
 # landed hit, keyed per (tool, node) exactly as yield_per_hit is -- the
 # table IS the wrong-tool predicate (reference/DURABILITY.md section 2).
@@ -94,9 +102,9 @@ finish_bonus_pct = 50
 # condition-carrying tool a node pays and V3 refuses one for any it does
 # not.
 [gatherable.condition_loss]
-"item.bat" = 30
-"item.hatchet_stone" = 30
-"item.hatchet_metal" = 30
+"item.bat" = 6
+"item.hatchet_stone" = 15
+"item.hatchet_metal" = 20
 "item.axe_salvaged" = 30
 
 # A tree pays wood and nothing else, as theirs does (operator, 2026-10-17:
@@ -126,8 +134,11 @@ finish_bonus_pct = 20
 "item.hammer_salvaged" = 54
 "item.icepick_salvaged" = 110
 
-[gatherable.condition_loss]
+[gatherable.swings]
 "item.bat" = 30
+
+[gatherable.condition_loss]
+"item.bat" = 10
 "item.pickaxe_stone" = 30
 "item.pickaxe_metal" = 30
 "item.hammer_salvaged" = 30
@@ -155,8 +166,11 @@ finish_bonus_pct = 20
 "item.hammer_salvaged" = 36
 "item.icepick_salvaged" = 66
 
-[gatherable.condition_loss]
+[gatherable.swings]
 "item.bat" = 30
+
+[gatherable.condition_loss]
+"item.bat" = 10
 "item.pickaxe_stone" = 30
 "item.pickaxe_metal" = 30
 "item.hammer_salvaged" = 30
@@ -186,8 +200,11 @@ finish_bonus_pct = 20
 "item.hammer_salvaged" = 15
 "item.icepick_salvaged" = 33
 
-[gatherable.condition_loss]
+[gatherable.swings]
 "item.bat" = 30
+
+[gatherable.condition_loss]
+"item.bat" = 10
 "item.pickaxe_stone" = 30
 "item.pickaxe_metal" = 30
 "item.hammer_salvaged" = 30

@@ -222,6 +222,11 @@ pub struct Gatherable {
     /// condition-carrying tool a node pays must have a row (V4).
     #[serde(default)]
     pub condition_loss: BTreeMap<String, u32>,
+    /// Tool item id → unmarked swings that tool takes to exhaust the node.
+    /// A tool with no row takes `hits`. Time only: the payout is still
+    /// `hits × yield_per_hit[tool]`.
+    #[serde(default)]
+    pub swings: BTreeMap<String, u32>,
     /// The optional side payout. Absent on every node that pays one thing.
     #[serde(default)]
     pub secondary: Option<Secondary>,
@@ -1785,10 +1790,17 @@ pub struct Survival {
     pub bleed_pct: u32,
     #[serde(default)]
     pub bleed_hp_per_min: u32,
-    /// How much faster food and water drain while sprinting, per cent
-    /// (Rust, Nov 2026: 10). Absent is no activity cost.
+    /// What work costs on top of the drain at rest, per cent of it: a
+    /// sprint while it lasts, and a melee or tool swing for its interval.
+    /// Absent is no activity cost.
     #[serde(default)]
-    pub sprint_drain_pct: u32,
+    pub sprint_food_pct: u32,
+    #[serde(default)]
+    pub sprint_water_pct: u32,
+    #[serde(default)]
+    pub swing_food_pct: u32,
+    #[serde(default)]
+    pub swing_water_pct: u32,
 }
 
 /// One water vessel (`[[survival.vessels]]`).

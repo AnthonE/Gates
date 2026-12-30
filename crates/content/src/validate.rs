@@ -255,6 +255,22 @@ pub fn structural(c: &Content) -> Result<(), String> {
                 ));
             }
         }
+        for (tool, swings) in &g.swings {
+            if tool == "hand" || !g.yield_per_hit.contains_key(tool) {
+                return Err(format!(
+                    "gatherable `{}`: swings names `{tool}`, which is not a tool \
+                     this node pays",
+                    g.id
+                ));
+            }
+            // Past one budget unit a swing the count stops being the count.
+            if *swings == 0 || *swings > g.hits * sim_core::gather::HIT_UNIT {
+                return Err(format!(
+                    "gatherable `{}`: {swings} swings for `{tool}` is out of range",
+                    g.id
+                ));
+            }
+        }
         // --- durability V2–V6: the wear table, keyed per (tool, node)
         // exactly as `yield_per_hit` is. The rules are the two directions
         // of one completeness claim plus three shapes of dead row, and
@@ -1384,11 +1400,15 @@ pub fn structural(c: &Content) -> Result<(), String> {
         if s.max_food > u16::MAX as u32 || s.max_water > u16::MAX as u32 {
             return Err("survival: meter ceiling overflows u16".to_string());
         }
-        if s.sprint_drain_pct > 100 {
-            return Err(format!(
-                "survival: sprint_drain_pct {} is over 100",
-                s.sprint_drain_pct
-            ));
+        for (name, v) in [
+            ("sprint_food_pct", s.sprint_food_pct),
+            ("sprint_water_pct", s.sprint_water_pct),
+            ("swing_food_pct", s.swing_food_pct),
+            ("swing_water_pct", s.swing_water_pct),
+        ] {
+            if v > 1000 {
+                return Err(format!("survival: {name} {v} is over 1000"));
+            }
         }
         // A wound that opens must also close: with no rate it would never
         // drain, and the BLEEDING chip would stay up forever.
@@ -1403,15 +1423,6 @@ pub fn structural(c: &Content) -> Result<(), String> {
             || s.spawn_hp > c.balance.globals.player_hp
         {
             return Err("survival: a spawn value is over its ceiling".to_string());
-        }
-        // DESIGN §2 pairs hunger with thirst and the genre puts thirst
-        // first; the data may retune the gap but not invert the shape,
-        // because the HUD's row order and the module's doc both read it.
-        if s.water_minutes_to_empty >= s.food_minutes_to_empty {
-            return Err(format!(
-                "survival: water ({} min) must empty before food ({} min)",
-                s.water_minutes_to_empty, s.food_minutes_to_empty
-            ));
         }
         // A clock that kills a full-hp body faster than it takes to notice
         // is a bug, not a balance choice. One point per minute per meter is

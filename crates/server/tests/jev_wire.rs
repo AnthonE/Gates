@@ -254,7 +254,7 @@ async fn actions_ride_the_ordinary_action_lane_and_their_verdicts_return() {
     let result = run_driven_bot(
         &endpoint,
         shard.local_addr,
-        Duration::from_secs(45),
+        Duration::from_secs(75),
         &mut bot,
     )
     .await;

@@ -308,16 +308,14 @@ pub fn check(c: &Content) -> Result<Anchors, String> {
         let mut payable = false;
         for g in &c.gatherables {
             if g.output == *item {
-                let best_per_hit = g
-                    .yield_per_hit
-                    .iter()
-                    .filter(|(tool, _)| {
-                        *tool == "hand" || c.item(tool).is_some_and(|i| i.tier <= 1)
-                    })
-                    .map(|(_, per_hit)| u64::from(*per_hit).min(u64::from(u16::MAX)))
-                    .max()
-                    .unwrap_or(0);
-                if best_per_hit > 0 {
+                for (tool, per_hit) in &g.yield_per_hit {
+                    if tool != "hand" && c.item(tool).is_none_or(|i| i.tier > 1) {
+                        continue;
+                    }
+                    let per_hit = u64::from(*per_hit).min(u64::from(u16::MAX));
+                    if per_hit == 0 {
+                        continue;
+                    }
                     payable = true;
                     // The node's payout is invariant under marking
                     // (`NodeDef::weak_pct`) — a marked swing only spends
@@ -327,9 +325,13 @@ pub fn check(c: &Content) -> Result<Anchors, String> {
                     // the sim's budget arithmetic does. The finish share
                     // moves when yield arrives, never how much, so it
                     // does not enter here.
-                    let total = best_per_hit * u64::from(g.hits);
+                    let total = per_hit * u64::from(g.hits);
                     let budget = u64::from(g.hits) * u64::from(HIT_UNIT);
-                    let want = u64::from(HIT_UNIT) + u64::from(g.weak_spot_bonus_pct);
+                    let bite = g
+                        .swings
+                        .get(tool)
+                        .map_or(u64::from(HIT_UNIT), |s| budget.div_ceil(u64::from(*s)));
+                    let want = bite + bite * u64::from(g.weak_spot_bonus_pct) / 100;
                     let swings = budget.div_ceil(want);
                     let ceiling = total * u64::from(TICK_HZ) * 60 / (swings * SWING_INTERVAL_TICKS);
                     at_node = at_node.max(ceiling);

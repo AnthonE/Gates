@@ -59,8 +59,8 @@
 //! **What v0 deliberately does not do**, registered in `DECISIONS.md` §open
 //! ("survival clock v0"): no temperature and no wetness (the `WET 36%` chip
 //! in the reference frames is M2's, and it wants weather first), no
-//! comfort, no metabolism from activity beyond the sprint's surcharge
-//! (`sprint_drain_pct`, Rust's Nov 2026 +10%), no food spoilage, no
+//! comfort, no metabolism from activity beyond the sprint's and the swing's
+//! surcharges (`sprint_food_pct`, `swing_food_pct`), no food spoilage, no
 //! stomach cap on how much you can eat at once beyond the meter's own
 //! ceiling, and no day/night coupling (`DESIGN.md` §2 pairs them; the other
 //! half is blocked behind the ground's structure moving from bump into
@@ -277,9 +277,13 @@ pub struct SurvivalContent {
     /// Hp a minute an open wound costs (`Player::bleed`, Rust's 1 hp every
     /// 3 s). The hit that opens it is `combat::hurt`'s.
     pub bleed_hp_per_min: u16,
-    /// How much faster both meters drain on a tick the body sprints, per
-    /// cent (Rust, Nov 2026: 10). Zero is no activity cost.
-    pub sprint_drain_pct: u16,
+    /// What work costs on top of the drain at rest, per cent of it: each
+    /// tick of a sprint (`step`), and each swing for its whole interval
+    /// (`exert`). Zero is no activity cost.
+    pub sprint_food_pct: u16,
+    pub sprint_water_pct: u16,
+    pub swing_food_pct: u16,
+    pub swing_water_pct: u16,
 }
 
 impl SurvivalContent {
@@ -303,7 +307,10 @@ impl SurvivalContent {
         vessel_count: 0,
         exposure: crate::exposure::ExposureContent::EMPTY,
         bleed_hp_per_min: 0,
-        sprint_drain_pct: 0,
+        sprint_food_pct: 0,
+        sprint_water_pct: 0,
+        swing_food_pct: 0,
+        swing_water_pct: 0,
     };
 
     /// Synthetic table for the parity/replay/alloc gates. Deliberately
@@ -517,9 +524,9 @@ pub fn step(sc: &SurvivalContent, p: &mut Player, events: &mut EventQueue) -> St
     // sprinting tick adds its surcharge to the numerator, so the
     // accumulator's remainder means the same thing either way.
     let (mut fnum, mut wnum) = (sc.max_food as u32, sc.max_water as u32);
-    if sc.sprint_drain_pct > 0 && sprinting(p) {
-        fnum += fnum * sc.sprint_drain_pct as u32 / 100;
-        wnum += wnum * sc.sprint_drain_pct as u32 / 100;
+    if sprinting(p) {
+        fnum += fnum * sc.sprint_food_pct as u32 / 100;
+        wnum += wnum * sc.sprint_water_pct as u32 / 100;
     }
     let f = tick_units(&mut p.food_acc, fnum, sc.food_span_ticks);
     p.food = p.food.saturating_sub(f as u16);
@@ -604,6 +611,23 @@ pub fn step(sc: &SurvivalContent, p: &mut Player, events: &mut EventQueue) -> St
         return Step::Changed;
     }
     Step::Quiet
+}
+
+/// Bill one melee or tool swing to both meters: its surcharge over the whole
+/// swing interval, banked in the accumulators `step` drains from.
+pub fn exert(sc: &SurvivalContent, p: &mut Player) {
+    if !sc.armed() {
+        return;
+    }
+    let bill = |max: u16, pct: u16| {
+        max as u32 * pct as u32 * crate::gather::SWING_INTERVAL_TICKS as u32 / 100
+    };
+    p.food_acc = p
+        .food_acc
+        .saturating_add(bill(sc.max_food, sc.swing_food_pct));
+    p.water_acc = p
+        .water_acc
+        .saturating_add(bill(sc.max_water, sc.swing_water_pct));
 }
 
 /// Whether `p` runs this tick: its last frame sprints (`movement::sprints`:
@@ -1100,12 +1124,29 @@ mod tests {
         assert_eq!(p.water, 0, "empty exactly on the span's tick");
     }
 
-    /// A sprint burns `sprint_drain_pct` more of both meters than a walk
+    /// A swing costs its surcharge for its whole interval, so swinging
+    /// without a break drains like a sprint at the same per cent.
+    #[test]
+    fn a_swing_bills_its_interval() {
+        let mut sc = SurvivalContent::probe_fixture();
+        sc.swing_water_pct = 200;
+        let mut p = player(&sc);
+        let mut q = EventQueue::default();
+        exert(&sc, &mut p);
+        for _ in 0..crate::gather::SWING_INTERVAL_TICKS {
+            step(&sc, &mut p, &mut q);
+        }
+        let spent = u32::from(sc.max_water - p.water);
+        let rest = u32::from(sc.max_water) * crate::gather::SWING_INTERVAL_TICKS as u32;
+        assert_eq!(spent, 3 * rest / sc.water_span_ticks);
+    }
+
+    /// A sprint burns its surcharge more of both meters than a walk
     /// over the same ticks; a crouch held with it walks, and so costs none.
     #[test]
     fn a_sprint_drains_faster_and_a_crouch_does_not() {
         let mut sc = SurvivalContent::probe_fixture();
-        sc.sprint_drain_pct = 10;
+        (sc.sprint_food_pct, sc.sprint_water_pct) = (10, 10);
         let run = crate::input::InputFrame {
             buttons: crate::input::BTN_SPRINT,
             move_z: 100,

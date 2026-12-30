@@ -215,6 +215,7 @@ impl Content {
                     .map_err(|_| format!("bake: `{}` finish bonus overflows u16", g.id))?,
                 tools: [(NO_ITEM, 0); MAX_TOOLS_PER_NODE],
                 wear: [(NO_ITEM, 0); MAX_TOOLS_PER_NODE],
+                swings: [(NO_ITEM, 0); MAX_TOOLS_PER_NODE],
                 secondary: match &g.secondary {
                     None => (NO_ITEM, 0),
                     Some(s) => (
@@ -265,6 +266,16 @@ impl Content {
                     .item_index(tool)
                     .ok_or_else(|| format!("bake: `{}` wear tool `{tool}` missing", g.id))?;
                 def.wear[wear_n] = (idx, per);
+            }
+            // `validate` holds every row to a tool this node pays, so the
+            // tool loop's capacity check already covers this one.
+            for (n, (tool, swings)) in g.swings.iter().enumerate() {
+                let idx = self
+                    .item_index(tool)
+                    .ok_or_else(|| format!("bake: `{}` swings tool `{tool}` missing", g.id))?;
+                let swings = u16::try_from(*swings)
+                    .map_err(|_| format!("bake: `{}` swings for `{tool}` overflow u16", g.id))?;
+                def.swings[n] = (idx, swings);
             }
             gc.nodes[slot] = def;
         }
@@ -1520,7 +1531,10 @@ impl Content {
         sc.spawn_food = u16f(s.spawn_food, "spawn_food")?;
         sc.spawn_water = u16f(s.spawn_water, "spawn_water")?;
         sc.bleed_hp_per_min = u16f(s.bleed_hp_per_min, "bleed_hp_per_min")?;
-        sc.sprint_drain_pct = u16f(s.sprint_drain_pct, "sprint_drain_pct")?;
+        sc.sprint_food_pct = u16f(s.sprint_food_pct, "sprint_food_pct")?;
+        sc.sprint_water_pct = u16f(s.sprint_water_pct, "sprint_water_pct")?;
+        sc.swing_food_pct = u16f(s.swing_food_pct, "swing_food_pct")?;
+        sc.swing_water_pct = u16f(s.swing_water_pct, "swing_water_pct")?;
         sc.drink_water_salt = u16f(
             s.drink_water_salt.unwrap_or(s.drink_water),
             "drink_water_salt",
