@@ -1,0 +1,172 @@
+{
+ "chunks": [
+  {
+   "text": "[Intro]\n{lonely, wide open, quiet, one melodic motif}",
+   "duration_ms": 12000,
+   "positive_styles": [
+    "epic hybrid orchestral trailer music",
+    "massive low brass",
+    "pounding taiko ensemble",
+    "driving string ostinato",
+    "distorted sub bass",
+    "instrumental",
+    "120 BPM",
+    "D minor",
+    "sparse",
+    "solo melody over a low drone",
+    "mysterious dawn",
+    "no drums"
+   ],
+   "negative_styles": [
+    "vocals",
+    "lyrics",
+    "spoken word",
+    "pop",
+    "cheerful",
+    "lo-fi",
+    "EDM drop"
+   ],
+   "context_adherence": "high"
+  },
+  {
+   "text": "[Build]\n{pulse enters, layers add every four bars}",
+   "duration_ms": 12000,
+   "positive_styles": [
+    "epic hybrid orchestral trailer music",
+    "massive low brass",
+    "pounding taiko ensemble",
+    "driving string ostinato",
+    "distorted sub bass",
+    "instrumental",
+    "120 BPM",
+    "D minor",
+    "steady pulse enters",
+    "rising tension",
+    "driving rhythm grows",
+    "crescendo"
+   ],
+   "negative_styles": [
+    "vocals",
+    "lyrics",
+    "spoken word",
+    "pop",
+    "cheerful",
+    "lo-fi",
+    "EDM drop"
+   ],
+   "context_adherence": "high"
+  },
+  {
+   "text": "[Drop]\n{full force on the downbeat}",
+   "duration_ms": 10000,
+   "positive_styles": [
+    "epic hybrid orchestral trailer music",
+    "massive low brass",
+    "pounding taiko ensemble",
+    "driving string ostinato",
+    "distorted sub bass",
+    "instrumental",
+    "120 BPM",
+    "D minor",
+    "huge impact on the first beat",
+    "full drums",
+    "aggressive",
+    "relentless",
+    "maximum energy"
+   ],
+   "negative_styles": [
+    "vocals",
+    "lyrics",
+    "spoken word",
+    "pop",
+    "cheerful",
+    "lo-fi",
+    "EDM drop"
+   ],
+   "context_adherence": "high"
+  },
+  {
+   "text": "[Breakdown]\n{drums stop dead, then a long riser}",
+   "duration_ms": 8000,
+   "positive_styles": [
+    "epic hybrid orchestral trailer music",
+    "massive low brass",
+    "pounding taiko ensemble",
+    "driving string ostinato",
+    "distorted sub bass",
+    "instrumental",
+    "120 BPM",
+    "D minor",
+    "sudden hush",
+    "wordless choir pad swelling",
+    "long riser",
+    "ominous awe"
+   ],
+   "negative_styles": [
+    "vocals",
+    "lyrics",
+    "spoken word",
+    "pop",
+    "cheerful",
+    "lo-fi",
+    "EDM drop"
+   ],
+   "context_adherence": "high"
+  },
+  {
+   "text": "[Climax]\n{biggest hit of the piece on the downbeat, the opening motif returns triumphant}",
+   "duration_ms": 7000,
+   "positive_styles": [
+    "epic hybrid orchestral trailer music",
+    "massive low brass",
+    "pounding taiko ensemble",
+    "driving string ostinato",
+    "distorted sub bass",
+    "instrumental",
+    "120 BPM",
+    "D minor",
+    "colossal impact on the first beat",
+    "opening motif returns in full brass",
+    "soaring",
+    "tragic and triumphant"
+   ],
+   "negative_styles": [
+    "vocals",
+    "lyrics",
+    "spoken word",
+    "pop",
+    "cheerful",
+    "lo-fi",
+    "EDM drop"
+   ],
+   "context_adherence": "high"
+  },
+  {
+   "text": "[Outro]\n{final hit, long ring out to silence}",
+   "duration_ms": 5000,
+   "positive_styles": [
+    "epic hybrid orchestral trailer music",
+    "massive low brass",
+    "pounding taiko ensemble",
+    "driving string ostinato",
+    "distorted sub bass",
+    "instrumental",
+    "120 BPM",
+    "D minor",
+    "single final hit",
+    "long reverb tail",
+    "fade to silence"
+   ],
+   "negative_styles": [
+    "vocals",
+    "lyrics",
+    "spoken word",
+    "pop",
+    "cheerful",
+    "lo-fi",
+    "EDM drop"
+   ],
+   "context_adherence": "high"
+  }
+ ]
+}
