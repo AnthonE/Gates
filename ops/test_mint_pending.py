@@ -77,7 +77,20 @@ with tempfile.TemporaryDirectory() as d:
     check("and never asked again", mp.main(["--world", str(world), *NOV]) == 0 and len(asked) == 1)
     check("--no-copies leaves them", mp.main(["--world", str(world), "--no-copies", *NOV]) == 0 and len(asked) == 1)
 
-# ── free till December ─────────────────────────────────────────────────────
+# ── free with no end, and with one ─────────────────────────────────────────
+with tempfile.TemporaryDirectory() as d:
+    world = Path(d) / "island.world"
+    asked.clear()
+    Path(f"{world}.online.json").write_text(online)
+    closed = []
+    shut, mp.close_free_door = mp.close_free_door, lambda host: closed.append(host) or 0
+    check("no end date is set", mp.FREE_UNTIL is None)
+    check("a copy is given today", mp.main(["--world", str(world)]) == 0 and asked == [[A]])
+    check("and the close posts nothing",
+          mp.main(["--world", str(world), "--close-free-door"]) == 0 and not closed)
+    mp.close_free_door = shut
+
+mp.FREE_UNTIL = mp.datetime.datetime(2026, 12, 1, tzinfo=mp.datetime.timezone.utc)
 with tempfile.TemporaryDirectory() as d:
     world = Path(d) / "island.world"
     asked.clear()
@@ -94,6 +107,7 @@ with tempfile.TemporaryDirectory() as d:
     check("and closes in December",
           mp.main(["--world", str(world), "--close-free-door", "--now", "2026-12-01T00:00:05+00:00"]) == 0
           and closed == ["morr"])
+mp.FREE_UNTIL = None
 
 # ── accounts (v151) ─────────────────────────────────────────────────────────
 ACCT = "acct_" + "0123456789abcdef0123"

@@ -158,7 +158,7 @@ fi
 echo
 echo "== 3a. the minter's timer =="
 # THE OUTFITTER's sales and the free copies become tokens
-# (`ops/mint_pending.py`), and the free door shuts on 1 Dec
+# (`ops/mint_pending.py`), and the free door shuts at FREE_UNTIL, if set
 # (`gates-free-door.timer`): installed and enabled with the shard.
 for u in gates-mint.service gates-mint.timer gates-free-door.service gates-free-door.timer; do
   if ! sudo -n cmp -s "ops/$u" "/etc/systemd/system/$u" 2>/dev/null; then
