@@ -313,6 +313,7 @@ impl Pool {
     pub fn shift(&mut self, d: V3) {
         for p in self.parts.iter_mut().filter(|p| p.left > 0.0) {
             p.pos = v3::add(p.pos, d);
+            p.plane_p = v3::add(p.plane_p, d);
         }
     }
 
