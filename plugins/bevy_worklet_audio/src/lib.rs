@@ -466,7 +466,9 @@ mod tests {
     #[test]
     fn it_fades_with_distance_to_nothing() {
         let loud = |d: f32| {
-            let p = Sound::at(Vec3::new(0.0, 0.0, -d)).range(2.0, 40.0).place(&ear());
+            let p = Sound::at(Vec3::new(0.0, 0.0, -d))
+                .range(2.0, 40.0)
+                .place(&ear());
             p.l + p.r
         };
         assert_eq!(loud(0.0), loud(2.0));

@@ -143,4 +143,38 @@ mod native {
             .collect();
         Ok(mixer::Clip::from_f32(&mono, rate))
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// Half a second of stereo at 8 kHz, one ear at full and one silent.
+        #[test]
+        fn a_stereo_file_comes_out_mono_at_its_own_rate() {
+            let (hz, n) = (8_000u32, 4_000u32);
+            let mut f = Vec::new();
+            f.extend(b"RIFF");
+            f.extend((36 + n * 4).to_le_bytes());
+            f.extend(b"WAVEfmt ");
+            f.extend(16u32.to_le_bytes());
+            for v in [1u16, 2] {
+                f.extend(v.to_le_bytes());
+            }
+            f.extend(hz.to_le_bytes());
+            f.extend((hz * 4).to_le_bytes());
+            for v in [4u16, 16] {
+                f.extend(v.to_le_bytes());
+            }
+            f.extend(b"data");
+            f.extend((n * 4).to_le_bytes());
+            for _ in 0..n {
+                f.extend(i16::MAX.to_le_bytes());
+                f.extend(0i16.to_le_bytes());
+            }
+            let clip = decode(f).unwrap();
+            assert_eq!((clip.rate, clip.pcm.len()), (hz, n as usize));
+            assert!(clip.pcm.iter().all(|s| (*s - 16_383).abs() < 4));
+            assert!(decode(b"not a sound".to_vec()).is_err());
+        }
+    }
 }

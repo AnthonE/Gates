@@ -1,9 +1,11 @@
-# Plugins
+# Plugins, and how to look good
 
-Bits of our games as Bevy plugins anyone can use. Bevy 0.20, MIT.
+Bits of our games anyone can use. The plugins are for Bevy 0.20, the guide for
+any engine. MIT.
 
 | | |
 |---|---|
+| [Looking good on everything](looks/) | how to make a 3D game look great from a gaming PC to a browser tab, with the numbers, a screenshot scorer and prompts for your AI |
 | [`bevy_popfx`](bevy_popfx/) | explosions, sparks, smoke and splashes in one line; no art files, runs on WebGL2 |
 | [`bevy_worklet_audio`](bevy_worklet_audio/) | sound that keeps playing when a frame is slow, in the browser too |
 

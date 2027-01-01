@@ -74,7 +74,10 @@ pub extern "C" fn mix_install(id: u32, rate: u32, n: usize) {
             .chunks_exact(4)
             .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
         let clip = Clip::from_samples(pcm, rate);
-        w.engine.apply(Cmd::Install { id: id as u16, clip });
+        w.engine.apply(Cmd::Install {
+            id: id as u16,
+            clip,
+        });
     })
 }
 
@@ -85,7 +88,10 @@ pub extern "C" fn mix_render() -> *const f32 {
     W.with(|w| {
         let w = &mut *w.borrow_mut();
         let Worklet {
-            engine, mixed, planes, ..
+            engine,
+            mixed,
+            planes,
+            ..
         } = w;
         engine.render(mixed);
         for i in 0..BLOCK {

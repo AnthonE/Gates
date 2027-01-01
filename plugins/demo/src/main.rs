@@ -222,6 +222,11 @@ fn throw(
         Pop::Magic => Color::srgb(0.45, 0.4, 1.0),
         _ => Color::srgb(0.66, 0.6, 0.5),
     };
+    // A big sprite at floor level is cut off where it meets the floor.
+    let at = match what {
+        Pop::Pickup | Pop::Magic | Pop::Explosion | Pop::Smoke => at + Vec3::Y * 1.1,
+        _ => at,
+    };
     // Life-size is right for a first-person game; this camera stands back.
     fx.throw(what, Throw::at(at).tinted(tint).scaled(2.0));
     let (clip, volume) = match what {
@@ -232,7 +237,10 @@ fn throw(
         _ => (&sounds.hit, 0.6),
     };
     let pitch = 0.92 + 0.16 * (time.elapsed_secs() * 7.3).fract();
-    audio.play(clip, Sound::at(at).volume(volume).pitch(pitch).range(7.0, 60.0));
+    audio.play(
+        clip,
+        Sound::at(at).volume(volume).pitch(pitch).range(7.0, 60.0),
+    );
 }
 
 /// A flame that burns: a lick of fire and a wisp of smoke, over and over.

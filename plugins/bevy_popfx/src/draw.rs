@@ -263,11 +263,8 @@ fn sheet_image() -> Image {
         let mut dst = vec![255u8; dw * dh * 4];
         for y in 0..dh {
             for x in 0..dw {
-                let a = |dx: usize, dy: usize| {
-                    src[((2 * y + dy) * sw + 2 * x + dx) * 4 + 3] as u32
-                };
-                dst[(y * dw + x) * 4 + 3] =
-                    ((a(0, 0) + a(1, 0) + a(0, 1) + a(1, 1) + 2) / 4) as u8;
+                let a = |dx: usize, dy: usize| src[((2 * y + dy) * sw + 2 * x + dx) * 4 + 3] as u32;
+                dst[(y * dw + x) * 4 + 3] = ((a(0, 0) + a(1, 0) + a(0, 1) + a(1, 1) + 2) / 4) as u8;
             }
         }
         data.extend_from_slice(&dst);

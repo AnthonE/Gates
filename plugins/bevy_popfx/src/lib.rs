@@ -35,8 +35,8 @@ pub mod v3;
 
 use bevy::prelude::*;
 
-use pool::Pool;
 pub use pool::Orient;
+use pool::Pool;
 pub use presets::{cell, Flash, Layer, Pop};
 pub use recipe::Recipe;
 
@@ -181,7 +181,11 @@ impl PopFx {
             return;
         }
         let tint = how.tint.to_linear();
-        let pool = if glows { &mut self.glow } else { &mut self.soft };
+        let pool = if glows {
+            &mut self.glow
+        } else {
+            &mut self.soft
+        };
         recipe::emit(
             pool,
             r,

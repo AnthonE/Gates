@@ -71,7 +71,12 @@ fn nothing_is_thrown_at_nan() {
     let mut app = app(64, 64);
     let mut fx = app.world_mut().resource_mut::<PopFx>();
     fx.pop(Pop::Sparks, Vec3::NAN);
-    fx.emit(&Recipe::BASE, true, 5, Throw::at(Vec3::ZERO).toward(Vec3::NAN));
+    fx.emit(
+        &Recipe::BASE,
+        true,
+        5,
+        Throw::at(Vec3::ZERO).toward(Vec3::NAN),
+    );
     assert_eq!(fx.live(), 0);
 }
 

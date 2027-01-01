@@ -2,6 +2,8 @@
 
 Explosions, sparks, smoke and splashes for Bevy, in one line.
 
+![Sparks, an explosion, magic and a pickup, drawn on WebGL2](effects.jpg)
+
 ```rust
 use bevy::prelude::*;
 use bevy_popfx::{Pop, PopFx, PopFxPlugin, Throw};
@@ -29,6 +31,10 @@ one lick and one wisp: throw one every few frames for something that burns.
 
 Everything is life-size in metres, for a camera at head height. If yours
 stands further back, set `fx.scale = 2.0` once.
+
+Throw the big ones (`Explosion`, `Magic`, `Pickup`, `Smoke`) at the middle of
+the thing, not at its feet: a sprite is cut in a straight line where it meets
+the floor.
 
 ## Tune it while the game runs
 
