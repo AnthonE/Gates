@@ -1,0 +1,20 @@
+[package]
+name = "bevy_worklet_audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Sound for Bevy that keeps playing when a frame is slow: in a browser it mixes on the audio thread, with no special headers."
+readme = "README.md"
+keywords = ["bevy", "audio", "wasm", "sound", "gamedev"]
+categories = ["game-development", "multimedia::audio", "wasm"]
+
+[dependencies]
+bevy = { version = "0.20", default-features = false, features = ["bevy_asset", "bevy_log"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rodio = { version = "0.22", default-features = false, features = ["playback", "wav", "vorbis", "mp3"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+js-sys = "0.3"

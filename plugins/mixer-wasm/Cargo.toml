@@ -1,0 +1,10 @@
+[package]
+name = "mixer-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "bevy_worklet_audio's mixer as the small module a browser's audio thread runs. Built by ../build_mixer.sh."
+
+[lib]
+crate-type = ["cdylib"]
