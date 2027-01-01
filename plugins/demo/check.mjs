@@ -13,10 +13,11 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 const root = new URL('../target/web/', import.meta.url).pathname;
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' };
 const server = createServer(async (q, r) => {
-  const path = new URL(q.url, 'http://x').pathname;
+  let path = new URL(q.url, 'http://x').pathname;
+  if (path === '/') path = '/index.html';
   try {
-    const body = await readFile(join(root, path === '/' ? 'index.html' : path));
-    r.writeHead(200, { 'content-type': TYPES[extname(path === '/' ? '.html' : path)] ?? 'application/octet-stream' });
+    const body = await readFile(join(root, path));
+    r.writeHead(200, { 'content-type': TYPES[extname(path)] ?? 'application/octet-stream' });
     r.end(body);
   } catch { r.writeHead(404).end(); }
 }).listen(0);
@@ -89,23 +90,29 @@ async function gaps(query) {
 
 const [what = 'shots', dir = new URL('../target/shots', import.meta.url).pathname] = process.argv.slice(2);
 if (what === 'gaps') {
-  for (const stall of [0, 60, 150]) {
+  const only = process.argv[3];
+  for (const stall of only ? [+only] : [0, 60, 150]) {
     for (const [name, q] of [['bevy_audio', '&bevy_audio=1'], ['bevy_worklet_audio', '']]) {
       console.log(`${stall} ms stall`, name.padEnd(19), JSON.stringify(await gaps(`?stall=${stall}${q}`)));
     }
   }
 } else {
   await mkdir(dir, { recursive: true });
-  const page = await open('', { width: 960, height: 600 });
+  // Slow motion: a software GPU draws a few frames a second, and a muzzle
+  // flash lives for a twentieth of one.
+  const page = await open('?speed=0.1', { width: 800, height: 500 });
   const names = ['Sparks', 'Dust', 'Plume', 'Muzzle', 'Explosion', 'Splash', 'Blood', 'Leaves', 'Pickup', 'Magic', 'Fire', 'Smoke'];
   const keys = [...'1234567890', 'Minus', 'Equal'];
   for (const [i, n] of names.entries()) {
     await page.keyboard.press(keys[i]);
     await page.waitForTimeout(250);
-    await page.mouse.move(480, 380);
-    await page.mouse.click(480, 380, { delay: 60 });
-    await page.screenshot({ path: join(dir, `${n}.png`) });
-    await page.waitForTimeout(700);
+    await page.mouse.move(400, 320);
+    await page.mouse.click(400, 320, { delay: 60 });
+    for (const when of ['a', 'b']) {
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: join(dir, `${n}-${when}.png`) });
+    }
+    await page.waitForTimeout(2200);
   }
   console.log(`${names.length} pictures in ${dir}`);
 }

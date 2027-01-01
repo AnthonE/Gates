@@ -3,7 +3,8 @@
 //!
 //! The page's options, for the tests and for anyone who doubts it:
 //! `?auto=1` throws one of each in turn; `?stall=150` makes every frame that
-//! many ms late; `?bevy_audio=1` plays the hum through Bevy's own audio.
+//! many ms late; `?bevy_audio=1` plays the hum through Bevy's own audio;
+//! `?speed=0.1` is slow motion.
 
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
@@ -15,6 +16,7 @@ struct Opts {
     auto: bool,
     stall: f64,
     bevy_audio: bool,
+    speed: f32,
 }
 
 impl Opts {
@@ -36,6 +38,7 @@ impl Opts {
             auto: get("auto") > 0.0,
             stall: get("stall"),
             bevy_audio: get("bevy_audio") > 0.0,
+            speed: get("speed") as f32,
         }
     }
 }
@@ -89,9 +92,13 @@ fn setup(
     mut commands: Commands,
     assets: Res<AssetServer>,
     opts: Res<Opts>,
+    mut time: ResMut<Time<Virtual>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    if opts.speed > 0.0 {
+        time.set_relative_speed(opts.speed);
+    }
     commands.insert_resource(Sounds {
         boom: assets.load("boom.wav"),
         hit: assets.load("hit.wav"),

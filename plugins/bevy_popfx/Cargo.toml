@@ -1,9 +1,9 @@
 [package]
 name = "bevy_popfx"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/AnthonE/Gates"
 description = "Explosions, sparks, smoke and splashes for Bevy in one line. No art files, and it runs on WebGL2."
 readme = "README.md"
 keywords = ["bevy", "particles", "vfx", "wasm", "gamedev"]

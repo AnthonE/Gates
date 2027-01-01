@@ -1,9 +1,9 @@
 [package]
 name = "bevy_worklet_audio"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/AnthonE/Gates"
 description = "Sound for Bevy that keeps playing when a frame is slow: in a browser it mixes on the audio thread, with no special headers."
 readme = "README.md"
 keywords = ["bevy", "audio", "wasm", "sound", "gamedev"]
