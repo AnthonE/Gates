@@ -16,7 +16,7 @@ the way it is. The agents' manual is `crates/server/AGENT-MANUAL.md`.
 | `gates-village@.service`, `gates-village-claude.conf` | the villages |
 | `gates-clips.service` | highlight clips of the buddies (`buddy/clips.py`) |
 | `gates-mint.service`/`.timer`, `mint_pending.py` | mints the unlocks the shard owes, every 30 s |
-| `gates-free-door.service`/`.timer` | closes the free door on the Gates copy on 1 Dec 2026 |
+| `gates-free-door.service`/`.timer` | closes the free door on the Gates copy once `FREE_UNTIL` in `mint_pending.py` has passed; none is set, so it does nothing |
 | `gates-research-pack.service`/`.timer`, `research/` | packs closed wipes as an open dataset, daily |
 | `airdrop.py` | who an airdrop goes to |
 | `stream/` | the OBS overlays and `Gates` scene collection used to stream the game |

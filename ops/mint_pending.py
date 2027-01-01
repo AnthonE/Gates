@@ -46,11 +46,12 @@ shard reads the account's locker again; an account the platform says it
 does not have (a 404 naming it, `GONE_ERRORS`) is logged `gone` and not asked
 again. Any other 404 (a route not deployed yet, a proxy's page) is retried.
 
-**Free till December.** Copies are given until `FREE_UNTIL` (1 Dec 2026,
-00:00 UTC). At that moment `ops/gates-free-door.timer` runs this with
-`--close-free-door`, which posts `setFreePerWallet(0)` (the owner's call,
-from morr), so nobody, house or player, can mint one free after it. Copies
-already given stay given; from then on a copy is bought.
+**Free, with no end date.** Everyone who joins is given a copy while
+`FREE_UNTIL` is None. The contract has its own switch: `setFreePerWallet(1)`
+on `EloGameTicket:GATES` opens the free mint and 0 shuts it. To end it, set
+`FREE_UNTIL` to a time: from then on no copy is given, and
+`--close-free-door` posts `setFreePerWallet(0)` (the owner's call, from
+morr). Copies already given stay given.
 
 Run by `ops/gates-mint.timer` every 30 s. Nothing to do, no ssh.
 """
@@ -81,8 +82,8 @@ REF = re.compile(r"^[0-9A-Za-z-]{1,32}$")
 GONE_ERRORS = frozenset({"unknown_account", "no_such_account", "account_not_found"})
 #: Sales per run: a backlog drains over a few runs, not one long ssh.
 BATCH = 20
-#: The game is free until December (operator, 2026-10-19: "free till Dec").
-FREE_UNTIL = datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc)
+#: When free copies stop, or None for no end (operator, 2027-01-01: free again).
+FREE_UNTIL: datetime.datetime | None = None
 CHAIN_ID = 4663  # RH-Chain, where EloItem:GATES lives
 
 # The morr side. Positional arguments only, each checked here before it is
@@ -350,7 +351,7 @@ def hold_copies(accounts: list[str]) -> tuple[list[str], list[str]]:
 
 def free_now(now: datetime.datetime | None = None) -> bool:
     """Are copies still given free?"""
-    return (now or datetime.datetime.now(datetime.timezone.utc)) < FREE_UNTIL
+    return FREE_UNTIL is None or (now or datetime.datetime.now(datetime.timezone.utc)) < FREE_UNTIL
 
 
 def close_free_door(host: str) -> int:
@@ -395,14 +396,14 @@ def main(argv: list[str] | None = None) -> int:
                     help="simulate every pending mint on morr and send nothing")
     ap.add_argument("--no-copies", action="store_true", help="send the sales only")
     ap.add_argument("--close-free-door", action="store_true",
-                    help="post setFreePerWallet(0) once FREE_UNTIL has passed (the December timer)")
+                    help="post setFreePerWallet(0) once FREE_UNTIL has passed")
     ap.add_argument("--now", help=argparse.SUPPRESS)  # tests: an ISO time to run at
     a = ap.parse_args(argv)
     now = (datetime.datetime.fromisoformat(a.now) if a.now
            else datetime.datetime.now(datetime.timezone.utc))
     if a.close_free_door:
         if free_now(now):
-            print(f"free door: stays open until {FREE_UNTIL.isoformat()}")
+            print(f"free door: stays open{f' until {FREE_UNTIL.isoformat()}' if FREE_UNTIL else ''}")
             return 0
         return close_free_door(a.host)
 
