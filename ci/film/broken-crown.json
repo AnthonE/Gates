@@ -129,14 +129,14 @@
   {
    "shot": "crown-dusk",
    "in": 0.1,
-   "len": 2,
+   "len": 2.23,
    "game": 0.5,
    "transition": "cut"
   },
   {
    "shot": "lift",
    "in": 0.0,
-   "len": 6,
+   "len": 5.77,
    "game": 0.7,
    "transition": "cut"
   }
