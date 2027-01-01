@@ -57,17 +57,17 @@
    "transition": "cut"
   },
   {
-   "shot": "plane",
-   "in": 0.1,
-   "len": 2,
-   "game": 0.5,
-   "transition": "cut"
-  },
-  {
    "shot": "canopy",
    "in": 0.1,
    "len": 2,
    "game": 0.3,
+   "transition": "cut"
+  },
+  {
+   "shot": "column",
+   "in": 0.2,
+   "len": 2,
+   "game": 0.4,
    "transition": "cut"
   },
   {
@@ -158,14 +158,14 @@
   },
   {
    "at": 16.3,
-   "len": 3.4,
+   "len": 1.6,
    "text": "FIGHT FOR WHAT FALLS",
    "size": 0.06,
    "y": 0.8
   },
   {
-   "at": 20.2,
-   "len": 1.7,
+   "at": 18.2,
+   "len": 3.5,
    "text": "ROB THE CONVOY",
    "size": 0.06,
    "y": 0.8

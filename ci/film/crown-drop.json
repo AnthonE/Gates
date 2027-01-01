@@ -21,47 +21,6 @@
  "out": "film/bc/shots-drop",
  "shots": [
   {
-   "name": "plane",
-   "at": 86.4,
-   "len": 2.3,
-   "hour": 0.24,
-   "weather": "clear",
-   "fov": 30,
-   "ease": false,
-   "keys": [
-    {
-     "t": 0.0,
-     "pos": [
-      1886,
-      1.7,
-      2236
-     ],
-     "look": [
-      1942,
-      240,
-      2033
-     ]
-    },
-    {
-     "t": 2.3,
-     "pos": [
-      1886,
-      1.7,
-      2236
-     ],
-     "look": [
-      1914,
-      240,
-      2155
-     ]
-    }
-   ],
-   "look": {
-    "exposure": 0.05,
-    "shake": 0.25
-   }
-  },
-  {
    "name": "canopy",
    "at": 160,
    "len": 2.3,
