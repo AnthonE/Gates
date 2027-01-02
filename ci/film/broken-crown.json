@@ -15,8 +15,8 @@
  ],
  "bank": "film/bank",
  "fade": 0.4,
- "fade_in": 1.0,
- "fade_out": 1.2,
+ "fade_in": 0.5,
+ "fade_out": 1.0,
  "loudness": -14,
  "dynamics": true,
  "crf": 17,
@@ -31,294 +31,241 @@
   {
    "shot": "valley",
    "in": 0.1,
-   "len": 5.0,
-   "game": 0.35,
+   "len": 5,
+   "game": 0.25,
    "transition": "cut"
   },
   {
    "shot": "snow",
    "in": 0.1,
-   "len": 2.6,
-   "game": 0.35,
+   "len": 3,
+   "game": 0.3,
    "transition": "cut"
   },
   {
    "shot": "gate",
    "in": 0.1,
-   "len": 3.0,
-   "game": 0.4,
+   "len": 3,
+   "game": 0.3,
    "transition": "cut"
   },
   {
    "shot": "build",
    "in": 0.1,
-   "len": 3.8,
-   "game": 0.2,
-   "transition": "cut"
-  },
-  {
-   "shot": "plane",
-   "in": 0.1,
-   "len": 2.0,
-   "game": 0.5,
+   "len": 5,
+   "game": 0.12,
    "transition": "cut"
   },
   {
    "shot": "canopy",
    "in": 0.1,
-   "len": 3.0,
+   "len": 2,
    "game": 0.3,
+   "transition": "cut"
+  },
+  {
+   "shot": "column",
+   "in": 0.2,
+   "len": 2,
+   "game": 0.4,
    "transition": "cut"
   },
   {
    "shot": "convoy",
    "in": 0.2,
-   "len": 3.0,
-   "game": 0.45,
-   "transition": "cut",
-   "push": 0.22
+   "len": 2,
+   "game": 0.4,
+   "transition": "cut"
   },
   {
    "shot": "arch",
    "in": 0.1,
-   "len": 2.5,
-   "game": 0.35,
+   "len": 2,
+   "game": 0.3,
    "transition": "cut"
   },
   {
    "shot": "breakout",
+   "in": 0.3,
+   "len": 3.5,
+   "game": 0.5,
+   "transition": "cut"
+  },
+  {
+   "shot": "hunted",
    "in": 0.1,
-   "len": 3.4,
-   "game": 0.7,
+   "len": 2.5,
+   "game": 0.5,
    "transition": "cut"
   },
   {
    "shot": "plant",
-   "in": 0.2,
-   "len": 1.8,
+   "in": 0.1,
+   "len": 1.5,
    "game": 0.4,
    "transition": "cut"
   },
   {
    "shot": "blast",
-   "in": 0.0,
+   "in": 0.25,
    "len": 4.5,
    "game": 0.6,
    "transition": "cut"
   },
   {
-   "shot": "crown-dusk",
+   "shot": "climb",
    "in": 0.1,
-   "len": 4.4,
-   "game": 0.5,
-   "transition": "black",
-   "fade": 1.2
+   "len": 2,
+   "game": 0.4,
+   "transition": "cut"
   },
   {
    "shot": "summit",
    "in": 0.1,
-   "len": 3.2,
-   "game": 0.6,
+   "len": 2,
+   "game": 0.4,
+   "transition": "cut"
+  },
+  {
+   "shot": "crown-dusk",
+   "in": 0.1,
+   "len": 2.23,
+   "game": 0.5,
    "transition": "cut"
   },
   {
    "shot": "lift",
-   "in": 0.1,
-   "len": 6.4,
-   "game": 0.9,
+   "in": 0.0,
+   "len": 5.77,
+   "game": 0.7,
    "transition": "cut"
   }
  ],
  "captions": [
   {
-   "at": 1.0,
+   "at": 1.2,
    "len": 3.4,
    "text": "ONE ISLAND. ONE WEEK.",
    "size": 0.06,
-   "y": 0.77
+   "y": 0.8
   },
   {
-   "at": 10.9,
-   "len": 3.0,
+   "at": 11.5,
+   "len": 3.5,
    "text": "BUILD",
    "size": 0.12,
-   "y": 0.2
+   "y": 0.84
   },
   {
-   "at": 16.7,
-   "len": 2.4,
+   "at": 16.3,
+   "len": 1.6,
    "text": "FIGHT FOR WHAT FALLS",
    "size": 0.06,
-   "y": 0.77
+   "y": 0.8
   },
   {
-   "at": 19.7,
-   "len": 2.4,
+   "at": 18.2,
+   "len": 3.5,
    "text": "ROB THE CONVOY",
    "size": 0.06,
-   "y": 0.77
+   "y": 0.8
   },
   {
-   "at": 22.7,
-   "len": 2.1,
+   "at": 22.2,
+   "len": 1.7,
    "text": "THE STEEL DOORS ARE OPENING",
    "size": 0.055,
-   "y": 0.77
+   "y": 0.8
   },
   {
-   "at": 30.7,
-   "len": 2.6,
+   "at": 33.2,
+   "len": 2.5,
    "text": "RAID",
    "size": 0.13,
-   "y": 0.86
+   "y": 0.84
   },
   {
-   "at": 34.4,
-   "len": 3.2,
-   "text": "NOW EVERY WIPE HAS AN ENDING",
-   "size": 0.06,
-   "y": 0.9
-  },
-  {
-   "at": 38.1,
-   "len": 2.6,
+   "at": 36.2,
+   "len": 1.7,
    "text": "CLIMB",
    "size": 0.12,
-   "y": 0.86
+   "y": 0.84
   },
   {
-   "at": 44.0,
-   "len": 3.0,
-   "text": "BE THERE WHEN IT GOES",
+   "at": 38.4,
+   "len": 3.3,
+   "text": "NOW EVERY WIPE HAS AN ENDING",
    "size": 0.06,
-   "y": 0.86
+   "y": 0.88
   }
  ],
  "flashes": [
   {
-   "at": 30.3,
+   "at": 32.0,
+   "len": 0.15
+  },
+  {
+   "at": 44.0,
    "len": 0.15
   }
  ],
  "music": [
   {
-   "src": "music_green_veil.ogg",
+   "src": "../../ci/film/broken-crown-score.mp3",
    "at": 0,
-   "gain": 1.15,
-   "in": 31.0,
-   "fade_in": 1.5,
-   "cut": 32.4,
-   "fade_out": 1.6
-  },
-  {
-   "src": "music_safe_zone.ogg",
-   "at": 32.8,
-   "gain": 1.5,
-   "in": 104.0,
-   "cut": 20.0,
-   "fade_out": 3.0
+   "gain": 1.0
   }
  ],
  "sfx": [
   {
-   "src": "trailer_boom.wav",
-   "at": 5.0,
-   "gain": 0.25
-  },
-  {
    "src": "56_GateChime.wav",
    "at": 8.0,
-   "gain": 0.35
-  },
-  {
-   "src": "trailer_whoosh.wav",
-   "at": 10.2,
-   "gain": 0.25
-  },
-  {
-   "src": "trailer_braam.wav",
-   "at": 10.6,
    "gain": 0.3
-  },
-  {
-   "src": "trailer_boom.wav",
-   "at": 16.4,
-   "gain": 0.25
-  },
-  {
-   "src": "135_DoorMetalOpen_0.wav",
-   "at": 24.0,
-   "gain": 0.7
   },
   {
    "src": "29_Howl_1.wav",
    "at": 22.6,
-   "gain": 0.45
+   "gain": 0.5
   },
   {
    "src": "30_Growl_2.wav",
-   "at": 25.1,
+   "at": 24.2,
    "gain": 0.6
   },
   {
    "src": "30_Growl_0.wav",
-   "at": 26.3,
+   "at": 26.4,
    "gain": 0.5
-  },
-  {
-   "src": "trailer_pulse.wav",
-   "at": 28.3,
-   "gain": 0.45
-  },
-  {
-   "src": "trailer_pulse.wav",
-   "at": 29.0,
-   "gain": 0.5
-  },
-  {
-   "src": "trailer_pulse.wav",
-   "at": 29.7,
-   "gain": 0.55
   },
   {
    "src": "trailer_boom.wav",
-   "at": 30.3,
-   "gain": 0.8
+   "at": 32.0,
+   "gain": 0.7
   },
   {
    "src": "trailer_reverse.wav",
-   "at": 32.4,
-   "gain": 0.5
-  },
-  {
-   "src": "trailer_braam.wav",
-   "at": 34.0,
-   "gain": 1.2
-  },
-  {
-   "src": "trailer_riser.wav",
-   "at": 39.4,
-   "gain": 0.5
+   "at": 41.4,
+   "gain": 0.4
   },
   {
    "src": "155_CrownGoes.wav",
    "at": 42.4,
-   "gain": 1.2
+   "gain": 0.8
   },
   {
    "src": "trailer_boom.wav",
-   "at": 47.4,
-   "gain": 1.0
+   "at": 44.0,
+   "gain": 0.8
   }
  ],
  "card": {
-  "len": 6.0,
-  "fade": 0.6,
+  "len": 6.3,
+  "fade": 0.3,
   "shot": "crown-dusk",
   "at": 2.0,
   "title": "GATES",
   "lines": [
-   "THE BROKEN CROWN  \u00b7  31 DECEMBER, 19:00 UTC",
+   "THE BROKEN CROWN",
    "PLAY IN YOUR BROWSER  \u00b7  ELOPROS.COM/GAMES/GATES"
   ]
  },
